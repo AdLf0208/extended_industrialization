@@ -11,15 +11,16 @@ use std::array;
 use mod_api::{
     self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, Command, CommandArgumentValue,
-    CommandInvocation, Compound, Direction, FLUIDS, Flow, FluidResource, FluidStack, Host,
-    HostTransaction, Identifier, ItemKey, ItemStack, LevelSide, ModContainer, ModEnergyBuffer,
-    ModFluidTanks, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost, Tag, Text,
+    CommandInvocation, ComponentTypesEvent, Compound, Direction, ENERGY, FLUIDS, Flow,
+    FluidResource, FluidStack, Host, HostTransaction, Identifier, ItemKey, ItemStack, LevelSide,
+    ModContainer, ModEnergyBuffer, ModFluidTanks, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text,
 };
 
 use crate::runtime::{
-    CAPACITY_FE, Canning, FE_PER_EU, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, OUTPUT_TANK,
-    POTION_CONTENTS, Ports, SLOTS, STACK_SIZE, Saved, Status, TANK_CAPACITY_MB, WATER, recipe,
+    CAPACITY_FE, Canning, CellInSlot, CellSpec, FE_PER_EU, INPUT_SLOTS, INPUT_TANK, ItemSpec,
+    MACHINE_ID, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS,
+    STACK_SIZE, Saved, Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, panel, recipe,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -28,6 +29,18 @@ use crate::runtime::{
 const ENTITY_TYPE: &str = "electric_canning_machine_block_entity";
 /// The block's path, which its block entity type and its item share.
 const BLOCK_PATH: &str = "electric_canning_machine";
+
+/// The data component a photovoltaic cell's item carries (`EIComponents.PHOTOVOLTAIC_CELL`:
+/// `tier`, `eu_per_tick`, `lifetime_ticks`, `minimum_efficiency`).
+const CELL_COMPONENT: &str = "extended_industrialization:photovoltaic_cell";
+/// The data component that records how many ticks of sunshine a cell has served
+/// (`EIComponents.SOLAR_TICKS`), written on the stack so a cell carries its wear between panels.
+const SOLAR_TICKS: &str = "extended_industrialization:solar_ticks";
+/// The fluid the panel's tank is locked to (`EIFluids.DISTILLED_WATER`). This port's fluid
+/// registry cannot register a tank-only fluid (see notes.md), so the tank names it and stays empty.
+const DISTILLED_WATER: &str = "extended_industrialization:distilled_water";
+/// One panel tank: `32 * FluidType.BUCKET_VOLUME`.
+const PANEL_TANK_MB: i32 = 32_000;
 
 /// The marker this port keeps in its first data slot — no menu shows it — meaning "the engine has
 /// sized this entity's item slots". `data` is the one payload field nothing saves, so it is empty
@@ -50,9 +63,40 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     // Upstream's electric machine is insert-only (`EnergyComponent.buildInsertable`): any face
     // fills the buffer and nothing drains it through the capability.
     r.block_energy(&block, battery());
+    for spec in PANELS {
+        declare_panel(r, spec);
+    }
 }
 
-/// `/extended_industrialization info|energy|fluid`: the readout and the harness controls.
+/// One solar panel: a block entity type of the panel's own (its Part carries the tier), one item
+/// input slot for the cell, the distilled-water tank and the extract-only buffer.
+fn declare_panel(r: &mut dyn Registrar, spec: &PanelSpec) {
+    let path = spec.id.rsplit(':').next().unwrap_or(spec.id);
+    let block = r.block_key(spec.id);
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    let _ = r.block_entity_part(&kind, PanelPart { tier: spec.tier });
+    r.block_container(&block, panel_container());
+    r.block_fluids(&block, panel_tanks());
+    r.block_energy(&block, panel_battery(spec.tier));
+}
+
+/// Register the two data component types the cells carry, before the content root reads its item
+/// declarations (`component_types`, NeoForge's `RegisterEvent`).
+pub(crate) fn declare_component_types(event: &mut ComponentTypesEvent<'_>) {
+    event
+        .types
+        .extend(component_type_ids().into_iter().map(str::to_owned));
+}
+
+/// The component types this package registers, in the order it registers them.
+pub(crate) fn component_type_ids() -> [&'static str; 2] {
+    [CELL_COMPONENT, SOLAR_TICKS]
+}
+
+/// `/extended_industrialization info|energy|fluid|drain`: the readout and the harness controls.
 pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "extended_industrialization info <pos:block_pos>",
@@ -63,6 +107,10 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
     ));
     event.commands.push(Command::op(
         "extended_industrialization fluid <amount:integer> <pos:block_pos>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization drain <amount:integer> <pos:block_pos> <face:word>",
         2,
     ));
 }
@@ -85,6 +133,10 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("fluid") => {
             fill_water(host, event.command);
+            Flow::Cancel
+        }
+        Some("drain") => {
+            drain_energy(host, event.command);
             Flow::Cancel
         }
         _ => Flow::Continue,
@@ -128,6 +180,43 @@ pub(crate) fn battery() -> ModEnergyBuffer {
         max_extract: 0,
         insert_faces: [true; 6],
         extract_faces: [false; 6],
+    }
+}
+
+/// A panel's container: the one input slot the cell goes in (`List.of(
+/// ConfigurableItemStack.standardInputSlot())`). No output slot, no menu.
+pub(crate) fn panel_container() -> ModContainer {
+    ModContainer {
+        slots: 1,
+        faces: array::from_fn(|_| vec![0]),
+        inputs: vec![0],
+        outputs: Vec::new(),
+        menu: None,
+    }
+}
+
+/// A panel's tank: `ConfigurableFluidStack.lockedInputSlot(32 buckets, distilled water)`, an input
+/// only, as `MachineInventoryComponent` orders its fluid inputs before its fluid outputs.
+pub(crate) fn panel_tanks() -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = vec![PANEL_TANK_MB];
+    tanks.faces = array::from_fn(|_| vec![0]);
+    tanks.inputs = vec![0];
+    tanks.outputs = Vec::new();
+    tanks
+}
+
+/// A panel's buffer: `new EnergyComponent(this, () -> tier.getEu() * 100)` behind
+/// `buildExtractable`, so it gives FE to a drain on every face but the top
+/// (`direction != Direction.UP ? extractable : null`) and takes none.
+pub(crate) fn panel_battery(tier: PanelTier) -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: tier.capacity_fe(),
+        max_insert: 0,
+        max_extract: tier.capacity_fe(),
+        // Direction numbers: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east.
+        insert_faces: [false; 6],
+        extract_faces: [true, false, true, true, true, true],
     }
 }
 
@@ -197,8 +286,276 @@ impl BlockEntityPart for Machine {
 }
 
 // ---------------------------------------------------------------------------
+// The solar panels
+// ---------------------------------------------------------------------------
+
+/// A solar panel's block entity Part. Upstream's `SolarPanelMachineBlockEntity` carries its tier
+/// from the block it was registered for, and its `SolarGeneratorComponent` does the rest.
+struct PanelPart {
+    tier: PanelTier,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for PanelPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for PanelPart {
+    /// A fresh panel starts with an empty buffer, as `EnergyComponent` does.
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    /// A panel ticks on the server (`EntityBlock.getTicker`).
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    /// One tick: only in usable light, advance the phase, use the cell of this tier, generate its
+    /// rate into the buffer and wear the cell.
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let tier = self.tier;
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        if fields.items.is_empty() {
+            fields.items.resize(1, None);
+        }
+        // `data` is the one payload field nothing saves: `[0]` marks the slots as sized (the engine
+        // grows a mod entity's items only on a tick that answers `Changed`), `[1]` is the panel's
+        // 1-in-20 phase, which upstream does not save either.
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY, 0];
+        }
+        let phase = fields.data.get(1).copied().unwrap_or(0);
+        let before = Panel::from_energy(be_int(&fields.nbt, "energy"), tier);
+        let mut tank = read_panel_tank(&fields.nbt);
+        let water = panel_water(&tank);
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            // No level in place: nothing to read the sky from. A tick that answers `Changed` is
+            // still needed while the slots are being sized.
+            if !slots_ready {
+                return;
+            }
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let sun = sun_at(base, level, pos);
+        let cell = fields
+            .items
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|stack| cell_in_slot(base, stack));
+        let mut after = before;
+        let tick = after.tick(cell, sun, water, tier, phase);
+
+        let mut changed = !slots_ready;
+        if after != before {
+            set_be_int(&mut fields.nbt, "energy", after.energy);
+            changed = true;
+        }
+        if tick.phase != phase {
+            if fields.data.len() < 2 {
+                fields.data.push(tick.phase);
+            } else {
+                fields.data[1] = tick.phase;
+            }
+            changed = true;
+        }
+        if tick.used && water == Water::Distilled && take_one_mb(&mut tank) {
+            write_panel_tank(&mut fields.nbt, &tank);
+            changed = true;
+        }
+        if tick.broke {
+            fields.items[0] = None;
+            changed = true;
+        } else if let Some(worn) = tick.worn_ticks
+            && let Some(stack) = fields.items.first_mut().and_then(Option::as_mut)
+            && set_solar_ticks(stack, worn)
+        {
+            changed = true;
+        }
+        if !changed {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The level being ticked: the one in place (`LevelRef::in_place`), as `actuallyadditions` reads it
+/// for its generators.
+fn in_place_level(host: &dyn ServerHost) -> Option<mod_api::LevelRef> {
+    host.levels()
+        .list_levels()
+        .into_iter()
+        .find(|level| level.in_place(host))
+}
+
+/// What the panel at `pos` can see of the sky now: `SolarSunlightComponent.hasSunlight`'s three
+/// reads, with upstream's parabola left to [`Sun`].
+fn sun_at(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> Sun {
+    let time = level.day_time(host).unwrap_or(0);
+    let above = [pos[0], pos[1] + 1, pos[2]];
+    let sun = Sun::at(time);
+    let sun = if level.can_see_sky(host, above).unwrap_or(false) {
+        sun
+    } else {
+        sun.blocked()
+    };
+    let weather = if level.is_thundering(host).unwrap_or(false) {
+        Weather::Thundering
+    } else if level.is_raining(host).unwrap_or(false) {
+        Weather::Raining
+    } else {
+        Weather::Clear
+    };
+    sun.weather(weather)
+}
+
+/// What the panel's tank holds: upstream reads the one locked fluid slot.
+fn panel_water(tank: &Tank) -> Water {
+    match (tank.fluid.as_deref(), tank.amount) {
+        (Some(DISTILLED_WATER), amount) if amount > 0 => Water::Distilled,
+        _ => Water::None,
+    }
+}
+
+/// Takes one millibucket of distilled water out of the tank, answering whether one was there
+/// (`tryUseDistilledWater`'s 1 mB draw).
+fn take_one_mb(tank: &mut Tank) -> bool {
+    if panel_water(tank) != Water::Distilled || tank.amount < 1 {
+        return false;
+    }
+    tank.amount -= 1;
+    if tank.amount == 0 {
+        tank.fluid = None;
+    }
+    true
+}
+
+/// The saved `fluids` list's one tank, in the engine's `{Fluid, Amount}` shape.
+fn read_panel_tank(nbt: &Compound) -> Tank {
+    let mut tank = Tank::default();
+    let Some(Tag::List(entries)) = nbt.get(&"fluids".into()) else {
+        return tank;
+    };
+    let Some(Tag::Compound(entry)) = entries.first() else {
+        return tank;
+    };
+    if let Some(Tag::String(fluid)) = entry.get(&"Fluid".into())
+        && fluid.to_string_lossy() != "minecraft:empty"
+    {
+        tank.fluid = Some(fluid.to_string_lossy());
+    }
+    if let Some(Tag::Int(amount)) = entry.get(&"Amount".into()) {
+        tank.amount = (*amount).clamp(0, PANEL_TANK_MB);
+    }
+    tank
+}
+
+fn write_panel_tank(nbt: &mut Compound, tank: &Tank) {
+    let mut entry = Compound::new();
+    entry.insert(
+        "Fluid".into(),
+        Tag::String(tank.fluid.as_deref().unwrap_or("minecraft:empty").into()),
+    );
+    entry.insert(
+        "Amount".into(),
+        Tag::Int(tank.amount.clamp(0, PANEL_TANK_MB)),
+    );
+    nbt.insert("fluids".into(), Tag::List(vec![Tag::Compound(entry)]));
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
+
+/// A component of a stack: its own patch first (a `!id` entry removes the item's default), then the
+/// item's prototype value (`Item.components().get`), as `PatchedDataComponentMap.fromPatch` reads it.
+fn component_of(host: &dyn Host, stack: &ItemStack, id: &str) -> Option<Tag> {
+    if let Some(patch) = stack.components().map(|components| components.as_nbt()) {
+        let removed = format!("!{id}");
+        if patch.contains_key(&removed.as_str().into()) {
+            return None;
+        }
+        if let Some(value) = patch.get(&id.into()) {
+            return Some(value.clone());
+        }
+    }
+    host.item_default_component(stack.item(), id)
+}
+
+/// A whole number in any of NBT's integer widths (the item report writes a number as `Int`,
+/// `Long` or `Double`).
+fn integer_of(tag: &Tag) -> Option<i32> {
+    match tag {
+        Tag::Byte(value) => Some(i32::from(*value)),
+        Tag::Short(value) => Some(i32::from(*value)),
+        Tag::Int(value) => Some(*value),
+        Tag::Long(value) => i32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
+/// A decimal in any of NBT's numeric widths.
+fn decimal_of(tag: &Tag) -> Option<f32> {
+    match tag {
+        Tag::Float(bits) => Some(f32::from_bits(*bits)),
+        Tag::Double(bits) => Some(f64::from_bits(*bits) as f32),
+        other => integer_of(other).map(|value| value as f32),
+    }
+}
+
+/// The record a `photovoltaic_cell` component holds, as `PhotovoltaicCell`'s codec reads it.
+fn cell_from_tag(tag: &Tag) -> Option<CellSpec> {
+    let Tag::Compound(compound) = tag else {
+        return None;
+    };
+    let Some(Tag::String(tier)) = compound.get(&"tier".into()) else {
+        return None;
+    };
+    let tier = PanelTier::from_id(&tier.to_string_lossy())?;
+    let eu_per_tick = compound.get(&"eu_per_tick".into()).and_then(integer_of)?;
+    let lifetime_ticks = compound
+        .get(&"lifetime_ticks".into())
+        .and_then(integer_of)?;
+    let minimum_efficiency = compound
+        .get(&"minimum_efficiency".into())
+        .and_then(decimal_of)
+        .unwrap_or(0.0);
+    // `PhotovoltaicCell`'s own assertions: a positive rate, a non-negative lifetime and a floor in
+    // 0..=1. A record that breaks them is no cell.
+    if eu_per_tick <= 0 || lifetime_ticks < 0 || !(0.0..=1.0).contains(&minimum_efficiency) {
+        return None;
+    }
+    Some(CellSpec {
+        tier,
+        eu_per_tick,
+        lifetime_ticks,
+        minimum_efficiency,
+    })
+}
+
+/// The cell a stack is, with the `solar_ticks` it has already served.
+fn cell_in_slot(host: &dyn Host, stack: &ItemStack) -> Option<CellInSlot> {
+    let spec = component_of(host, stack, CELL_COMPONENT).and_then(|tag| cell_from_tag(&tag))?;
+    let solar_ticks = component_of(host, stack, SOLAR_TICKS)
+        .as_ref()
+        .and_then(integer_of)
+        .unwrap_or(0)
+        .max(0);
+    Some(CellInSlot { spec, solar_ticks })
+}
+
+/// Writes the cell's wear onto its stack (`stack.set(EIComponents.SOLAR_TICKS, solarTicks)`).
+fn set_solar_ticks(stack: &mut ItemStack, ticks: i32) -> bool {
+    let mut patch = Compound::new();
+    patch.insert(SOLAR_TICKS.into(), Tag::Int(ticks));
+    stack.apply_components(&patch).is_ok()
+}
 
 /// The `minecraft:potion_contents.potion` a stack carries, as its own patch says (a plain potion
 /// keeps the default empty component and carries none).
@@ -606,19 +963,24 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         say(host, "Usage: /extended_industrialization info <x> <y> <z>");
         return;
     };
-    let Some(entity) = machine_at(host, command, pos) else {
-        say(
-            host,
-            "That block entity is not an electric canning machine.",
-        );
+    if let Some(entity) = machine_at(host, command, pos) {
+        let base: &dyn Host = host;
+        let line = info_line(base, entity, pos).unwrap_or_else(|| "No block entity there.".into());
+        say(host, line);
         return;
-    };
-    let base: &dyn Host = host;
-    let Some(line) = info_line(base, entity, pos) else {
-        say(host, "No block entity there.");
+    }
+    if let Some((spec, entity)) = panel_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match panel_line(base, spec, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
         return;
-    };
-    say(host, line);
+    }
+    say(
+        host,
+        "That block entity is not one of this mod's machines (an electric canning machine or a solar panel).",
+    );
 }
 
 /// `/extended_industrialization energy <amount> <x> <y> <z>`: the harness control. It refuses a
@@ -699,6 +1061,158 @@ fn fill_water(host: &mut dyn ServerHost, command: &CommandInvocation) {
         host,
         format!("Inserted {inserted} mB of {WATER} into tank {INPUT_TANK}."),
     );
+}
+
+/// A `word` argument, as the dispatcher parsed it.
+fn word<'a>(command: &'a CommandInvocation, name: &str) -> Option<&'a str> {
+    match command.argument(name)? {
+        CommandArgumentValue::String(value) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+/// The side a drain is asked for, as `/extended_industrialization drain` names it.
+fn face_of(name: &str) -> Option<Direction> {
+    match name {
+        "down" => Some(Direction::Down),
+        "up" => Some(Direction::Up),
+        "north" => Some(Direction::North),
+        "south" => Some(Direction::South),
+        "west" => Some(Direction::West),
+        "east" => Some(Direction::East),
+        _ => None,
+    }
+}
+
+/// The panel at `pos`, when the block there is one of the three solar panels, and the block
+/// entity behind it.
+fn panel_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(&'static PanelSpec, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let spec = panel(&id)?;
+    let entity = host.block_entity(level, pos)?;
+    Some((spec, entity))
+}
+
+/// A panel's info line: its buffer, the cell and its wear, the water, the sky and the rate this
+/// light gives.
+fn panel_line(
+    host: &dyn Host,
+    spec: &PanelSpec,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let panel = Panel::from_energy(be_int(&nbt, "energy"), spec.tier);
+    let tank = read_panel_tank(&nbt);
+    let water = panel_water(&tank);
+    let stack = entity.item_slot(host, 0).ok().flatten();
+    let cell = stack.as_ref().and_then(|stack| cell_in_slot(host, stack));
+    let cell_id = stack.as_ref().map(|stack| stack.item().id(host));
+    let level = entity.level(host);
+    let sun = level.map_or_else(|| Sun::at(0).blocked(), |level| sun_at(host, level, pos));
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let status = panel.status(cell, sun, water, spec.tier);
+    let cell_text = match (cell_id, status.cell) {
+        (Some(id), Some(held)) => format!(
+            "{id} ({}) {}/{} left, {} EU/t, match {}",
+            held.spec.tier.id(),
+            held.remaining(),
+            held.spec.lifetime_ticks,
+            held.spec.eu_per_tick,
+            yes_no(status.cell_matches),
+        ),
+        _ => "none".to_owned(),
+    };
+    let water_text = match water {
+        Water::Distilled => format!("distilled water {} mB", tank.amount),
+        Water::None => "empty (distilled water is not a fluid in this pack)".to_owned(),
+    };
+    let weather = match status.sun.weather_now() {
+        Weather::Clear => "no rain, no storm",
+        Weather::Raining => "rain",
+        Weather::Thundering => "storm",
+    };
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), cell {cell_text}, water {water_text}, sunlight {} sky {} {weather}, rate {} FE/t, t={now}",
+        spec.id,
+        pos[0],
+        pos[1],
+        pos[2],
+        status.energy,
+        status.capacity_fe,
+        status.eu,
+        status.sun.time(),
+        yes_no(status.sun.sky() == Sky::Clear),
+        status.rate_fe,
+    ))
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// `/extended_industrialization drain <amount> <x> <y> <z> <face>`: the harness control that drains
+/// a machine's FE **through the declared energy capability**, from the named side, as a cable
+/// would. It refuses a side the block does not offer, so the capability's own face rules are
+/// visible: a canning machine takes no drain on any side, and a solar panel offers every side but
+/// the top.
+fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(amount), Some(face)) = (
+        block_pos(command, "pos"),
+        integer(command, "amount"),
+        word(command, "face"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization drain <amount> <x> <y> <z> <face>",
+        );
+        return;
+    };
+    let Some(direction) = face_of(face) else {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    if machine_at(base, command, pos).is_none() && panel_at(base, command, pos).is_none() {
+        say(
+            host,
+            "That block entity is not one of this mod's machines; nothing was changed.",
+        );
+        return;
+    }
+    let want = u32::try_from(amount.max(0)).unwrap_or(0);
+    if want == 0 {
+        say(host, "Nothing was extracted.");
+        return;
+    }
+    if host.level(host.dimension()).is_none() {
+        say(host, "No level here.");
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        say(host, "No level here.");
+        return;
+    };
+    let Some(battery) = level.capability(host, &ENERGY, pos, Some(direction)) else {
+        say(
+            host,
+            format!("That block has no energy on its {face} face; nothing was extracted."),
+        );
+        return;
+    };
+    let got = host
+        .transaction(|host, tx| Ok::<u32, ()>(battery.extract(host, tx, want)))
+        .unwrap_or(0);
+    say(host, format!("Extracted {got} FE."));
 }
 
 #[cfg(test)]
@@ -825,5 +1339,180 @@ mod tests {
                 }),
             Some(Tag::String("minecraft:water".into()))
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // The solar panels (slice 2)
+    // -----------------------------------------------------------------------
+
+    /// The component the LV cell's item declaration carries.
+    fn lv_cell_tag() -> Tag {
+        let mut cell = Compound::new();
+        cell.insert("tier".into(), Tag::String("lv".into()));
+        cell.insert("eu_per_tick".into(), Tag::Int(32));
+        cell.insert("lifetime_ticks".into(), Tag::Int(12_000));
+        cell.insert("minimum_efficiency".into(), Tag::Double(0.0f64.to_bits()));
+        Tag::Compound(cell)
+    }
+
+    #[test]
+    fn the_component_types_the_content_needs_are_registered() {
+        assert_eq!(
+            component_type_ids(),
+            [CELL_COMPONENT, SOLAR_TICKS],
+            "a content item can only set a type a native mod registered"
+        );
+        assert_eq!(
+            CELL_COMPONENT,
+            "extended_industrialization:photovoltaic_cell"
+        );
+        assert_eq!(SOLAR_TICKS, "extended_industrialization:solar_ticks");
+    }
+
+    #[test]
+    fn a_cells_component_decodes_the_jars_numbers() {
+        let spec = cell_from_tag(&lv_cell_tag()).expect("the LV cell");
+        assert_eq!(spec.tier, PanelTier::Lv);
+        assert_eq!(spec.eu_per_tick, 32);
+        assert_eq!(spec.lifetime_ticks, 12_000);
+        assert_eq!(spec.minimum_efficiency, 0.0);
+
+        // The item report writes a number as Int, Long or Double: all three read.
+        let mut long = Compound::new();
+        long.insert("tier".into(), Tag::String("hv".into()));
+        long.insert("eu_per_tick".into(), Tag::Long(512));
+        long.insert("lifetime_ticks".into(), Tag::Long(12_000));
+        long.insert("minimum_efficiency".into(), Tag::Float(0.25f32.to_bits()));
+        let hv = cell_from_tag(&Tag::Compound(long)).expect("the HV cell");
+        assert_eq!(hv.tier, PanelTier::Hv);
+        assert_eq!((hv.eu_per_tick, hv.minimum_efficiency), (512, 0.25));
+    }
+
+    #[test]
+    fn a_component_that_is_no_cell_is_refused() {
+        let mut no_tier = Compound::new();
+        no_tier.insert("eu_per_tick".into(), Tag::Int(32));
+        assert!(cell_from_tag(&Tag::Compound(no_tier)).is_none());
+
+        let mut unknown_tier = Compound::new();
+        unknown_tier.insert("tier".into(), Tag::String("sv".into()));
+        unknown_tier.insert("eu_per_tick".into(), Tag::Int(32));
+        unknown_tier.insert("lifetime_ticks".into(), Tag::Int(1));
+        assert!(cell_from_tag(&Tag::Compound(unknown_tier)).is_none());
+
+        let mut no_rate = Compound::new();
+        no_rate.insert("tier".into(), Tag::String("lv".into()));
+        no_rate.insert("eu_per_tick".into(), Tag::Int(0));
+        no_rate.insert("lifetime_ticks".into(), Tag::Int(1));
+        assert!(
+            cell_from_tag(&Tag::Compound(no_rate)).is_none(),
+            "a rate must be > 0"
+        );
+
+        let mut bad_floor = Compound::new();
+        bad_floor.insert("tier".into(), Tag::String("lv".into()));
+        bad_floor.insert("eu_per_tick".into(), Tag::Int(32));
+        bad_floor.insert("lifetime_ticks".into(), Tag::Int(1));
+        bad_floor.insert("minimum_efficiency".into(), Tag::Double(1.5f64.to_bits()));
+        assert!(
+            cell_from_tag(&Tag::Compound(bad_floor)).is_none(),
+            "the floor is 0..=1"
+        );
+
+        assert!(
+            cell_from_tag(&Tag::String("lv".into())).is_none(),
+            "not a compound"
+        );
+    }
+
+    #[test]
+    fn a_panels_container_is_one_input_slot_and_no_output() {
+        let container = panel_container();
+        assert_eq!(container.slots, 1, "one cell at a time");
+        assert_eq!(container.inputs, vec![0]);
+        assert!(container.outputs.is_empty(), "a panel gives no items back");
+        assert!(container.menu.is_none());
+        assert_eq!(container.faces.len(), 6);
+        for face in &container.faces {
+            assert_eq!(*face, vec![0], "every face reaches the cell slot");
+        }
+    }
+
+    #[test]
+    fn a_panels_tank_is_32_buckets_and_only_takes_a_fill() {
+        let tanks = panel_tanks();
+        assert_eq!(tanks.tanks, vec![32_000], "32 * FluidType.BUCKET_VOLUME");
+        assert_eq!(tanks.inputs, vec![0]);
+        assert!(tanks.outputs.is_empty(), "nothing drains the water");
+        assert_eq!(tanks.faces.len(), 6);
+        for face in &tanks.faces {
+            assert_eq!(*face, vec![0]);
+        }
+    }
+
+    #[test]
+    fn a_panels_buffer_gives_but_takes_nothing_and_never_from_the_top() {
+        for tier in PanelTier::ALL {
+            let battery = panel_battery(tier);
+            assert_eq!(battery.capacity, tier.capacity_fe());
+            assert_eq!(battery.max_insert, 0, "a generator takes no FE in");
+            assert_eq!(battery.max_extract, tier.capacity_fe());
+            assert_eq!(battery.insert_faces, [false; 6]);
+            assert_eq!(
+                battery.extract_faces,
+                [true, false, true, true, true, true],
+                "every face but the top gives, as direction != UP ? extractable : null"
+            );
+            assert!(!battery.extract_faces[Direction::Up as usize]);
+        }
+        assert_eq!(panel_battery(PanelTier::Lv).capacity, 32_000);
+        assert_eq!(panel_battery(PanelTier::Mv).capacity, 128_000);
+        assert_eq!(panel_battery(PanelTier::Hv).capacity, 512_000);
+    }
+
+    #[test]
+    fn the_panels_one_saved_tank_round_trips() {
+        let mut nbt = Compound::new();
+        write_panel_tank(
+            &mut nbt,
+            &Tank {
+                fluid: Some(DISTILLED_WATER.to_owned()),
+                amount: 31_999,
+            },
+        );
+        assert_eq!(
+            read_panel_tank(&nbt),
+            Tank {
+                fluid: Some(DISTILLED_WATER.to_owned()),
+                amount: 31_999
+            }
+        );
+        let mut empty = Compound::new();
+        write_panel_tank(&mut empty, &Tank::default());
+        assert_eq!(read_panel_tank(&empty), Tank::default());
+        assert_eq!(panel_water(&Tank::default()), Water::None);
+    }
+
+    #[test]
+    fn one_millibucket_of_distilled_water_is_the_watered_tick() {
+        let mut tank = Tank {
+            fluid: Some(DISTILLED_WATER.to_owned()),
+            amount: 1,
+        };
+        assert_eq!(panel_water(&tank), Water::Distilled);
+        assert!(take_one_mb(&mut tank), "one millibucket was there");
+        assert_eq!(tank.amount, 0);
+        assert_eq!(tank.fluid, None, "a spent tank keeps no fluid label");
+        assert!(!take_one_mb(&mut tank), "nothing left to draw");
+        assert_eq!(panel_water(&tank), Water::None);
+    }
+
+    #[test]
+    fn the_faces_a_drain_may_name_are_the_six_sides() {
+        assert_eq!(face_of("up"), Some(Direction::Up));
+        assert_eq!(face_of("down"), Some(Direction::Down));
+        assert_eq!(face_of("north"), Some(Direction::North));
+        assert_eq!(face_of("east"), Some(Direction::East));
+        assert_eq!(face_of("sideways"), None);
     }
 }

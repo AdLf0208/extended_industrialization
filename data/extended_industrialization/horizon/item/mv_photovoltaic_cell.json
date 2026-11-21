@@ -1,0 +1,13 @@
+{
+  "template": "minecraft:stick",
+  "max_stack_size": 1,
+  "components": {
+    "extended_industrialization:photovoltaic_cell": {
+      "tier": "mv",
+      "eu_per_tick": 128,
+      "lifetime_ticks": 12000,
+      "minimum_efficiency": 0.0
+    },
+    "extended_industrialization:solar_ticks": 0
+  }
+}

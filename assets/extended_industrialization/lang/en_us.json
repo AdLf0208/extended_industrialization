@@ -1,5 +1,14 @@
 {
   "block.extended_industrialization.electric_canning_machine": "Electric Canning Machine",
+  "block.extended_industrialization.hv_solar_panel": "HV Solar Panel",
+  "block.extended_industrialization.lv_solar_panel": "LV Solar Panel",
+  "block.extended_industrialization.mv_solar_panel": "MV Solar Panel",
   "item.extended_industrialization.electric_canning_machine": "Electric Canning Machine",
+  "item.extended_industrialization.hv_photovoltaic_cell": "HV Photovoltaic Cell",
+  "item.extended_industrialization.hv_solar_panel": "HV Solar Panel",
+  "item.extended_industrialization.lv_photovoltaic_cell": "LV Photovoltaic Cell",
+  "item.extended_industrialization.lv_solar_panel": "LV Solar Panel",
+  "item.extended_industrialization.mv_photovoltaic_cell": "MV Photovoltaic Cell",
+  "item.extended_industrialization.mv_solar_panel": "MV Solar Panel",
   "itemGroup.extended_industrialization.machines": "Extended Industrialization"
 }

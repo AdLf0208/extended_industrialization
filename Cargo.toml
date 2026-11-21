@@ -4,10 +4,10 @@
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "extended_industrialization"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
-description = "Extended Industrialization for Horizon, slice 1: the electric canning machine"
+description = "Extended Industrialization for Horizon: the electric canning machine and the LV/MV/HV solar panels"
 publish = false
 
 [dependencies]

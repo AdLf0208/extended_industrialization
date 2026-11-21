@@ -1,21 +1,30 @@
-# Extended Industrialization → Horizon, slice 1 (the electric canning machine)
+# Extended Industrialization → Horizon, slices 1–2 (the canning machine, the solar panels)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
 `cd64b296…518e`; the pack's row is `1.16.4-1.21.1` — same code, one version string and some
 localisation apart), kept at `ports/_shared/licence-cache/` as the licence evidence. Upstream was
-read as **source analysis only** (repository `92d3a31…`, shallow clone, deleted after
-[`FINDINGS.md`](FINDINGS.md) was written); the port is a clean-room Rust rewrite and no Java class
-was decompiled.
+read as **source analysis only** (slice 1: repository `92d3a31…`; slice 2: tag `1.16.5-1.21.1`,
+commit `f028c60c`, both shallow clones, deleted after [`FINDINGS.md`](FINDINGS.md) and this file
+were written); the port is a clean-room Rust rewrite and no Java class was decompiled.
 
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slice 1 implemented and verified in game** — one block,
-`extended_industrialization:electric_canning_machine`: a 32,000 FE buffer, two item input slots,
-two item output slots, two 16,000 mB tanks and Modern Industrialization's LV `CrafterComponent`
-tick, over the jar's two **water** canning recipes. Everything else in the mod is a planned gap
-(below).
+Status: **slices 1 and 2 implemented and verified in game**.
+
+- **Slice 1 — the electric canning machine** (`0.1.0`): one block,
+  `extended_industrialization:electric_canning_machine`: a 32,000 FE buffer, two item input slots,
+  two item output slots, two 16,000 mB tanks and Modern Industrialization's LV `CrafterComponent`
+  tick, over the jar's two **water** canning recipes.
+- **Slice 2 — the LV/MV/HV solar panels** (`0.1.1`): three blocks,
+  `extended_industrialization:{lv,mv,hv}_solar_panel`, each a generator: one item slot for a
+  **photovoltaic cell** of its own tier, a 32-bucket distilled-water tank, a buffer of
+  `tier * 100` EU, an extract-only energy capability on every face but the top, and the jar's
+  day/sky check and sunlight parabola over the cell's own rate. The three cell items
+  (`{lv,mv,hv}_photovoltaic_cell`) carry a `photovoltaic_cell` data component and wear on the stack.
+
+Everything else in the mod is a planned gap (below).
 
 ## Class + tier, approach, licence, and the parent surface
 
@@ -97,6 +106,41 @@ tick, over the jar's two **water** canning recipes. Everything else in the mod i
 | GUI | progress, energy and efficiency bars, slot panel, auto-extract, side configuration | none: the container and both tanks are the automation path and the command is the readout |
 | loot | self-drop with its contents in components | self-drop; the buffer, tanks and slots are spilled by the engine, not carried on the item |
 
+## What slice 2 is (the solar panels)
+
+`extended_industrialization:{lv,mv,hv}_solar_panel`, three blocks, each with a block entity type of
+its own (`…_solar_panel_block_entity`) whose Part carries the tier:
+
+- a **buffer of `tier.getEu() * 100` EU** (`new EnergyComponent(this, () -> tier.getEu() * 100)`),
+  which is **32,000 FE** for LV (the same buffer as the canning machine), 128,000 for MV and 512,000
+  for HV at this mod's 1 EU = 10 FE. It is **extract-only** (`buildExtractable`) and offers **every
+  face but the top** (`direction != Direction.UP ? extractable : null`): `max_insert 0`,
+  `max_extract = capacity`, `extract_faces = [down, north, south, west, east]`;
+- **one item input slot** (`List.of(ConfigurableItemStack.standardInputSlot())`) for the cell, and
+  **one 32-bucket tank** locked to distilled water (`ConfigurableFluidStack.lockedInputSlot(32 *
+  BUCKET_VOLUME, EIFluids.DISTILLED_WATER)`), an input only;
+- the **`photovoltaic_cell` component** (`component/PhotovoltaicCell.java`): `tier`,
+  `eu_per_tick`, `lifetime_ticks`, `minimum_efficiency`. The jar's three cells are
+  **LV 32 EU/t**, **MV 128 EU/t**, **HV 512 EU/t**, each **12,000 ticks** (10 minutes of sunlight)
+  and a 0 floor (`EIItems.java:105-107`). A panel uses **only its own tier's cell**
+  (`photovoltaicCellTest`: `cell.tier() == tier`);
+- the **rate**: `(long) (cell.eu_per_tick() * efficiency * (distilledWater ? 1.5 : 1))` EU a tick, in
+  FE, so **320 FE/t** for an LV panel at full sun, 1,280 for MV and 5,120 for HV, and 1.5× with
+  distilled water. The jar truncates that float to a long; so does this port;
+- the **day and sky check** (`SolarSunlightComponent`): `dayTime % 24000` in **0..=12000** is day,
+  efficiency is **1 from 1,500 to 10,500** and the parabola
+  `-t² / 15750000 + 2t / 2625` outside it (0 at both ends), and the panel needs
+  **`canSeeSky(pos.above())`**, **no rain** and **no thunder** (`level.can_see_sky`,
+  `level_is_raining`, `level_is_thundering` at this pin). At zero efficiency the panel does not tick
+  at all — no energy and no wear;
+- the **wear**: one tick per generating tick without distilled water, one every other tick with it
+  (`!usedDistilledWater || tick % 2 == 0`), written as a `solar_ticks` component **on the stack**, so
+  a cell carries its wear between panels; at `lifetime_ticks` the cell leaves the slot (upstream
+  zeroes the slot, so it is destroyed, not dropped);
+- `/extended_industrialization info <x> <y> <z>` answers for a panel too (buffer, cell and its wear,
+  the water, the time, the sky, the weather and the rate), plus `drain <amount> <pos> <face>` — a
+  **capability client** like `fluid`, so it fails if the block publishes no energy on that face.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -105,42 +149,56 @@ tick, over the jar's two **water** canning recipes. Everything else in the mod i
 | `block_entity_ticks` (15) | `Machine::block_entity_ticks` | It ticks on the server. |
 | `block_entity_container` (16) | `Registrar::block_container` | Two input slots, two output slots. |
 | `block_entity_fluids` (54) | `Registrar::block_fluids` | The two 16,000 mB tanks. |
-| `block_entity_energy` (142) | `Registrar::block_energy` | The 32,000 FE buffer. |
-| `block_entity_tick` (17) | `Machine::block_entity_tick` | One tick of the machine. |
-| `register_commands` (8) | `register_commands` | `/extended_industrialization info\|energy\|fluid`. |
+| `block_entity_energy` (142) | `Registrar::block_energy` | The 32,000 FE buffer (slice 1), the tier's buffer on each panel (slice 2). |
+| `block_entity_tick` (17) | `Machine::block_entity_tick`, `support::PanelPart` | One tick of the machine / of a panel. |
+| `register_commands` (8) | `register_commands` | `/extended_industrialization info\|energy\|fluid\|drain`. |
 | `perform_command` (8) | `run_mod_command` | The command bodies. |
+| `component_types` (74) | `Mod::component_types` | `extended_industrialization:photovoltaic_cell` and `…:solar_ticks`, the two data component types the cell items set in their content files. |
 
-**8 hooks, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
+**9 hooks, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
-with a command that inserts **through `LEVEL.capability(…, FLUIDS, …)`**, and the buffer is what
-`native_energy_insert`/`native_move_energy` fill.
+with a command that inserts **through `LEVEL.capability(…, FLUIDS, …)`**, the buffer is what
+`native_energy_insert`/`native_move_energy` fill, and a panel's buffer is **drained through
+`LEVEL.capability(…, ENERGY, …)`** on the side the drain command names.
 
 ## Commands (readout + harness controls)
 
 ```
 /extended_industrialization info <x> <y> <z>
 extended_industrialization:electric_canning_machine at 0,100,0: 30000/32000 FE (3000 EU), in: 650 mB of minecraft:water, out: empty, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=249
+extended_industrialization:lv_solar_panel at 4,100,0: 17920/32000 FE (1792 EU), cell extended_industrialization:lv_photovoltaic_cell (lv) 11944/12000 left, 32 EU/t, match yes, water empty (distilled water is not a fluid in this pack), sunlight 6140 sky yes no rain, no storm, rate 320 FE/t, t=634
 /extended_industrialization energy <amount> <x> <y> <z>   (operator level 2)
 Energy set to 32000 FE.
 /extended_industrialization fluid <amount> <x> <y> <z>    (operator level 2, fills tank 0 with water through the fluid capability)
 Inserted 1000 mB of minecraft:water into tank 0.
+/extended_industrialization drain <amount> <x> <y> <z> <face>   (operator level 2, drains through the energy capability)
+Extracted 5000 FE.
+That block has no energy on its up face; nothing was extracted.
 ```
 
-`t=` is the world game time, so a read can tell a fresh reply from a stale one. `energy` and `fluid`
-are harness controls, not upstream gameplay (upstream has a GUI instead); the `fluid` control is
-deliberately a **capability client**, so it fails if the block does not publish its tank.
+`t=` is the world game time, so a read can tell a fresh reply from a stale one. `energy`, `fluid` and
+`drain` are harness controls, not upstream gameplay (upstream has a GUI instead); `fluid` and
+`drain` are deliberately **capability clients**, so they fail if the block does not publish that
+capability on the named side.
 
 ## Content (`.hmod`)
 
-`assets/` and `data/` carry the block, a creative tab, the blockstate, a port-authored block model,
-the item model and 26.3 item definition, the lang keys, the 26.3 self-drop loot table (the
-**singular typed** condition), the `mineable/pickaxe` and `needs_stone_tool` tags, and five
-textures: the jar's four canning-machine overlays (MIT, byte-identical) and one port-authored LV
-casing plate ([`tools/gen_casing.py`](tools/gen_casing.py), `--check` reproduces it). **No crafting
-recipe is carried**: the machine's own recipe needs six MI components (`analog_circuit`,
-`basic_machine_hull`, `fluid_pipes`, `tin_rotor`, `conveyor`, `pump`) that this campaign's MI port
-does not register, so carrying it would drop it at load. The block is obtainable from its creative
-tab.
+`assets/` and `data/` carry the four blocks (the canning machine and the three panels), the three
+photovoltaic cell items, a creative tab, the blockstates, the port-authored block models, the item
+models and 26.3 item definitions, the lang keys, the 26.3 self-drop loot tables (the **singular
+typed** condition), the `mineable/pickaxe` and `needs_stone_tool` tags, and the textures: the
+canning machine's four overlays and the three panels' `overlay_top`/`overlay_side` pairs plus the
+three `*_photovoltaic_cell` item textures, all the jar's own (MIT, byte-identical), and four
+port-authored casing plates (LV/MV/HV for the panels, LV for the machine —
+[`tools/gen_casing.py`](tools/gen_casing.py), `--check` reproduces all four).
+
+Slice 2 adds `data/extended_industrialization/horizon/item/{lv,mv,hv}_photovoltaic_cell.json`: the
+`minecraft:stick` template at one per stack, with the registered
+`extended_industrialization:photovoltaic_cell` component carrying the jar's numbers and
+`…:solar_ticks` at 0. The panel and cell **recipes are not carried**: they name MI's
+`analog_circuit`, `basic_machine_hull`, `motor`, `tin_cable`, `fluid_pipes`, `rubber_sheet` and
+`c:plates/silver`, none of which this campaign's MI port registers, so a carried recipe would drop
+at load. Blocks and cells are obtainable from the creative tab.
 
 ## Parity coverage (ruling 2026-11-20)
 
@@ -150,16 +208,25 @@ tab.
 | canning machine, **water** empty (`…/emptying/minecraft/water_bottle`) | **tested** — e2e phase "the emptying recipe runs": 1 water bottle → 1 glass bottle + 350 mB in tank 1, the bottle consumed |
 | canning machine, **honey** fill/empty (2 data recipes) | `blocked(mod-fluid-tank)` — honey is a mod fluid and `native_fluid_insert` (`native_fluids.rs`) takes only `minecraft:water`/`minecraft:lava`, so the tank cannot be filled with it |
 | canning machine, generated recipes (every food, every bucket) | **not carried** — they are runtime-generated by `CanningMachineRecipeType`, not files in the jar |
-| the block itself | **tested** — placed, read back; the break drops one of its own item (loot); an unmodded game answers `Unknown block type` |
-| the four slots | **tested** — `/item replace block … container.N` fills slot 0 and 1 and clears slot 2; the info line reads every slot back |
-| the two tanks | **tested** — the fluid control inserts through the capability (1000 mB read back), and the two runs move 350 mB out of tank 0 and 350 mB into tank 1 |
-| the buffer | **tested** — no FE runs nothing (control), 32,000 FE set, 200 EU spent per run (32,000 → 30,000 → 28,000 FE) |
+| the canning machine block | **tested** — placed, read back; the break drops one of its own item (loot); an unmodded game answers `Unknown block type` |
+| the machine's four slots | **tested** — `/item replace block … container.N` fills slot 0 and 1 and clears slot 2; the info line reads every slot back |
+| the machine's two tanks | **tested** — the fluid control inserts through the capability (1000 mB read back), and the two runs move 350 mB out of tank 0 and 350 mB into tank 1 |
+| the machine's buffer | **tested** — no FE runs nothing (control), 32,000 FE set, 200 EU spent per run (32,000 → 30,000 → 28,000 FE) |
 | `/extended_industrialization info\|energy\|fluid` | **tested** — every reply is parsed, not merely present |
+| **solar panels LV/MV/HV** (three blocks) | **tested** — placed at `4..7,100,0` and read back; each breaks into its own item (26.3 loot); the MV and HV panels read `128000`/`512000` FE and `1280`/`5120` FE/t |
+| **a panel's generation in the sun** | **tested** — with an LV cell and noon: `rate 320 FE/t`, the buffer `2240 → 17920 FE` over 40 ticks, and the two readouts' `t=` differ (`585` → `634`) |
+| **a panel in the dark: covered sky, night, rain/storm** | **tested** — a block at `y+1` turns `sky yes` into `sky no` and the buffer stands still for 40 ticks; at midnight (`sunlight 18011`) it stands still too; the rain/storm halves are **unit-tested** (`a_covered_sky_rain_and_thunder_all_stop_the_sun`) because the harness cannot force weather at a position |
+| **the panel's buffer leaving through the capability** | **tested** — `drain` takes 5,000 FE out on `down` and the info line loses exactly that; `up` answers "no energy on its up face"; an unknown face is refused |
+| **the photovoltaic cell component (three items)** | **tested** — each cell is given and read from the inventory; the panel's readout names the cell, its tier, its remaining ticks and its `EU/t` from the component, and `match no` for another tier's cell; an unknown cell id is refused |
+| **the cell's wear and breakage** | **tested** — the readout's `…/12000 left` falls by one per generating tick (and stands still when the panel does not run); the break itself is **unit-tested** (`a_cell_breaks_when_its_lifetime_is_spent`), because 12,000 ticks is ten minutes in game |
+| **a cell of another tier is not used** | **tested** — an MV cell in an LV panel reads `match no`, `rate 0` and leaves the buffer at 0 after 40 ticks |
+| **the distilled-water half** (1.5× rate, half wear) | `blocked(no-fluid-registry)` — `extended_industrialization:distilled_water` is EI's own fluid and this pin has no way to register a tank-only fluid (`FluidStates` only reads a registry nothing in the API writes); the tank is declared and locked, the readout says it is empty, and the rule is unit-tested (`distilled_water_raises_the_rate_and_halves_the_wear`, `one_millibucket_of_distilled_water_is_the_watered_tick`) |
+| **the solar panel's auto-output and redstone control** | **not ported** — upstream pushes FE to neighbours (`EnergyHelper.autoOutput`) and reads a redstone control component; this slice publishes the extract capability instead (the automation path) and runs regardless of a signal (upstream's default is ignore) |
 | bending machine, alloy smelter (data recipes) | **not ported** — their recipes need MI plates/ingots the campaign's MI port does not register |
-| composter, brewery, honey extractor, solar boiler (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey) |
-| farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer, solar panels (LV/MV/HV) | **not ported** — multiblocks, generators and the tesla network are the tier's next families |
+| composter, brewery, honey extractor, solar boiler (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey); the solar boilers also need the calcification component |
+| farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
-| nano suit, electric tools, photovoltaic cells | **not ported** — item/armour components and a client renderer |
+| nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
 | worldgen | none in this mod |
 
@@ -183,31 +250,38 @@ a stone pickaxe answers
 `"drops":{"extended_industrialization:electric_canning_machine":1}`, which the old shape would have
 left empty. Worth an upstream report at the next pack bump.
 
-## Deviations and gaps (slice 1)
+**The three panels' loot tables carry the same 1.21.1 shape** (`bonus_rolls: 0.0` beside the plural
+`conditions`), so they are repaired the same way and the e2e breaks each of them with a stone
+pickaxe, asserting its own item in `drops`. `ports/tools/check_261_dialect.py` reports all four
+tables in the 26.3 dialect.
 
-1. **No crafting recipe** for the machine (see Content); the creative tab is the entry point.
-2. **2 of the jar's 4 data recipes.** The honey pair is `blocked(mod-fluid-tank)`; see the coverage
-   table.
+## Deviations and gaps (slices 1–2)
+
+1. **No crafting recipe** for the machine, the panels or the cells (see Content); the creative tab
+   is the entry point.
+2. **2 of the jar's 4 canning data recipes.** The honey pair is `blocked(mod-fluid-tank)`; see the
+   coverage table.
 3. **No data-driven machine recipe type.** The pin offers no machine-recipe registry (the recipe
-   *kind* API is for the crafting table), so the two recipes are a `const` table in
-   [`src/runtime.rs`](src/runtime.rs) with each row's jar path in a comment. Recorded as the issue
-   shape "a data-driven machine recipe type". Carrying the recipe JSONs without a parser is not an
-   option: an unregistered serializer is a hard load error.
-4. **No menu/GUI.** The container has `menu: None`; automation (hoppers, `/item replace`) and the
-   command are the interfaces. A GUless container is also what the pin measured as *working*
-   (`right_click_block` + `Player::open_menu` is required for a mod menu, which is a later slice).
-5. **No block entity write from another entity's tick.** The machine writes only its own payload, so
-   the `level_tick_post` trap does not apply here; a future slice that pushes into neighbours must
-   use it.
-6. **The block has no `active` state**, so the idle model always shows, and there is no light,
-   particle or hum. The jar's `overlay_*_active` textures ship but are unused.
-7. **No orientation** (upstream's facing is block-entity model data); the port's model faces north.
-8. **Breaking the machine loses its buffer and tanks**: the engine spills a mod container's slots
-   (the e2e saw the potion drop beside the block), but a machine's FE and fluid are not carried on
-   the item. Upstream carries its components; this is a later slice.
-9. **Recipes are not re-read on `/reload`** — there is nothing to re-read while the table is a
-   `const`.
-10. **The rest of the mod**: every family in the coverage table above.
+   *kind* API is for the crafting table), so the two canning recipes are a `const` table in
+   [`src/runtime.rs`](src/runtime.rs) with each row's jar path in a comment.
+4. **No menu/GUI** on any block. The containers and the command are the interfaces.
+5. **No block entity write from another entity's tick.** A panel writes only its own payload.
+6. **The panels have no `active` state, light, particles or orientation**; their model is a plain
+   cube with the jar's top and side overlays.
+7. **The panels do not push their FE out** (`EnergyHelper.autoOutput`) and have **no redstone
+   control**; the extract capability is the automation path and they always run.
+8. **Distilled water does not exist in this pack** (`blocked(no-fluid-registry)`): the tank is
+   declared, locked to `extended_industrialization:distilled_water`, and never fills, so the 1.5×
+   rate and the halved wear are unit-tested only. A cell that outlives its panel keeps its wear on
+   the stack.
+9. **Breaking a panel spills its cell** as a second drop (`drops` shows both the block and the
+   cell): the engine spills a mod container's slots, where upstream's machine would carry its
+   inventory in the item's components. Recorded, not fixed; the canning machine's awkward potion
+   drops the same way.
+10. **A panel's buffer, like the machine's, is not carried on the item** when broken.
+11. **Recipes are not re-read on `/reload`** — there is nothing to re-read while the canning table
+    is a `const`.
+12. **The rest of the mod**: every family in the coverage table above.
 
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
@@ -218,67 +292,95 @@ Pin **`0a875da91dbb0fdcb7ba8c42c11341aa229af51a`**, mixins
 port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg ran through
 `ports/tools/build-slot.sh` (never a bare `cargo`/`horizon.py` build; `CARGO_INCREMENTAL=0`; no
 `--target-dir`), and the game is the launcher's build of this package
-(`native-0a875da-94e62dee31b3`, `native-mods.json` pin = the campaign pin).
+(`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
+the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
+0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
 
-### Ladder
+### Ladder — 0.1.1 (the solar panels)
 
 | Step | Command | Result |
 |---|---|---|
-| runtime tests (RED) | `cargo test --offline` with the tests and a tick that does nothing | **10 failed; 11 passed** — `left: None, right: Some("…/filling/minecraft/water_bottle")`, `assertion failed: tick.active`, `left: 0, right: 2` (`sdk-test-red.log`) |
-| runtime tests | `cargo test --offline` | **31 passed**, 0 failed (`runtime::` 24, `support::` 7) (`sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`sdk-clippy.log`) |
+| the slice's tests (RED) | `cargo test --offline` with the fifteen solar tests and a tick that returns `PanelTick::default()` | **11 failed; 35 passed** — `left: 0.0, right: 1.0` (the sun's efficiency), `left: 0, right: 320` (the rate), `left: None, right: Some(1)` (the wear), `left: 0, right: 1` (the phase) (`sdk-test-red.log`) |
+| tests | `cargo clean -p extended_industrialization && cargo test --offline` | **55 passed**, 0 failed (`runtime::` 39, `support::` 16), `Compiling extended_industrialization v0.1.1` (`sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings, `Checking extended_industrialization v0.1.1` (`sdk-clippy.log`) |
 | format | `cargo fmt --check` | exit 0 (`sdk-fmt.log`) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **37,336 B**, SHA-256 `f5f04d87…949c`, `cmp` **identical**, 24 entries (`LICENSE`, `LICENSE-NOTICE.md`, `README.md` inside), no packed `Cargo.lock` (`sdk-build.log`, `sdk-build-second.log`, `package.log`) |
-| check | `cargo horizon-mod check extended_industrialization.hmod` | exit 0, `native-mod, format native-1/0a875da…/e59da90…, for 26.3` (`sdk-check.log`) |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **66,675 B**, SHA-256 `62ddf14a…a9e4`, `cmp` **identical**, 62 entries (`LICENSE`, `LICENSE-NOTICE.md`, `README.md` inside), no packed `Cargo.lock` in either (`sdk-build.log`, `sdk-build-second.log`, `package.log`) |
+| check | `cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.1 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, `66675 bytes, SHA-256 62ddf14a…` (`sdk-check.log`) |
 | fits (pin) | `cargo horizon-mod fits … --build 0a875da` | `0a875da  made for`, exit 0 (`sdk-fits.log` — a tautology) |
-| fits (different build) | `cargo horizon-mod fits … --build 0b14f8a` | `0b14f8a  fits`, exit 0 (`sdk-fits-other.log`) |
+| fits (different build) | `BUILD_LOCAL=1 cargo horizon-mod fits … --build 0b14f8a` | `0b14f8a  fits`, exit 0 (`sdk-fits-other.log`) |
+| carried-data dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | `4 recipe/loot file(s), every one in the 26.3 dialect (and every requires_tool block has a mineable tag)` |
+| gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1** |
 | in-game | `tools/e2e.sh` on the launcher-built game | **PASS** + `EXIT:0` (`extended_industrialization-e2e/e2e-launcher.log`) |
-| counterfactual | `SELFTEST=1 tools/e2e.sh` | `FAIL: SELFTEST: the filling recipe gave minecraft:potion(minecraft:water) x1, so the assertion is alive` + `EXIT:1` |
-| control | the same script with `GAME=$CONTROL_GAME` (the same Nightly without the package) | `FAIL: expected extended_industrialization:electric_canning_machine at 0,100,0, got 'minecraft:air'` + `EXIT:1` |
-| carried-data dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | `1 recipe/loot file(s), every one in the 26.3 dialect` (the jar's plural loot conditions repaired) |
-| log audit | `python3 ports/tools/check-e2e-logs.py extended_industrialization-e2e --strict` | `logs=3 ok=3 missing-exit=0 bad-exit=0` |
+| counterfactual (the solar assertion) | `SELFTEST=1 tools/e2e.sh` | `FAIL: SELFTEST: the LV panel's buffer rose from 2240 to 17920 FE in the sun, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest.log`) |
+| counterfactual (slice 1's) | `SELFTEST=filling tools/e2e.sh` | `FAIL: SELFTEST: the filling recipe gave minecraft:potion(minecraft:water) x1, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest-filling.log`) |
+| control | `GAME=$CONTROL_GAME tools/e2e.sh` (the same Nightly without the package) | `FAIL: expected extended_industrialization:electric_canning_machine at 0,100,0, got 'minecraft:air'` + `EXIT:1` (`e2e-launcher-control.log`); in-run, the unmodded game also answers `Unknown block type` for both panels and `Unknown item` for an LV cell |
+| log audit | `python3 ports/tools/check-e2e-logs.py extended_industrialization-e2e --strict` | `logs=4 ok=4 missing-exit=0 bad-exit=0` |
 
-Every log prints the package's sha256 and size it ran against (`sdk-test.log` also the three source
-hashes). The game build's own `horizon-native-mods/extended_industrialization/` tree was compared
-byte for byte with the port's `src/`, `assets/`, `data/`, `horizon-mod.toml` and `Cargo.toml`:
-**identical**, so the game under test carries the delivered bytes' sources.
+Every log prints the package's sha256 and size it ran against (`62ddf14a…a9e4`, 66,675 B) and
+`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` the three source hashes. The game build's own
+`horizon-native-mods/extended_industrialization/` tree was compared with the port's `src/`,
+`assets/`, `data/`, `horizon-mod.toml`, `Cargo.toml`, `README.md` and `LICENSE-NOTICE.md`:
+**identical**, so the game under test carries the delivered bytes' sources and content.
 
-### The in-game check (quoted from `e2e-launcher.log`)
+### Ladder — 0.1.0 (the canning machine, for the record)
+
+| Step | Result |
+|---|---|
+| runtime tests (RED) | **10 failed; 11 passed** — `left: None, right: Some("…/filling/minecraft/water_bottle")`, `assertion failed: tick.active` |
+| tests | **31 passed** (`runtime::` 24, `support::` 7) |
+| lints / format | exit 0, 0 warnings / exit 0 |
+| package | **37,336 B**, SHA-256 `f5f04d87…949c`, `cmp` identical, 24 entries, no packed `Cargo.lock` |
+| check / fits | exit 0 / `0a875da  made for` and `0b14f8a  fits` |
+| in-game + control + selftest | `PASS`+`EXIT:0` / `FAIL`+`EXIT:1` / `FAIL`+`EXIT:1` — the three logs are kept under `ports/_shared/evidence/extended_industrialization-e2e/v0.1.0/` |
+
+### The in-game check (quoted from `e2e-launcher.log`, slice 2)
 
 ```
-  fresh: … at 0,100,0: 0/32000 FE (0 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=127
-  after 40 ticks without FE: … 0/32000 FE …, slots [0=minecraft:glass_bottle x1, …], progress 0/1000, active none, t=179
-  fluid: Inserted 1000 mB of minecraft:water into tank 0.
-  after the fill: … in: 1000 mB of minecraft:water, …
-  energy: Energy set to 32000 FE.
-  started: … 30800/32000 FE (3080 EU), in: 650 mB of minecraft:water, out: empty, slots [0=empty, …], progress 600/1000, 80 FE/t, efficiency 0/72, active extended_industrialization:canning_machine/filling/minecraft/water_bottle, t=218
-  after the filling run: … 30000/32000 FE (3000 EU), in: 650 mB of minecraft:water, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], progress 0/1000, t=267
-  after the emptying run: … 28000/32000 FE (2800 EU), in: 650 mB of minecraft:water, out: 350 mB of minecraft:water, slots [2=minecraft:glass_bottle x1], t=323
-  after 40 ticks with an awkward potion: … 28000/32000 FE …, slots [0=minecraft:potion(minecraft:awkward) x1, …], progress 0/1000, active none, t=380
-  after the relaunch: … 28000/32000 FE …, in: 650 mB …, out: 350 mB …, slots [0=minecraft:potion(minecraft:awkward) x1, …]
-  break: {"block":"minecraft:air","drops":{"extended_industrialization:electric_canning_machine":1,"minecraft:potion":1},…}
-  setblock without the package: {"chat":["Unknown block type 'extended_industrialization:electric_canning_machine'",…]}
-PASS: the canning machine's two water recipes ran with their ingredients consumed, a non-water potion started no run, and the buffer, both tanks and the slots survived a relaunch
+  fresh LV panel: extended_industrialization:lv_solar_panel at 4,100,0: 0/32000 FE (0 EU), cell none, water empty (distilled water is not a fluid in this pack), sunlight 6032 sky yes no rain, no storm, rate 0 FE/t, t=523
+  with the LV cell: … 2560/32000 FE (256 EU), cell extended_industrialization:lv_photovoltaic_cell (lv) 11992/12000 left, 32 EU/t, match yes, …, rate 320 FE/t, t=589
+  after 40 ticks: … 18240/32000 FE (1824 EU), cell … 11943/12000 left, 32 EU/t, match yes, …, rate 320 FE/t, t=638
+  the buffer rose 2560 -> 18240 FE across t=589 -> t=638
+  under a block: … 20480/32000 FE (2048 EU), cell …, sunlight 6163 sky no no rain, no storm, rate 0 FE/t, t=654
+  after 40 ticks under the block: … 20480/32000 FE …, t=704          (the buffer stands still)
+  drain down: Extracted 20480 FE.
+  uncovered again: … 4160/32000 FE …, sky yes …, rate 320 FE/t, t=746
+  at midnight: … sunlight 18010 sky yes no rain, no storm, rate 0 FE/t, t=813
+  after 40 ticks at midnight: … 22720/32000 FE …, t=862              (still standing still)
+  noon again: … 25600/32000 FE …, rate 320 FE/t, t=878
+  drain 5000 down: Extracted 5000 FE.
+  drain up: That block has no energy on its up face; nothing was extracted.
+  drain sideways: Unknown face 'sideways': down, up, north, south, west or east.
+  an MV cell in an LV panel: … cell extended_industrialization:mv_photovoltaic_cell (mv) 12000/12000 left, 128 EU/t, match no, …, rate 0 FE/t, t=990
+  MV panel: … 61440/128000 FE (6144 EU), …, rate 1280 FE/t, t=1045
+  HV panel: … 286720/512000 FE (28672 EU), …, rate 5120 FE/t, t=1054
+  before: … 32000/32000 FE (3200 EU), cell … 11726/12000 left …, t=1071
+  after:  … 32000/32000 FE (3200 EU), cell … 11726/12000 left …, t=1174   (across a relaunch)
+  inventory counts: {"extended_industrialization:hv_photovoltaic_cell":1,"extended_industrialization:lv_photovoltaic_cell":1,"extended_industrialization:mv_photovoltaic_cell":1}
+  unknown cell: {"chat":["Unknown item 'extended_industrialization:no_such_cell'", …]}
+  break lv_solar_panel at 4,100,0: {"block":"minecraft:air","block_before":"extended_industrialization:lv_solar_panel","drops":{"extended_industrialization:lv_photovoltaic_cell":1,"extended_industrialization:lv_solar_panel":1}, …}
+PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, and the machine's buffer, both tanks and slots and the panels' cells survived a relaunch
 EXIT:0
 ```
 
-Differentials in the run: a machine with no FE takes nothing and runs nothing; an **awkward** potion
-is neither a glass bottle nor a water bottle, so no recipe starts and no water appears; the
-unmodded game refuses the id. `SELFTEST=1` flips the filling assertion and the leg fails at it, so
-the scenario can fail.
+Differentials in the run: **no cell** makes nothing; **a block above the panel** freezes the buffer
+for 40 ticks and taking it away starts the panel again (so the sky, not a dead panel, is the cause);
+**midnight** freezes it with the sky still visible; **another tier's cell** reads `match no` and
+gives no rate; **the top face** refuses a drain while the other five give it. `SELFTEST=1` flips the
+"the buffer rose" assertion and the leg fails at it, so the scenario can fail; `SELFTEST=filling`
+does the same for slice 1's assertion. The panel's model was not screenshotted (the leg is
+`--headless`, as slice 1's was); every block, item and readout is proven through `horizon-ctl`.
 
 ## Next slice
 
-The **bending machine** (`extended_industrialization:electric_bending_machine`) is the next family
-of the same shape — one item in, one item out, the same LV crafter — and it is the cheapest way to
-extend the table. Its gap line is coverage row "bending machine … **not ported** — their recipes
-need MI plates/ingots the campaign's MI port does not register": the port first owes the MI-side
-items the bending recipes bend (`c:plates/steel`, `modern_industrialization:steel_curved_plate`),
-which belong to `modern_industrialization`, not here. Until those exist, the in-game assertion
-cannot be made fail-capable, so the correct next move is the **`photovoltaic_cell` component + the
-LV/MV/HV solar panels** (coverage row "solar panels … not ported"): a generator with no item
-recipes of their own, provable with `setblock` + `time set day` + the info command, and it reuses
-this slice's buffer and tick. The ctl assertion: place `extended_industrialization:lv_solar_panel`
-at `0,100,0`, `ctl chat "/extended_industrialization info 0 100 0"` twice twenty ticks apart, and
-assert the FE reading **rises** in daylight and **does not rise** under a block placed at
-`0,101,0` (the differential), with the same readout's `t=` proving the two reads are distinct.
+The **solar boiler** (`extended_industrialization:bronze_solar_boiler` / `steel_solar_boiler`) is the
+next family in the same shape and the cheapest one left: a boiler that takes sunlight instead of
+fuel, its own `SolarSunlightComponent` (already ported here as the pure `Sun`), and the
+calcification component (a 33 % efficiency loss an axe resets). Gap line (coverage table):
+"composter, brewery, honey extractor, solar boiler … `blocked(mod-fluid-tank)`". It is *not* free:
+the boiler's output is steam and its input is water, so the slice first owes a decision on which
+fluid the boiler makes — if the campaign's MI port does not register a steam fluid, the in-game
+assertion cannot name the output and the right answer is `blocked(<fluid>)` rather than a boiler
+that fills a tank nobody can read. The in-game assertion that would prove it:
+`/extended_industrialization info <boiler>` after `time set noon` reads `steam <N> mB` rising and
+stands still under a block at `y+1` — exactly the two reads this slice's panel leg already makes,
+plus a drain of the output tank through the fluid capability.

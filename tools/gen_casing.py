@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Generate the package's one port-authored texture: the LV machine casing.
+"""Generate the package's port-authored textures: the LV/MV/HV machine casing plates.
 
-Upstream's canning machine model names `modern_industrialization:block/casing/lv` as its casing and
-composites EI's `overlay_front`/`overlay_side` on top (`modern_industrialization:machine`, a loader
-26.3 does not have). Another mod's namespace cannot be referenced from this package, so the casing is
-drawn here: a 16x16 steel plate with rivets, deterministic and regenerable with `--check`.
+Upstream's machine models name `modern_industrialization:block/casing/<tier>` as their casing and
+composite EI's overlays on top (`modern_industrialization:machine`, a loader 26.3 does not have).
+Another mod's namespace cannot be referenced from this package, so each casing is drawn here: a
+16x16 steel plate with rivets, deterministic and regenerable with `--check`.
 
-The four overlay textures beside it are the jar's own (MIT), copied byte-for-byte; only this base
-plate is generated.
+The overlay textures beside them are the jar's own (MIT), copied byte-for-byte; only these three
+base plates are generated. `lv_machine_casing.png` is slice 1's plate, unchanged.
 """
 from __future__ import annotations
 
@@ -17,31 +17,51 @@ import zlib
 from pathlib import Path
 
 WIDTH = HEIGHT = 16
-OUT = Path("assets/extended_industrialization/textures/block/lv_machine_casing.png")
+OUT_DIR = Path("assets/extended_industrialization/textures/block")
 
-# The plate's palette: a cool steel, as Modern Industrialization's LV casing reads.
-BASE = (104, 112, 124, 255)
-LIGHT = (132, 141, 154, 255)
-DARK = (78, 85, 95, 255)
-RIVET = (160, 168, 180, 255)
-SHADOW = (58, 63, 71, 255)
+# Each tier's plate palette: a cool steel, a warmer alloy, then a darker blue steel, which is how
+# Modern Industrialization's LV/MV/HV casings read apart from one another at a glance.
+PALETTES = {
+    "lv": (
+        (104, 112, 124, 255),  # base
+        (132, 141, 154, 255),  # light
+        (78, 85, 95, 255),  # dark
+        (160, 168, 180, 255),  # rivet
+        (58, 63, 71, 255),  # shadow
+    ),
+    "mv": (
+        (118, 124, 118, 255),
+        (146, 152, 144, 255),
+        (88, 94, 88, 255),
+        (172, 178, 168, 255),
+        (64, 69, 64, 255),
+    ),
+    "hv": (
+        (96, 104, 126, 255),
+        (124, 134, 158, 255),
+        (72, 79, 98, 255),
+        (152, 162, 186, 255),
+        (52, 58, 74, 255),
+    ),
+}
 
 
-def pixel(x: int, y: int) -> tuple[int, int, int, int]:
+def pixel(x: int, y: int, palette: tuple[tuple[int, int, int, int], ...]) -> tuple[int, int, int, int]:
     """The colour of (x, y): a bevelled plate with a rivet in each corner."""
+    base, light, dark, rivet, shadow = palette
     edge = x in (0, WIDTH - 1) or y in (0, HEIGHT - 1)
     inner_edge = x in (1, WIDTH - 2) or y in (1, HEIGHT - 2)
     if (x, y) in {(2, 2), (13, 2), (2, 13), (13, 13)}:
-        return RIVET
+        return rivet
     if edge:
         # Light from the north-west, shade on the south-east.
-        return LIGHT if x == 0 or y == 0 else SHADOW
+        return light if x == 0 or y == 0 else shadow
     if inner_edge:
-        return DARK
+        return dark
     # A faint plate seam down the middle, so the casing is not a flat colour.
     if x == 8:
-        return DARK
-    return BASE
+        return dark
+    return base
 
 
 def png(pixels: list[list[tuple[int, int, int, int]]]) -> bytes:
@@ -69,21 +89,25 @@ def png(pixels: list[list[tuple[int, int, int, int]]]) -> bytes:
 
 
 def main() -> int:
-    data = png([[pixel(x, y) for x in range(WIDTH)] for y in range(HEIGHT)])
     check = "--check" in sys.argv[1:]
-    if check:
-        if not OUT.exists():
-            print(f"missing {OUT}", file=sys.stderr)
-            return 1
-        if OUT.read_bytes() != data:
-            print(f"{OUT} does not match the generator", file=sys.stderr)
-            return 1
-        print(f"{OUT} matches ({len(data)} bytes)")
-        return 0
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_bytes(data)
-    print(f"wrote {OUT} ({len(data)} bytes)")
-    return 0
+    status = 0
+    for tier, palette in PALETTES.items():
+        out = OUT_DIR / f"{tier}_machine_casing.png"
+        data = png([[pixel(x, y, palette) for x in range(WIDTH)] for y in range(HEIGHT)])
+        if check:
+            if not out.exists():
+                print(f"missing {out}", file=sys.stderr)
+                status = 1
+            elif out.read_bytes() != data:
+                print(f"{out} does not match the generator", file=sys.stderr)
+                status = 1
+            else:
+                print(f"{out} matches ({len(data)} bytes)")
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+        print(f"wrote {out} ({len(data)} bytes)")
+    return status
 
 
 if __name__ == "__main__":

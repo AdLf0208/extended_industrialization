@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "extended_industrialization:block/hv_solar_panel"
+  }
+}

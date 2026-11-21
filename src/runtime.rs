@@ -386,6 +386,433 @@ impl Canning {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The solar panels (slice 2)
+// ---------------------------------------------------------------------------
+
+/// A solar panel's (and a photovoltaic cell's) cable tier: the three the jar registers
+/// (`EIMachines.java:381`, `EIItems.java:105-107`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelTier {
+    /// `CableTier.LV`.
+    Lv,
+    /// `CableTier.MV`.
+    Mv,
+    /// `CableTier.HV`.
+    Hv,
+}
+
+impl PanelTier {
+    /// The jar's tiers, lowest first.
+    pub const ALL: [Self; 3] = [Self::Lv, Self::Mv, Self::Hv];
+
+    /// The id part the block and the cell share (`lv`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Lv => "lv",
+            Self::Mv => "mv",
+            Self::Hv => "hv",
+        }
+    }
+
+    /// The tier's cable limit in EU a tick (`CableTier.getEu`).
+    pub const fn cable_eu(self) -> i32 {
+        match self {
+            Self::Lv => 32,
+            Self::Mv => 128,
+            Self::Hv => 512,
+        }
+    }
+
+    /// The panel's buffer in EU: `new EnergyComponent(this, () -> tier.getEu() * 100)`.
+    pub const fn capacity_eu(self) -> i32 {
+        self.cable_eu() * 100
+    }
+
+    /// The panel's buffer in FE, the unit this port stores.
+    pub const fn capacity_fe(self) -> i32 {
+        self.capacity_eu() * FE_PER_EU
+    }
+
+    /// The tier an id part names.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+}
+
+/// One solar panel block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelSpec {
+    /// The block's id.
+    pub id: &'static str,
+    /// The tier it is built at, which its cell must match.
+    pub tier: PanelTier,
+}
+
+/// The jar's three panels (`EIMachines.java:381-391`).
+pub const PANELS: &[PanelSpec] = &[
+    PanelSpec {
+        id: "extended_industrialization:lv_solar_panel",
+        tier: PanelTier::Lv,
+    },
+    PanelSpec {
+        id: "extended_industrialization:mv_solar_panel",
+        tier: PanelTier::Mv,
+    },
+    PanelSpec {
+        id: "extended_industrialization:hv_solar_panel",
+        tier: PanelTier::Hv,
+    },
+];
+
+/// The panel with this id, if it is one of ours.
+pub fn panel(id: &str) -> Option<&'static PanelSpec> {
+    PANELS.iter().find(|panel| panel.id == id)
+}
+
+/// Ticks in a Minecraft day (`SolarSunlightComponent.getTime`: `dayTime % 24000`).
+pub const DAY_TICKS: i64 = 24_000;
+/// The first tick of the day (`isSolarTime`: `0 <= time <= 12000`).
+pub const SUNRISE: i64 = 0;
+/// The last tick the sun shines (`isSolarTime`).
+pub const SUNSET: i64 = 12_000;
+/// From here to [`NOON_TO`] the efficiency is exactly 1 (`getSolarEfficiency`).
+pub const NOON_FROM: i64 = 1_500;
+/// The last tick of full efficiency.
+pub const NOON_TO: i64 = 10_500;
+/// `15750000` in `getSolarEfficiency`'s parabola.
+pub const PARABOLA_DIVISOR: f32 = 15_750_000.0;
+/// `2 / 2625` in the same parabola.
+pub const PARABOLA_SLOPE: f32 = 2.0 / 2_625.0;
+/// `usedDistilledWater ? 1.5 : 1` in `SolarGeneratorComponent.getEnergyPerTick`.
+pub const DISTILLED_WATER_BONUS: f32 = 1.5;
+
+/// The time of day a day time names, as upstream's `getTime` wraps it.
+pub fn solar_time_of_day(day_time: i64) -> i64 {
+    day_time.rem_euclid(DAY_TICKS)
+}
+
+/// Whether the sky above the panel can be seen (`SolarSunlightComponent.hasSunlight`'s first half).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sky {
+    /// `level.canSeeSky(pos.above())`: nothing above the panel.
+    Clear,
+    /// A block above it: full sky light does not reach the panel.
+    Blocked,
+}
+
+/// The level's weather, which `hasSunlight` also refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weather {
+    /// Neither raining nor thundering.
+    Clear,
+    /// `Level.isRaining`.
+    Raining,
+    /// `Level.isThundering` (it rains too).
+    Thundering,
+}
+
+/// What the panel can see of the sky this tick: `SolarSunlightComponent`'s inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sun {
+    time: i64,
+    sky: Sky,
+    weather: Weather,
+}
+
+impl Sun {
+    /// The sky at `time` (a day time, wrapped), as a clear day shows it.
+    pub fn at(time: i64) -> Self {
+        Self {
+            time: solar_time_of_day(time),
+            sky: Sky::Clear,
+            weather: Weather::Clear,
+        }
+    }
+
+    /// The same moment with the sky covered.
+    pub fn blocked(self) -> Self {
+        Self {
+            sky: Sky::Blocked,
+            ..self
+        }
+    }
+
+    /// The same moment in this weather.
+    pub fn weather(self, weather: Weather) -> Self {
+        Self { weather, ..self }
+    }
+
+    /// The time of day, 0 to 23,999.
+    pub fn time(self) -> i64 {
+        self.time
+    }
+
+    /// Whether the sky above is open.
+    pub fn sky(self) -> Sky {
+        self.sky
+    }
+
+    /// The weather.
+    pub fn weather_now(self) -> Weather {
+        self.weather
+    }
+
+    /// `isSolarTime`: the day half of the clock, both ends included.
+    pub fn is_solar_time(self) -> bool {
+        (SUNRISE..=SUNSET).contains(&self.time)
+    }
+
+    /// `hasSunlight`: open sky, no rain, no thunder.
+    pub fn has_sunlight(self) -> bool {
+        self.sky == Sky::Clear && self.weather == Weather::Clear
+    }
+
+    /// `canOperate`: daylight and sunlight.
+    pub fn can_operate(self) -> bool {
+        self.is_solar_time() && self.has_sunlight()
+    }
+
+    /// `getSolarEfficiency`: 0 when the panel cannot operate, 1 from 1,500 to 10,500, else the
+    /// parabola through (0, 0), (1500, 1), (12000, 0).
+    pub fn efficiency(self) -> f32 {
+        if !self.can_operate() {
+            return 0.0;
+        }
+        if (NOON_FROM..=NOON_TO).contains(&self.time) {
+            return 1.0;
+        }
+        let time = self.time as f32;
+        // The ends of the curve are 0 in the jar's algebra; f32 rounding can leave a hair below
+        // zero there, and the jar's own guard only reads `> 0`, so the clamp changes nothing.
+        (-(time * time) / PARABOLA_DIVISOR + PARABOLA_SLOPE * time).max(0.0)
+    }
+}
+
+/// What the panel's distilled-water tank holds. Upstream locks the tank to distilled water, so
+/// there is no other fluid to name; this port's fluid registry cannot register it (see notes.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Water {
+    /// Nothing in the tank.
+    None,
+    /// `extended_industrialization:distilled_water`: 1.5 times the energy, half the wear.
+    Distilled,
+}
+
+/// A photovoltaic cell's component (`component/PhotovoltaicCell.java`): the jar's record, as the
+/// item carries it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellSpec {
+    /// The tier the cell belongs to; a panel only uses its own tier's cell.
+    pub tier: PanelTier,
+    /// EU a tick at full sunlight, before the weather and the water.
+    pub eu_per_tick: i32,
+    /// Ticks of sunlight it lasts; 0 means it never wears out (`lastsForever`).
+    pub lifetime_ticks: i32,
+    /// The efficiency floor it guarantees (`minimumEfficiency`); the jar's three ship 0.
+    pub minimum_efficiency: f32,
+}
+
+impl CellSpec {
+    /// `lastsForever`: a cell with no lifetime.
+    pub fn lasts_forever(&self) -> bool {
+        self.lifetime_ticks <= 0
+    }
+}
+
+/// The cell in the panel's slot: its component and the `solar_ticks` the stack has served.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellInSlot {
+    /// The item's component.
+    pub spec: CellSpec,
+    /// The `extended_industrialization:solar_ticks` component on the stack.
+    pub solar_ticks: i32,
+}
+
+impl CellInSlot {
+    /// A fresh cell, as the item's own components give it.
+    pub fn fresh(spec: CellSpec) -> Self {
+        Self {
+            spec,
+            solar_ticks: 0,
+        }
+    }
+
+    /// `getSolarTicksRemaining`: what the cell has left.
+    pub fn remaining(&self) -> i32 {
+        (self.spec.lifetime_ticks - self.solar_ticks).max(0)
+    }
+}
+
+/// What one tick of a panel decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PanelTick {
+    /// FE the cell's rate asked for this tick (a full buffer keeps the rest).
+    pub produced_fe: i32,
+    /// FE that actually entered the buffer.
+    pub inserted_fe: i32,
+    /// The cell the panel used, if one matched its tier.
+    pub used: bool,
+    /// The `solar_ticks` to write on the stack, when it wore this tick.
+    pub worn_ticks: Option<i32>,
+    /// Whether the cell reached its lifetime and left the slot.
+    pub broke: bool,
+    /// The panel's 1-in-20 phase counter after this tick (upstream's `SolarGeneratorComponent.tick`).
+    pub phase: i32,
+}
+
+/// A solar panel's saved state: its buffer. The cell and its wear live on the item stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Panel {
+    /// Stored FE (the block entity's saved `energy`).
+    pub energy: i32,
+}
+
+impl Panel {
+    /// A panel holding `energy`, clamped to its tier's buffer (`readNbt` clamps nothing; the
+    /// capability does, and this is the same bound).
+    pub fn from_energy(energy: i32, tier: PanelTier) -> Self {
+        Self {
+            energy: energy.clamp(0, tier.capacity_fe()),
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took.
+    pub fn insert_fe(&mut self, amount: i32, tier: PanelTier) -> i32 {
+        let room = (tier.capacity_fe() - self.energy).max(0);
+        let taken = amount.clamp(0, room);
+        self.energy += taken;
+        taken
+    }
+
+    /// `getEnergyEfficiency`: the sun's efficiency, floored by the cell's own minimum. The jar's
+    /// three cells ship 0, so this is the sun's; the floor is why a cell may keep working in poor
+    /// light.
+    pub fn efficiency(cell: Option<&CellInSlot>, sun: Sun) -> f32 {
+        let sun = sun.efficiency();
+        match cell {
+            Some(held) => sun.max(held.spec.minimum_efficiency),
+            None => sun,
+        }
+    }
+
+    /// `getEnergyPerTick`: the cell's EU a tick, times the efficiency, times the water's bonus,
+    /// in FE. The jar truncates the float to `long` before storing EU; so does this.
+    pub fn rate_fe(cell: &CellSpec, efficiency: f32, water: Water) -> i32 {
+        if efficiency <= 0.0 || cell.eu_per_tick <= 0 {
+            return 0;
+        }
+        let multiplier = if water == Water::Distilled {
+            DISTILLED_WATER_BONUS
+        } else {
+            1.0
+        };
+        let eu = (cell.eu_per_tick as f32 * efficiency * multiplier) as i64;
+        i32::try_from(eu * i64::from(FE_PER_EU)).unwrap_or(i32::MAX)
+    }
+
+    /// Whether the cell wears this tick: one tick per run without water, one every other tick with
+    /// it (`(!usedDistilledWater || tick % 2 == 0) && !lastsForever`).
+    pub fn wears(cell: &CellSpec, water: Water, phase: i32) -> bool {
+        !cell.lasts_forever() && (water != Water::Distilled || phase % 2 == 0)
+    }
+
+    /// `SolarPanelMachineBlockEntity.tick` and `SolarGeneratorComponent.tick` for one tick: only in
+    /// usable light (`getEnergyEfficiency() > 0`), the panel advances its phase, uses a cell of its
+    /// own tier, inserts the cell's rate and wears the cell.
+    pub fn tick(
+        &mut self,
+        cell: Option<CellInSlot>,
+        sun: Sun,
+        water: Water,
+        tier: PanelTier,
+        phase: i32,
+    ) -> PanelTick {
+        let mut tick = PanelTick {
+            phase,
+            ..PanelTick::default()
+        };
+        // `if generator.getEnergyEfficiency() > 0 && ... { generator.tick() }`: with no usable
+        // light the panel does nothing at all, its phase included.
+        if Self::efficiency(cell.as_ref(), sun) <= 0.0 {
+            return tick;
+        }
+        tick.phase = phase % 20 + 1;
+        // A cell of another tier is not used, and stays in its slot: upstream's
+        // `photovoltaicCellTest` answers false and the else branch only forgets the cell.
+        let Some(mut held) = cell.filter(|held| held.spec.tier == tier) else {
+            return tick;
+        };
+        let efficiency = Self::efficiency(Some(&held), sun);
+        tick.produced_fe = Self::rate_fe(&held.spec, efficiency, water);
+        tick.inserted_fe = self.insert_fe(tick.produced_fe, tier);
+        tick.used = true;
+        if Self::wears(&held.spec, water, tick.phase) {
+            held.solar_ticks += 1;
+            if held.remaining() <= 0 {
+                tick.broke = true;
+            } else {
+                tick.worn_ticks = Some(held.solar_ticks);
+            }
+        }
+        tick
+    }
+}
+
+/// What `/extended_industrialization info` prints for a panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelStatus {
+    /// Stored FE.
+    pub energy: i32,
+    /// The tier's capacity in FE.
+    pub capacity_fe: i32,
+    /// Stored FE in EU (`energy / FE_PER_EU`), as upstream reports EU.
+    pub eu: i32,
+    /// The rate this tick's light gives, in FE a tick.
+    pub rate_fe: i32,
+    /// The light's efficiency in thousandths, for the readout.
+    pub efficiency_permille: u16,
+    /// The cell in the slot and its wear, if there is one.
+    pub cell: Option<CellInSlot>,
+    /// Whether the cell's tier is the panel's, so it is used.
+    pub cell_matches: bool,
+    /// What the sky is.
+    pub sun: Sun,
+    /// What the water tank holds.
+    pub water: Water,
+}
+
+impl Panel {
+    /// The readout's numbers for this panel, its cell and the sky now.
+    pub fn status(
+        &self,
+        cell: Option<CellInSlot>,
+        sun: Sun,
+        water: Water,
+        tier: PanelTier,
+    ) -> PanelStatus {
+        let efficiency = Self::efficiency(cell.as_ref(), sun);
+        // A cell of another tier is not used, so the readout shows no rate for it, as the tick
+        // generates nothing from it.
+        let cell_matches = cell.is_some_and(|held| held.spec.tier == tier);
+        let rate_fe = cell
+            .filter(|_| cell_matches)
+            .map(|held| Self::rate_fe(&held.spec, efficiency, water))
+            .unwrap_or(0);
+        PanelStatus {
+            energy: self.energy,
+            capacity_fe: tier.capacity_fe(),
+            eu: self.energy / FE_PER_EU,
+            rate_fe,
+            efficiency_permille: (efficiency * 1_000.0).clamp(0.0, 1_000.0) as u16,
+            cell,
+            cell_matches,
+            sun,
+            water,
+        }
+    }
+}
+
 /// The recipe with this id, if the table holds it.
 pub fn recipe(id: &str) -> Option<&'static CanningRecipe> {
     RECIPES.iter().find(|recipe| recipe.id == id)
@@ -1092,6 +1519,385 @@ mod tests {
         assert_eq!(
             status.active,
             Some("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The solar panels (slice 2)
+    // -----------------------------------------------------------------------
+
+    /// The jar's LV cell (`EIItems.java:105`): 32 EU a tick, 12,000 ticks, no floor.
+    fn lv_cell() -> CellSpec {
+        CellSpec {
+            tier: PanelTier::Lv,
+            eu_per_tick: 32,
+            lifetime_ticks: 12_000,
+            minimum_efficiency: 0.0,
+        }
+    }
+
+    /// The jar's MV cell (`EIItems.java:106`).
+    fn mv_cell() -> CellSpec {
+        CellSpec {
+            tier: PanelTier::Mv,
+            eu_per_tick: 128,
+            lifetime_ticks: 12_000,
+            minimum_efficiency: 0.0,
+        }
+    }
+
+    /// Noon: the sun at full efficiency, no cloud.
+    fn noon() -> Sun {
+        Sun::at(6_000)
+    }
+
+    #[test]
+    fn the_three_panels_are_the_jars_tiers_and_the_cell_sets_their_buffer() {
+        assert_eq!(PANELS.len(), 3, "the jar registers LV, MV and HV");
+        let lv = panel("extended_industrialization:lv_solar_panel").expect("the LV panel");
+        assert_eq!(lv.tier, PanelTier::Lv);
+        assert_eq!(lv.tier.capacity_eu(), 3_200, "tier.getEu() * 100");
+        assert_eq!(
+            lv.tier.capacity_fe(),
+            32_000,
+            "the same buffer as the canning machine"
+        );
+        assert_eq!(PanelTier::Mv.capacity_fe(), 128_000);
+        assert_eq!(PanelTier::Hv.capacity_fe(), 512_000);
+        assert_eq!(
+            panel("extended_industrialization:mv_solar_panel").map(|p| p.tier),
+            Some(PanelTier::Mv)
+        );
+        assert_eq!(
+            panel("extended_industrialization:hv_solar_panel").map(|p| p.tier),
+            Some(PanelTier::Hv)
+        );
+        assert!(panel("extended_industrialization:electric_canning_machine").is_none());
+        assert!(panel("extended_industrialization:lv_solar_boiler").is_none());
+        assert_eq!(PanelTier::from_id("hv"), Some(PanelTier::Hv));
+        assert_eq!(PanelTier::from_id("ev"), None);
+    }
+
+    #[test]
+    fn the_sun_is_up_from_zero_to_twelve_thousand_ticks() {
+        assert_eq!(solar_time_of_day(6_000), 6_000);
+        assert_eq!(solar_time_of_day(30_000), 6_000, "the clock wraps at a day");
+        assert!(Sun::at(0).is_solar_time());
+        assert!(Sun::at(12_000).is_solar_time());
+        assert!(!Sun::at(12_001).is_solar_time());
+        assert!(!Sun::at(18_000).is_solar_time(), "midnight");
+    }
+
+    #[test]
+    fn the_middle_of_the_day_is_full_efficiency_and_the_edges_fall_to_nothing() {
+        assert_eq!(Sun::at(1_500).efficiency(), 1.0);
+        assert_eq!(Sun::at(6_000).efficiency(), 1.0);
+        assert_eq!(Sun::at(10_500).efficiency(), 1.0);
+        assert_eq!(
+            Sun::at(12_000).efficiency(),
+            0.0,
+            "(12000, 0) is on the curve"
+        );
+        assert_eq!(Sun::at(0).efficiency(), 0.0, "(0, 0) is on the curve");
+        // (750, 0.5357…): -(750²)/15750000 + 2*750/2625.
+        let dawn = Sun::at(750).efficiency();
+        assert!(
+            (dawn - 0.535_714).abs() < 1e-5,
+            "the dawn parabola gave {dawn}"
+        );
+        let dusk = Sun::at(11_250).efficiency();
+        assert!(
+            (dusk - 0.535_714).abs() < 1e-5,
+            "the dusk parabola gave {dusk}"
+        );
+        assert_eq!(Sun::at(18_000).efficiency(), 0.0, "no sun at night");
+    }
+
+    #[test]
+    fn a_covered_sky_rain_and_thunder_all_stop_the_sun() {
+        assert_eq!(noon().efficiency(), 1.0);
+        assert!(
+            !noon().blocked().can_operate(),
+            "canSeeSky above the panel is what makes it a solar panel"
+        );
+        assert_eq!(noon().blocked().efficiency(), 0.0);
+        assert_eq!(noon().weather(Weather::Raining).efficiency(), 0.0);
+        assert_eq!(noon().weather(Weather::Thundering).efficiency(), 0.0);
+        assert!(
+            noon().weather(Weather::Raining).is_solar_time(),
+            "it is still day"
+        );
+    }
+
+    #[test]
+    fn the_rate_is_the_cells_eu_a_tick_times_the_light() {
+        let cell = lv_cell();
+        assert_eq!(
+            Panel::rate_fe(&cell, noon().efficiency(), Water::None),
+            320,
+            "32 EU a tick at full sun, in FE"
+        );
+        assert_eq!(
+            Panel::rate_fe(&cell, Sun::at(750).efficiency(), Water::None),
+            170,
+            "32 * 0.5357 truncated to 17 EU"
+        );
+        assert_eq!(
+            Panel::rate_fe(&cell, noon().efficiency(), Water::Distilled),
+            480,
+            "1.5x with distilled water"
+        );
+        assert_eq!(
+            Panel::rate_fe(&mv_cell(), noon().efficiency(), Water::None),
+            1_280
+        );
+        assert_eq!(
+            Panel::rate_fe(
+                &CellSpec {
+                    tier: PanelTier::Hv,
+                    eu_per_tick: 512,
+                    lifetime_ticks: 12_000,
+                    minimum_efficiency: 0.0,
+                },
+                noon().efficiency(),
+                Water::None
+            ),
+            5_120
+        );
+        assert_eq!(
+            Panel::rate_fe(&cell, 0.0, Water::None),
+            0,
+            "no light, no FE"
+        );
+    }
+
+    #[test]
+    fn a_panel_generates_at_its_cells_rate_and_fills_its_buffer() {
+        let mut panel = Panel::default();
+        let tick = panel.tick(
+            Some(CellInSlot::fresh(lv_cell())),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+            0,
+        );
+        assert!(tick.used, "the cell is the panel's tier");
+        assert_eq!(tick.produced_fe, 320);
+        assert_eq!(tick.inserted_fe, 320);
+        assert_eq!(panel.energy, 320);
+        assert_eq!(
+            tick.worn_ticks,
+            Some(1),
+            "one tick of sunshine is one tick of wear"
+        );
+        assert!(!tick.broke);
+        assert_eq!(tick.phase, 1);
+
+        // The buffer stops at the tier's capacity, and reports only what fitted.
+        panel.energy = PanelTier::Lv.capacity_fe() - 100;
+        let tick = panel.tick(
+            Some(CellInSlot::fresh(lv_cell())),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+            1,
+        );
+        assert_eq!(tick.produced_fe, 320);
+        assert_eq!(tick.inserted_fe, 100);
+        assert_eq!(panel.energy, PanelTier::Lv.capacity_fe());
+    }
+
+    #[test]
+    fn night_and_a_covered_sky_give_nothing_and_do_not_wear_the_cell() {
+        for sun in [
+            Sun::at(18_000),
+            noon().blocked(),
+            noon().weather(Weather::Raining),
+        ] {
+            let mut panel = Panel::default();
+            let tick = panel.tick(
+                Some(CellInSlot::fresh(lv_cell())),
+                sun,
+                Water::None,
+                PanelTier::Lv,
+                5,
+            );
+            assert_eq!(tick.produced_fe, 0, "no sun at {sun:?}");
+            assert!(!tick.used, "the cell is not used in the dark");
+            assert_eq!(tick.worn_ticks, None, "no sunshine, no wear");
+            assert_eq!(
+                tick.phase, 5,
+                "the phase only advances while the panel runs"
+            );
+            assert_eq!(panel.energy, 0);
+        }
+    }
+
+    #[test]
+    fn a_cell_of_another_tier_is_not_used() {
+        let mut panel = Panel::default();
+        let tick = panel.tick(
+            Some(CellInSlot::fresh(mv_cell())),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+            0,
+        );
+        assert!(!tick.used, "an MV cell in an LV panel");
+        assert_eq!(tick.produced_fe, 0);
+        assert_eq!(tick.worn_ticks, None, "an unused cell does not wear");
+        assert_eq!(panel.energy, 0);
+        assert_eq!(tick.phase, 1, "the panel still ran");
+    }
+
+    #[test]
+    fn a_panel_with_no_cell_makes_nothing() {
+        let mut panel = Panel::default();
+        let tick = panel.tick(None, noon(), Water::None, PanelTier::Lv, 0);
+        assert!(!tick.used);
+        assert_eq!(tick.produced_fe, 0);
+        assert_eq!(panel.energy, 0);
+        assert_eq!(
+            tick.phase, 1,
+            "upstream advances the phase before it reads the slot"
+        );
+    }
+
+    #[test]
+    fn distilled_water_raises_the_rate_and_halves_the_wear() {
+        let mut panel = Panel::default();
+        let fresh = CellInSlot::fresh(lv_cell());
+        // Without water: wear on every tick.
+        assert_eq!(
+            panel
+                .tick(Some(fresh), noon(), Water::None, PanelTier::Lv, 0)
+                .worn_ticks,
+            Some(1)
+        );
+        assert_eq!(
+            panel
+                .tick(Some(fresh), noon(), Water::None, PanelTier::Lv, 1)
+                .worn_ticks,
+            Some(1)
+        );
+        // With distilled water: only on the even phase, and at 1.5x the rate.
+        let odd = panel.tick(Some(fresh), noon(), Water::Distilled, PanelTier::Lv, 0);
+        assert_eq!(odd.worn_ticks, None, "phase 1 does not wear a watered cell");
+        assert_eq!(odd.produced_fe, 480);
+        let even = panel.tick(Some(fresh), noon(), Water::Distilled, PanelTier::Lv, 1);
+        assert_eq!(even.worn_ticks, Some(1), "phase 2 wears it");
+    }
+
+    #[test]
+    fn a_cell_breaks_when_its_lifetime_is_spent() {
+        let short = CellSpec {
+            lifetime_ticks: 2,
+            ..lv_cell()
+        };
+        let mut panel = Panel::default();
+        let first = panel.tick(
+            Some(CellInSlot::fresh(short)),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+            0,
+        );
+        assert_eq!(first.worn_ticks, Some(1));
+        assert!(!first.broke);
+        let second = panel.tick(
+            Some(CellInSlot {
+                spec: short,
+                solar_ticks: 1,
+            }),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+            1,
+        );
+        assert!(
+            second.broke,
+            "the second tick spends the second of two ticks"
+        );
+        assert_eq!(second.worn_ticks, None);
+        assert!(second.used, "it still generated on the tick it broke");
+    }
+
+    #[test]
+    fn a_cell_that_lasts_forever_never_wears() {
+        let forever = CellSpec {
+            lifetime_ticks: 0,
+            ..lv_cell()
+        };
+        assert!(forever.lasts_forever());
+        let mut panel = Panel::default();
+        for phase in 0..5 {
+            let tick = panel.tick(
+                Some(CellInSlot::fresh(forever)),
+                noon(),
+                Water::None,
+                PanelTier::Lv,
+                phase,
+            );
+            assert_eq!(tick.worn_ticks, None);
+            assert!(!tick.broke);
+        }
+        assert_eq!(panel.energy, 320 * 5);
+    }
+
+    #[test]
+    fn the_hv_panel_holds_five_hundred_and_twelve_thousand_fe() {
+        let mut panel = Panel::from_energy(PanelTier::Hv.capacity_fe() + 1, PanelTier::Hv);
+        assert_eq!(panel.energy, PanelTier::Hv.capacity_fe());
+        assert_eq!(panel.insert_fe(1, PanelTier::Hv), 0);
+        panel.energy = 0;
+        assert_eq!(panel.insert_fe(-5, PanelTier::Hv), 0);
+        assert_eq!(Panel::from_energy(-1, PanelTier::Lv).energy, 0);
+    }
+
+    #[test]
+    fn the_readout_says_what_the_panel_makes_now() {
+        let panel = Panel { energy: 12_800 };
+        let status = panel.status(
+            Some(CellInSlot {
+                spec: lv_cell(),
+                solar_ticks: 40,
+            }),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+        );
+        assert_eq!(status.energy, 12_800);
+        assert_eq!(status.capacity_fe, 32_000);
+        assert_eq!(status.eu, 1_280);
+        assert_eq!(status.rate_fe, 320);
+        assert_eq!(status.efficiency_permille, 1_000);
+        assert!(status.cell_matches);
+        assert_eq!(status.cell.map(|cell| cell.remaining()), Some(11_960));
+        assert_eq!(status.sun.time(), 6_000);
+
+        let mismatched = panel.status(
+            Some(CellInSlot::fresh(mv_cell())),
+            noon(),
+            Water::None,
+            PanelTier::Lv,
+        );
+        assert!(!mismatched.cell_matches);
+        assert_eq!(mismatched.rate_fe, 0, "the panel would not use this cell");
+    }
+
+    #[test]
+    fn only_the_three_panel_ids_are_panels() {
+        for tier in PanelTier::ALL {
+            let id = format!("extended_industrialization:{}_solar_panel", tier.id());
+            assert!(panel(&id).is_some(), "{id}");
+        }
+        assert!(
+            panel(MACHINE_ID).is_none(),
+            "the canning machine is no panel"
+        );
+        assert!(
+            !Canning::is_machine("extended_industrialization:hv_solar_panel"),
+            "a panel is no canning machine"
         );
     }
 

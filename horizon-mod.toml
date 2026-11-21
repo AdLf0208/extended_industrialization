@@ -2,17 +2,20 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.0"
-description = """A port of Extended Industrialization 1.16.5 for Horizon, slice 1: the electric canning
-machine, the modern_industrialization machine tier's LV canning machine. The block carries a 32,000 FE
-buffer, two item input slots, two item output slots and the mod's two 16,000 mB tanks (one for what a
-recipe fills from, one for what it fills), and runs Modern Industrialization's CrafterComponent tick:
-a recipe costs eu * duration EU, the LV tier starts at 8 EU a tick and its earned overclock ticks
-speed it up without making it cheaper. The jar's two water canning recipes are carried — filling a
-glass bottle from 350 mB of water into a water bottle, and emptying a water bottle back into 350 mB
-and a glass bottle — and the machine's own state is exposed through /extended_industrialization. The
-honey recipes, the rest of the canning machine's generated recipes, the multiblocks, the solar panels
-and boilers, the tesla network, the farmer and the tools are not ported yet."""
+version = "0.1.1"
+description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
+machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
+input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
+CrafterComponent tick (a recipe costs eu * duration EU, the LV tier starts at 8 EU a tick and its
+earned overclock ticks speed it up without making it cheaper), over the jar's two water canning
+recipes — filling a glass bottle from 350 mB of water into a water bottle, and emptying a water bottle
+back into 350 mB and a glass bottle. Slice 2 is the LV/MV/HV solar panels: each generates from a
+photovoltaic cell of its own tier (32, 128 and 512 EU a tick, 12,000 ticks of life) at the day's
+sunlight efficiency, from a buffer of tier * 100 EU that gives FE through every face but the top, and
+grows nothing at night, under a covered sky, in rain or in a storm; the cell wears as it works and
+carries its wear on the item. The machine's own state is exposed through /extended_industrialization.
+The honey recipes, the rest of the canning machine's generated recipes, the solar boilers, the
+multiblocks, the tesla network, the farmer and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside the carried assets/ and data/.

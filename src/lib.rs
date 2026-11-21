@@ -27,8 +27,8 @@ pub mod runtime;
 pub mod support;
 
 use mod_api::{
-    self, Flow, Hooks, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost,
+    self, ComponentTypesEvent, Flow, Hooks, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost,
 };
 
 #[derive(Default)]
@@ -42,9 +42,15 @@ impl Hooks for Mod {
         support::declare(registrar, context);
     }
 
-    /// `/extended_industrialization info|energy|fluid`: the readout and the harness controls.
+    /// `/extended_industrialization info|energy|fluid|drain`: the readout and the harness controls.
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         support::declare_commands(event);
+    }
+
+    /// The two data component types the photovoltaic cells carry. A content item may only set a
+    /// type a native mod registered (`docs/mods.md`), and this is the one moment to register them.
+    fn component_types(&self, _context: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
+        support::declare_component_types(event);
     }
 
     /// The command body: the parsed position, then one line about the machine there.

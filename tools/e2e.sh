@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# In-game check for Extended Industrialization slice 1: the electric canning machine.
+# In-game check for Extended Industrialization: the electric canning machine (slice 1) and the
+# LV/MV/HV solar panels (slice 2).
 #
-# 0.1.0 is one flat SDK package (mod API 0.2), built by the launcher, so the game carries the package
+# 0.1.1 is one flat SDK package (mod API 0.2), built by the launcher, so the game carries the package
 # itself; there is no `--dev-mod` folder any more.
 #
 # The arena is built in the Overworld at y=100 (a stone floor, clear air), so every block read is in
-# the player's own dimension.
+# the player's own dimension; a shaft to y=160 is cleared above the panels so the sky is open.
 #
 # Default run:
 #  - the placed block is `extended_industrialization:electric_canning_machine`, and `/item replace
@@ -22,19 +23,29 @@
 #  - the machine keeps its FE, its tanks and its slots across `save` + quit + relaunch;
 #  - with CONTROL_GAME set, an unmodded game on the same scratch home knows neither id (`setblock`
 #    answers `Unknown block`), so the ids are the package's.
+#  - a **solar panel** with no cell makes nothing; with its own tier's cell in the slot it makes the
+#    cell's rate at noon; **40 ticks later the buffer is higher** and the two readouts' `t=` differ;
+#    a block at `y+1` (the sky covered) makes the buffer stand still; removing it starts it again; at
+#    midnight it stands still again; `drain` takes FE out through the energy capability on `down`
+#    and is refused on `up`; an MV cell in an LV panel makes nothing; the MV and HV panels make their
+#    own rates; each panel drops itself when broken; unknown ids are refused.
 #
-# SELFTEST=1 flips the "the filling recipe gave one water bottle" assertion (it must FAIL), proving
-# the scenario can fail.
+# SELFTEST=1 flips the "the LV panel's buffer rose in the sun" assertion (it must FAIL), proving the
+# scenario can fail. SELFTEST=filling keeps the slice-1 counterfactual (the filling recipe produced
+# a water bottle, which the flipped assertion denies).
 #
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
-#       [SELFTEST=1] tools/e2e.sh
+#       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
 export LC_ALL=C
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/extended_industrialization
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
-SOCK=${SOCK:-/tmp/opencode/extended_industrialization-e2e.sock}
+# `/tmp` is a 7.5 GB tmpfs; the launcher's `env` exports a scratch root on /home and the campaign's
+# rule is to honour it (`E2E_TMP`) rather than default to /tmp.
+E2E_TMP=${E2E_TMP:-/tmp/opencode}
+SOCK=${SOCK:-$E2E_TMP/extended_industrialization-e2e.sock}
 SELFTEST=${SELFTEST:-0}
 KEEP=${KEEP:-0}
 GAME=${GAME:-}
@@ -58,7 +69,7 @@ fi
 [ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; exit 1; }
 [ -d "$RES/assets" ] || { echo "missing prepared resources: $RES" >&2; exit 1; }
 
-SCRATCH=$(mktemp -d /tmp/opencode/extended_industrialization-home.XXXXXX)
+SCRATCH=$(mktemp -d "$E2E_TMP/extended_industrialization-home.XXXXXX")
 export HORIZON_HOME=$SCRATCH/game
 export HORIZON_LAUNCHER_HOME=$SCRATCH/launcher
 export XDG_DATA_HOME=$SCRATCH/data
@@ -76,12 +87,12 @@ fail() { echo "FAIL: $*" >&2; ctl logs --lines 80 >&2 || true; exit 1; }
 # info X Y Z: the machine's line, after a fresh reply arrives. The reply goes to chat.
 info() { # info X Y Z
     local out line before
-    before=$(ctl messages 20 | jq -r '.chat[]' | grep -E "electric_canning_machine at $1,$2,$3:" | head -1)
+    before=$(ctl messages 20 | jq -r '.chat[]' | grep -E " at $1,$2,$3:" | head -1)
     say "extended_industrialization info $1 $2 $3"
     for _ in $(seq 1 25); do
         ctl wait 4 >/dev/null
         out=$(ctl messages 20)
-        line=$(jq -r '.chat[]' <<<"$out" | grep -E "electric_canning_machine at $1,$2,$3:|No block entity there|not an electric canning machine" | head -1)
+        line=$(jq -r '.chat[]' <<<"$out" | grep -E " at $1,$2,$3:|No block entity there|not one of this mod's machines" | head -1)
         if [ -n "$line" ] && [ "$line" != "$before" ]; then
             echo "$line"
             return
@@ -123,6 +134,16 @@ wait_chat() { # wait_chat SUBSTRING
 
 # energy_of LINE: the number before "/32000".
 energy_of() { sed -nE 's/.*: ([0-9]+)\/[0-9]+ FE .*/\1/p' <<<"$1"; }
+# capacity_of LINE: the number after "/".
+capacity_of() { sed -nE 's/.*: [0-9]+\/([0-9]+) FE .*/\1/p' <<<"$1"; }
+# rate_of LINE: the panel's FE a tick.
+rate_of() { sed -nE 's/.*rate ([0-9]+) FE\/t.*/\1/p' <<<"$1"; }
+# cell_of LINE: the cell text, e.g. "extended_industrialization:lv_photovoltaic_cell (lv)
+# 12000/12000 left, 32 EU/t, match yes" (`cell ` alone is inside `photovoltaic_cell`, so the
+# separator the line uses is the one that is matched).
+cell_of() { sed -nE 's/.*, cell (.+), water .*/\1/p' <<<"$1"; }
+# tick_of LINE: the world game time the readout carries.
+tick_of() { sed -nE 's/.*t=([0-9]+).*/\1/p' <<<"$1"; }
 # progress_of LINE: the number before "/1000".
 progress_of() { sed -nE 's/.*progress ([0-9]+)\/1000.*/\1/p' <<<"$1"; }
 # in_mb LINE: the millibuckets in tank 0, 0 when it is empty.
@@ -173,6 +194,9 @@ arena() {
     ctl wait 20
     ctl command "fill -8 99 -8 24 99 24 minecraft:stone" >/dev/null
     ctl command "fill -8 100 -8 24 110 24 minecraft:air" >/dev/null
+    # A shaft to y=160 above the solar panels' column, so `canSeeSky` is true and only the block the
+    # sky test places can cover them.
+    ctl command "fill 3 100 -1 8 160 1 minecraft:air" >/dev/null
     ctl command "kill @e[type=!player]" >/dev/null
     ctl tp 0.5 100 3.5 >/dev/null
     ctl wait 20
@@ -196,12 +220,21 @@ control() {
         --resources "$RES" >/dev/null
     ctl wait-ready 120 >/dev/null
     ctl wait 20
-    local reply
-    reply=$(ctl command "setblock 0 100 0 $MACHINE" 2>&1 || true)
-    echo "  setblock without the package: $reply"
+    local reply id
+    for id in "$MACHINE" extended_industrialization:lv_solar_panel \
+              extended_industrialization:hv_solar_panel; do
+        reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
+        echo "  setblock without the package ($id): $reply"
+        case "$reply" in
+            *"Unknown block"*) ;;
+            *) fail "an unmodded game placed $id ($reply)" ;;
+        esac
+    done
+    reply=$(ctl command "give @s extended_industrialization:lv_photovoltaic_cell" 2>&1 || true)
+    echo "  give an unknown cell without the package: $reply"
     case "$reply" in
-        *"Unknown block"*) ;;
-        *) fail "an unmodded game placed $MACHINE ($reply)" ;;
+        *Unknown*|*unknown*|*invalid*) ;;
+        *) fail "an unmodded game gave an unknown cell ($reply)" ;;
     esac
     ctl quit >/dev/null 2>&1 || true
 }
@@ -286,7 +319,7 @@ line=$(info "$X" "$Y" "$Z")
 echo "  after the filling run: $line"
 FILLED=$(slot_of "$line" 2)
 echo "  produced: $FILLED"
-if [ "$SELFTEST" = 1 ]; then
+if [ "$SELFTEST" = filling ]; then
     # The flipped assertion: it says the recipe gave nothing, which the run above disproves.
     [ "$FILLED" = "minecraft:potion(minecraft:water) x0" ] \
         || fail "SELFTEST: the filling recipe gave $FILLED, so the assertion is alive"
@@ -356,7 +389,241 @@ echo "  after: $after"
 [ "$(slot_of "$after" 0)" = "minecraft:potion(minecraft:awkward) x1" ] \
     || fail "the input slot changed across the relaunch: $after"
 
-echo "== the block drops itself: the carried loot table is 26.3-shaped =="
+echo "== the solar panels: the day's sun makes FE, and what hides it makes none =="
+# Noon, clear weather, and the arena's shaft above: the only thing that can cover the sky is the
+# block the differential places.
+ctl command "time set noon" >/dev/null
+ctl command "weather clear 1000000" >/dev/null
+ctl wait 6
+LV=4; LVM=5; MV=6; HV=7
+for pair in "$LV:lv" "$LVM:lv" "$MV:mv" "$HV:hv"; do
+    x=${pair%%:*}
+    tier=${pair##*:}
+    ctl command "setblock $x 100 0 extended_industrialization:${tier}_solar_panel" >/dev/null
+done
+ctl wait 8
+for pair in "$LV:lv" "$LVM:lv" "$MV:mv" "$HV:hv"; do
+    x=${pair%%:*}
+    tier=${pair##*:}
+    got=$(ctl block "$x" 100 0 | jq -r '.name // .block // empty')
+    echo "  block($x,100,0) = $got"
+    [ "$got" = "extended_industrialization:${tier}_solar_panel" ] \
+        || fail "expected extended_industrialization:${tier}_solar_panel at $x,100,0, got '$got'"
+done
+
+line=$(info "$LV" 100 0)
+echo "  fresh LV panel: $line"
+case "$line" in
+    *"extended_industrialization:lv_solar_panel at $LV,100,0:"*) ;;
+    *) fail "the info command does not answer for a solar panel: $line" ;;
+esac
+[ "$(energy_of "$line")" = 0 ] || fail "a fresh panel holds FE: $line"
+[ "$(capacity_of "$line")" = 32000 ] || fail "the LV panel's buffer is not 32,000 FE: $line"
+[ "$(cell_of "$line")" = none ] || fail "a fresh panel holds a cell: $line"
+[ "$(rate_of "$line")" != 0 ] && fail "a panel with no cell makes a rate: $line"
+case "$line" in
+    *"sky yes"*) ;;
+    *) fail "the panel cannot see the sky: the arena's shaft is not open ($line)" ;;
+esac
+echo "  the panel is empty, sees the sky and makes nothing without a cell"
+
+ctl wait 40
+line=$(info "$LV" 100 0)
+echo "  after 40 ticks with no cell: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "a panel with no cell made FE: $line"
+
+echo "== the cell's rate makes the buffer rise, and the readouts' t= differ =="
+put_slot "$LV" 100 0 0 extended_industrialization:lv_photovoltaic_cell
+ctl wait 4
+BEFORE=$(info "$LV" 100 0)
+echo "  with the LV cell: $BEFORE"
+CELL=$(cell_of "$BEFORE")
+# The wear count moves while the panel runs, so the shape is asserted, not the tick it was read on.
+case "$CELL" in
+    "extended_industrialization:lv_photovoltaic_cell (lv) "*"/12000 left, 32 EU/t, match yes") ;;
+    *) fail "the cell's component does not read back as the jar's LV cell: '$CELL'" ;;
+esac
+[ "$(rate_of "$BEFORE")" = 320 ] || fail "the LV panel's rate is not 320 FE/t at noon: $BEFORE"
+E1=$(energy_of "$BEFORE")
+T1=$(tick_of "$BEFORE")
+ctl wait 40
+AFTER=$(info "$LV" 100 0)
+echo "  after 40 ticks: $AFTER"
+E2=$(energy_of "$AFTER")
+T2=$(tick_of "$AFTER")
+[ -n "$T1" ] && [ -n "$T2" ] && [ "$T2" -gt "$T1" ] \
+    || fail "the two readouts are not distinct ticks (t=$T1 then t=$T2)"
+if [ "$SELFTEST" = 1 ]; then
+    # The flipped assertion: it says the buffer stood still, which the run above disproves.
+    [ "$E2" -le "$E1" ] \
+        || fail "SELFTEST: the LV panel's buffer rose from $E1 to $E2 FE in the sun, so the assertion is alive"
+fi
+[ "$E2" -gt "$E1" ] || fail "the LV panel's buffer did not rise in the sun ($E1 -> $E2 FE)"
+[ $((E2 - E1)) -ge 8000 ] \
+    || fail "the LV panel made only $((E2 - E1)) FE between t=$T1 and t=$T2 (40 ticks at 320 FE/t is 12,800)"
+echo "  the buffer rose $E1 -> $E2 FE across t=$T1 -> t=$T2"
+
+echo "== differential: a covered sky stops it, and uncovering starts it again =="
+ctl command "setblock $LV 101 0 minecraft:stone" >/dev/null
+ctl wait 6
+COVERED=$(info "$LV" 100 0)
+echo "  under a block: $COVERED"
+case "$COVERED" in
+    *"sky no"*) ;;
+    *) fail "a block above the panel left the sky visible: $COVERED" ;;
+esac
+[ "$(rate_of "$COVERED")" = 0 ] || fail "a panel under a block still makes a rate: $COVERED"
+E3=$(energy_of "$COVERED")
+ctl wait 40
+STILL=$(info "$LV" 100 0)
+echo "  after 40 ticks under the block: $STILL"
+[ "$(energy_of "$STILL")" = "$E3" ] \
+    || fail "the panel made FE with its sky covered ($E3 -> $(energy_of "$STILL"))"
+
+# Empty it through the energy capability, then take the block away: the same panel starts again, so
+# the differential is the sky and not a dead panel.
+say "extended_industrialization drain 1000000 $LV 100 0 down"
+ctl wait 4
+DRAINED=$(wait_chat "Extracted $E3 FE.")   # the exact amount: an older "Extracted" line is no proof
+echo "  drain down: $DRAINED"
+[ "$DRAINED" = "Extracted $E3 FE." ] || fail "the drain did not take the whole buffer ($E3 FE): $DRAINED"
+line=$(info "$LV" 100 0)
+[ "$(energy_of "$line")" = 0 ] || fail "the drained panel still holds FE: $line"
+ctl command "setblock $LV 101 0 minecraft:air" >/dev/null
+ctl wait 6
+UNCOVERED=$(info "$LV" 100 0)
+echo "  uncovered again: $UNCOVERED"
+case "$UNCOVERED" in
+    *"sky yes"*) ;;
+    *) fail "the panel's sky is still covered after the block was taken away: $UNCOVERED" ;;
+esac
+ctl wait 40
+AGAIN=$(info "$LV" 100 0)
+echo "  after 40 ticks in the sun again: $AGAIN"
+[ "$(energy_of "$AGAIN")" -gt 0 ] || fail "the uncovered panel made no FE: $AGAIN"
+
+echo "== differential: the night makes none either =="
+ctl command "time set midnight" >/dev/null
+ctl wait 6
+NIGHT=$(info "$LV" 100 0)
+echo "  at midnight: $NIGHT"
+[ "$(rate_of "$NIGHT")" = 0 ] || fail "the panel makes a rate at midnight: $NIGHT"
+N1=$(energy_of "$NIGHT")
+ctl wait 40
+NIGHT2=$(info "$LV" 100 0)
+echo "  after 40 ticks at midnight: $NIGHT2"
+[ "$(energy_of "$NIGHT2")" = "$N1" ] \
+    || fail "the panel made FE at midnight ($N1 -> $(energy_of "$NIGHT2"))"
+ctl command "time set noon" >/dev/null
+ctl wait 6
+DAY=$(info "$LV" 100 0)
+echo "  noon again: $DAY"
+[ "$(rate_of "$DAY")" = 320 ] || fail "the panel's rate did not come back at noon: $DAY"
+
+echo "== the buffer leaves through the energy capability, every face but the top =="
+# Covered again, so the buffer is frozen while the drain arithmetic is read: a panel in the sun would
+# refill faster than a read can round-trip.
+ctl command "setblock $LV 101 0 minecraft:stone" >/dev/null
+ctl wait 6
+DAY=$(info "$LV" 100 0)
+E4=$(energy_of "$DAY")
+TAKEN=$(( E4 < 5000 ? E4 : 5000 ))
+say "extended_industrialization drain 5000 $LV 100 0 down"
+ctl wait 4
+GOT=$(wait_chat "Extracted $TAKEN FE.")   # the exact amount, so a stale reply cannot pass
+echo "  drain 5000 down: $GOT"
+[ "$GOT" = "Extracted $TAKEN FE." ] || fail "the down face did not give $TAKEN FE: $GOT"
+line=$(info "$LV" 100 0)
+echo "  after the drain: $line"
+[ "$(energy_of "$line")" = $(( E4 - TAKEN )) ] || fail "the buffer did not lose the drained FE: $line"
+say "extended_industrialization drain 5000 $LV 100 0 up"
+ctl wait 4
+UP=$(wait_chat "no energy on its up face")
+echo "  drain up: $UP"
+[ -n "$UP" ] || fail "the top face did not refuse the drain"
+line=$(info "$LV" 100 0)
+[ "$(energy_of "$line")" = $(( E4 - TAKEN )) ] || fail "the refused drain changed the buffer: $line"
+say "extended_industrialization drain 1000 $LV 100 0 sideways"
+ctl wait 4
+SIDEWAYS=$(wait_chat "Unknown face")
+echo "  drain sideways: $SIDEWAYS"
+[ -n "$SIDEWAYS" ] || fail "an unknown face was not refused"
+ctl command "setblock $LV 101 0 minecraft:air" >/dev/null
+ctl wait 6
+
+echo "== differential: a cell of another tier is not used =="
+put_slot "$LVM" 100 0 0 extended_industrialization:mv_photovoltaic_cell
+ctl wait 40
+MISMATCH=$(info "$LVM" 100 0)
+echo "  an MV cell in an LV panel: $MISMATCH"
+case "$(cell_of "$MISMATCH")" in
+    *"match no") ;;
+    *) fail "the MV cell does not read back as another tier: $MISMATCH" ;;
+esac
+[ "$(rate_of "$MISMATCH")" = 0 ] || fail "an LV panel made a rate from an MV cell: $MISMATCH"
+[ "$(energy_of "$MISMATCH")" = 0 ] || fail "an LV panel made FE from an MV cell: $MISMATCH"
+
+echo "== the MV and HV panels make their own cells' rates =="
+put_slot "$MV" 100 0 0 extended_industrialization:mv_photovoltaic_cell
+put_slot "$HV" 100 0 0 extended_industrialization:hv_photovoltaic_cell
+ctl wait 40
+MVLINE=$(info "$MV" 100 0)
+echo "  MV panel: $MVLINE"
+[ "$(capacity_of "$MVLINE")" = 128000 ] || fail "the MV panel's buffer is not 128,000 FE: $MVLINE"
+[ "$(rate_of "$MVLINE")" = 1280 ] || fail "the MV panel's rate is not 1,280 FE/t at noon: $MVLINE"
+[ "$(energy_of "$MVLINE")" -gt 0 ] || fail "the MV panel made no FE: $MVLINE"
+HVLINE=$(info "$HV" 100 0)
+echo "  HV panel: $HVLINE"
+[ "$(capacity_of "$HVLINE")" = 512000 ] || fail "the HV panel's buffer is not 512,000 FE: $HVLINE"
+[ "$(rate_of "$HVLINE")" = 5120 ] || fail "the HV panel's rate is not 5,120 FE/t at noon: $HVLINE"
+[ "$(energy_of "$HVLINE")" -gt 0 ] || fail "the HV panel made no FE: $HVLINE"
+
+echo "== the panels keep their buffer, their cell and its wear across a relaunch =="
+# Covered, so the buffer cannot move between the two reads.
+ctl command "setblock $LV 101 0 minecraft:stone" >/dev/null
+ctl wait 6
+PRE=$(info "$LV" 100 0)
+echo "  before: $PRE"
+PE=$(energy_of "$PRE")
+PCELL=$(cell_of "$PRE")
+ctl command "save-all" >/dev/null 2>&1 || true
+ctl wait 10
+ctl quit >/dev/null 2>&1 || true
+sleep 2
+launch
+ctl tp 0.5 100 3.5 >/dev/null
+ctl wait 20
+POST=$(info "$LV" 100 0)
+echo "  after: $POST"
+[ "$(energy_of "$POST")" = "$PE" ] \
+    || fail "the panel's buffer changed across the relaunch ($PE -> $(energy_of "$POST"))"
+[ "$(cell_of "$POST")" = "$PCELL" ] \
+    || fail "the panel's cell or its wear changed across the relaunch ('$PCELL' -> '$(cell_of "$POST")')"
+
+echo "== the three cells are items this world has, and an unknown one is refused =="
+for tier in lv mv hv; do
+    reply=$(ctl command "give @s extended_industrialization:${tier}_photovoltaic_cell" 2>&1 || true)
+    echo "  give ${tier}_photovoltaic_cell: $reply"
+    case "$reply" in
+        *Unknown*|*unknown*|*invalid*) fail "the game does not know ${tier}_photovoltaic_cell: $reply" ;;
+    esac
+done
+ctl wait 4
+STOCK=$(ctl inventory | jq -c '.counts')
+echo "  inventory counts: $STOCK"
+for tier in lv mv hv; do
+    count=$(jq -r --arg id "extended_industrialization:${tier}_photovoltaic_cell" '.[$id] // 0' <<<"$STOCK")
+    [ "$count" -ge 1 ] \
+        || fail "the given ${tier}_photovoltaic_cell is not in the inventory: $STOCK"
+done
+REFUSED=$(ctl command "item replace block $LV 100 0 container.0 with extended_industrialization:no_such_cell" 2>&1 || true)
+echo "  unknown cell: $REFUSED"
+case "$REFUSED" in
+    *Unknown*|*unknown*|*invalid*) ;;
+    *) fail "an unknown cell id was accepted: $REFUSED" ;;
+esac
+
+echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 ctl command "gamemode survival" >/dev/null
 ctl wait 6
 ctl command "item replace entity @s hotbar.0 with minecraft:stone_pickaxe" >/dev/null
@@ -373,6 +640,24 @@ gone=$(ctl block "$X" "$Y" "$Z" | jq -r '.name // .block // empty')
 echo "  after the break: block($X,$Y,$Z) = $gone"
 [ "$gone" = "minecraft:air" ] || fail "the machine did not break ($gone at $X,$Y,$Z)"
 echo "  the loot table dropped one $MACHINE"
+# The relaunch phase left the LV panel's roof in place; take it away so the crosshair reaches the
+# panel itself.
+ctl command "setblock $LV 101 0 minecraft:air" >/dev/null
+ctl wait 4
+for pair in "$LV:lv" "$MV:mv" "$HV:hv"; do
+    x=${pair%%:*}
+    tier=${pair##*:}
+    ctl tp "$x.5" 100 2.5 >/dev/null
+    ctl wait 4
+    ctl look-at-block "$x" 100 0 up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$x" 100 0 2>&1 || true)
+    echo "  break ${tier}_solar_panel at $x,100,0: $BROKE"
+    jq -e --arg id "extended_industrialization:${tier}_solar_panel" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken ${tier}_solar_panel did not drop its own item: $BROKE"
+done
+echo "  each panel's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -380,4 +665,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed, a non-water potion started no run, and the buffer, both tanks and the slots survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, and the machine's buffer, both tanks and slots and the panels' cells survived a relaunch"

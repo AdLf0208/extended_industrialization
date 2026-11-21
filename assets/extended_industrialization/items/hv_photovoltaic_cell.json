@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "extended_industrialization:item/hv_photovoltaic_cell"
+  }
+}

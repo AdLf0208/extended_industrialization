@@ -1,0 +1,30 @@
+# The only manifest and the only identity of this mod (mod API 0.2, SDK layout).
+# Cargo's package name and version are not the mod's.
+id = "extended_industrialization"
+name = "Extended Industrialization"
+version = "0.1.0"
+description = """A port of Extended Industrialization 1.16.5 for Horizon, slice 1: the electric canning
+machine, the modern_industrialization machine tier's LV canning machine. The block carries a 32,000 FE
+buffer, two item input slots, two item output slots and the mod's two 16,000 mB tanks (one for what a
+recipe fills from, one for what it fills), and runs Modern Industrialization's CrafterComponent tick:
+a recipe costs eu * duration EU, the LV tier starts at 8 EU a tick and its earned overclock ticks
+speed it up without making it cheaper. The jar's two water canning recipes are carried — filling a
+glass bottle from 350 mB of water into a water bottle, and emptying a water bottle back into 350 mB
+and a glass bottle — and the machine's own state is exposed through /extended_industrialization. The
+honey recipes, the rest of the canning machine's generated recipes, the multiblocks, the solar panels
+and boilers, the tesla network, the farmer and the tools are not ported yet."""
+authors = ["Swedz", "AdLf0208"]
+# A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
+# beside the carried assets/ and data/.
+api = "0.2"
+# "both" is the installation side: the machine runs on the server, and single player's integrated
+# server belongs to the client installation.
+side = "both"
+# The one shared value every manifest carries ("May add blocks, items, mob effects and entity
+# types"); this mod declares one block and its block entity, so it is used, not just required.
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

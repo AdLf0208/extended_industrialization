@@ -1,18 +1,32 @@
-# Extended Industrialization → Horizon, slices 1–2 (the canning machine, the solar panels)
+# Extended Industrialization → Horizon, slices 1–3 (the canning machine, the solar panels, the solar boilers)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
 `cd64b296…518e`; the pack's row is `1.16.4-1.21.1` — same code, one version string and some
 localisation apart), kept at `ports/_shared/licence-cache/` as the licence evidence. Upstream was
-read as **source analysis only** (slice 1: repository `92d3a31…`; slice 2: tag `1.16.5-1.21.1`,
-commit `f028c60c`, both shallow clones, deleted after [`FINDINGS.md`](FINDINGS.md) and this file
-were written); the port is a clean-room Rust rewrite and no Java class was decompiled.
+read as **source analysis only** (slice 1: repository `92d3a31…`; slices 2–3: tag `1.16.5-1.21.1`,
+commit `f028c60c`; slice 3 also read the library's
+`tesseract-neoforge/.../compat/mi/component/SteamProductionComponent.java` at its master, because
+the boiler delegates its steam arithmetic to it; all shallow clones, deleted after
+[`FINDINGS.md`](FINDINGS.md) and this file were written); the port is a clean-room Rust rewrite and
+no Java class was decompiled. Files read for slice 3: `SolarBoilerMachineBlockEntity.java`,
+`machines/component/solar/boiler/SolarBoilerCalcificationComponent.java`,
+`machines/component/solar/SolarSunlightComponent.java`, `EIMachines.java:301-306`,
+`EIFluids.java`/`EIItems.java` for the fluid and item names, the jar's two blockstates/models/loot
+tables/recipes, and `SteamProductionComponent.java` (the water-to-steam ratio, the fractional
+buffer and the "no room still returns the water" branch).
 
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1 and 2 implemented and verified in game**.
+Status: **slices 1–3 implemented and verified in game**.
 
+- **Slice 3 — the bronze and steel solar boilers** (`0.1.2`): two blocks,
+  `extended_industrialization:{bronze,steel}_solar_boiler`, each a fuel-less boiler: an 8- or
+  16-bucket water tank, an 8- or 16-bucket steam tank (holding the package's declared
+  `extended_industrialization:steam`), a rate of 4 or 8 mB of steam a tick at the day's sunlight
+  efficiency, 16 mB of steam per mB of water, and the calcification component (three hours clean,
+  three more down to 33 %, an axe resets it). Its output leaves through the fluid capability.
 - **Slice 1 — the electric canning machine** (`0.1.0`): one block,
   `extended_industrialization:electric_canning_machine`: a 32,000 FE buffer, two item input slots,
   two item output slots, two 16,000 mB tanks and Modern Industrialization's LV `CrafterComponent`
@@ -141,6 +155,45 @@ its own (`…_solar_panel_block_entity`) whose Part carries the tier:
   the water, the time, the sky, the weather and the rate), plus `drain <amount> <pos> <face>` — a
   **capability client** like `fluid`, so it fails if the block publishes no energy on that face.
 
+## What slice 3 is (the solar boilers)
+
+`extended_industrialization:{bronze,steel}_solar_boiler`, two blocks (upstream
+`SolarBoilerMachineBlockEntity`, `EIMachines.java:301-306`), each with a block-entity type of its
+own whose Part carries the tier:
+
+- **two tanks of `FluidType.BUCKET_VOLUME * (bronze ? 8 : 16)`**, i.e. 8,000 mB on the bronze
+  boiler and 16,000 on the steel one: the first is the water input, the second the steam output
+  (`standardInputSlot(capacity)` then `lockedOutputSlot(capacity, MIFluids.STEAM)`);
+- **the rule (`SteamProductionComponent.tryMakeSteam` and `SolarSunlightComponent`)**: in usable
+  sunlight with water, the tick asks for `(long) (maxEuProduction * getEfficiency(true))` mB of
+  steam — `maxEuProduction` is **4** (bronze) or **8** (steel), `getEfficiency(true)` is the sun's
+  efficiency times the calcification's — inserts what the tank takes, and spends water at
+  **1 mB per 16 mB of steam**, keeping the fractional remainder in the saved `steamBuffer` map, as
+  upstream does. 1 mB of steam is 1 EU in Modern Industrialization, which is why the tier's "EU a
+  tick" is the tank's millibuckets a tick here;
+- **the calcification component** (`SolarBoilerCalcificationComponent`): one tick per tick **on
+  plain water** for 3 hours (`216,000`) with full efficiency, then a straight line down over the
+  next 3 hours to `MINIMUM_EFFICIENCY` **0.33**; distilled water never advances it. An **axe**
+  right-click (`use_item_on`, `ItemTags.AXES`) resets it to zero;
+- `/extended_industrialization info <x> <y> <z>` answers for a boiler (water, steam and the tank's
+  size, the sun, the rate, the calcification and its efficiency, active), plus `fluiddrain
+  <amount> <pos> <face>` — a **capability client** like `drain`, which extracts the steam tank
+  through the declared fluid capability — and `calcify <ticks> <pos>`, the harness control that
+  sets the three-hour curve in one command so the axe's reset can be asked about in game.
+
+**The steam decision.** Upstream's boiler fills `MIFluids.STEAM`. The campaign's
+`modern_industrialization` port **does not register a steam fluid** (it models steam as an FE
+buffer: `SteamHelper.consumeSteamEu`, 1 mB = 1 EU, in its notes), and a package may only declare a
+fluid in **its own** namespace, so `modern_industrialization:steam` cannot be named by this
+package. The pin **does** have a tank-only fluid declaration — `FluidsRegistrar::declare_fluid`
+(and `declare_world_fluid`), present at `0b14f8a` too, already used by the campaign's
+`industrialforegoing` port — so the boiler declares `extended_industrialization:steam` and fills a
+tank that holds it, the capability resolves it and a pipe can drain it. This is a **deviation in
+the fluid id**, not a blocked half: the mechanic (sun → steam, 16:1 water, tank, drain,
+calcification) is shipped and proven in game. It also **corrects the 0.1.1 note** that said a
+tank-only fluid could not be registered; the distilled-water half of slice 2 is expressible and is
+the next slice's first candidate (below).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -154,8 +207,11 @@ its own (`…_solar_panel_block_entity`) whose Part carries the tier:
 | `register_commands` (8) | `register_commands` | `/extended_industrialization info\|energy\|fluid\|drain`. |
 | `perform_command` (8) | `run_mod_command` | The command bodies. |
 | `component_types` (74) | `Mod::component_types` | `extended_industrialization:photovoltaic_cell` and `…:solar_ticks`, the two data component types the cell items set in their content files. |
+| `block_use_item_on` (`use_item_on`, v1) | `BoilerBlock::use_item_on` | A boiler's axe right-click: resets its calcification and consumes the click. |
+| `block_entity_fluids` (54) | `declare_boiler` | The boiler's two tier-sized tanks (slice 3). |
+| `FluidsRegistrar::declare_fluid` (registration, not a hook) | `declare` | `extended_industrialization:steam`, the tank-only fluid the boilers fill. |
 
-**9 hooks, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
+**11 hooks/registration calls, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
 with a command that inserts **through `LEVEL.capability(…, FLUIDS, …)`**, the buffer is what
 `native_energy_insert`/`native_move_energy` fill, and a panel's buffer is **drained through
@@ -174,12 +230,24 @@ Inserted 1000 mB of minecraft:water into tank 0.
 /extended_industrialization drain <amount> <x> <y> <z> <face>   (operator level 2, drains through the energy capability)
 Extracted 5000 FE.
 That block has no energy on its up face; nothing was extracted.
+/extended_industrialization fluiddrain <amount> <x> <y> <z> <face>   (operator level 2, the fluid capability)
+Extracted 320 mB of extended_industrialization:steam from tank 1.
+/extended_industrialization calcify <ticks> <x> <y> <z>   (operator level 2, the harness control)
+Calcification set to 324000 ticks.
 ```
 
-`t=` is the world game time, so a read can tell a fresh reply from a stale one. `energy`, `fluid` and
-`drain` are harness controls, not upstream gameplay (upstream has a GUI instead); `fluid` and
-`drain` are deliberately **capability clients**, so they fail if the block does not publish that
-capability on the named side.
+A boiler's own readout, from the slice-3 run:
+
+```
+extended_industrialization:bronze_solar_boiler at 4,100,1: water 3998 mB of minecraft:water, steam 32/8000 mB of extended_industrialization:steam, sunlight 6077 sky yes no rain, no storm, rate 4 mB/t, calcification 0% (efficiency 100%), active yes, t=1277
+extended_industrialization:bronze_solar_boiler at 4,100,1: … rate 2 mB/t, calcification 50% (efficiency 66%), active yes, t=1494
+```
+
+`t=` is the world game time, so a read can tell a fresh reply from a stale one. `energy`, `fluid`,
+`drain`, `fluiddrain` and `calcify` are harness controls, not upstream gameplay (upstream has a GUI
+instead); `fluid`, `drain` and `fluiddrain` are deliberately **capability clients**, so they fail if
+the block does not publish that capability on the named side. `calcify` exists because the real
+curve takes six hours; the reset it is paired with (the axe) is the gameplay path.
 
 ## Content (`.hmod`)
 
@@ -191,6 +259,16 @@ canning machine's four overlays and the three panels' `overlay_top`/`overlay_sid
 three `*_photovoltaic_cell` item textures, all the jar's own (MIT, byte-identical), and four
 port-authored casing plates (LV/MV/HV for the panels, LV for the machine —
 [`tools/gen_casing.py`](tools/gen_casing.py), `--check` reproduces all four).
+
+Slice 3 adds the two boilers: their blockstates, port-authored models (the jar's `machine` loader
+composites MI casings this package cannot name, so each is a plain cube with the jar's `front` and
+`top` overlays as thin outer quads), item models and definitions, block data (iron-block template,
+hardness 4.0, resistance 6.0, the right tool), the two **26.3-shaped self-drop loot tables**,
+creative-tab entries and tags, and the jar's own five overlay files
+(`machines/solar_boiler/overlay_{front,front_active,top,top_active}.png` and the active front's
+`.mcmeta`, **1,962 B, byte-identical** — MIT). Two new casing plates, `bricked_bronze` and
+`bricked_steel`, are port-authored and regenerable with
+[`tools/gen_casing.py`](tools/gen_casing.py) `--check` (five plates now, all match).
 
 Slice 2 adds `data/extended_industrialization/horizon/item/{lv,mv,hv}_photovoltaic_cell.json`: the
 `minecraft:stick` template at one per stack, with the registered
@@ -220,10 +298,19 @@ at load. Blocks and cells are obtainable from the creative tab.
 | **the photovoltaic cell component (three items)** | **tested** — each cell is given and read from the inventory; the panel's readout names the cell, its tier, its remaining ticks and its `EU/t` from the component, and `match no` for another tier's cell; an unknown cell id is refused |
 | **the cell's wear and breakage** | **tested** — the readout's `…/12000 left` falls by one per generating tick (and stands still when the panel does not run); the break itself is **unit-tested** (`a_cell_breaks_when_its_lifetime_is_spent`), because 12,000 ticks is ten minutes in game |
 | **a cell of another tier is not used** | **tested** — an MV cell in an LV panel reads `match no`, `rate 0` and leaves the buffer at 0 after 40 ticks |
-| **the distilled-water half** (1.5× rate, half wear) | `blocked(no-fluid-registry)` — `extended_industrialization:distilled_water` is EI's own fluid and this pin has no way to register a tank-only fluid (`FluidStates` only reads a registry nothing in the API writes); the tank is declared and locked, the readout says it is empty, and the rule is unit-tested (`distilled_water_raises_the_rate_and_halves_the_wear`, `one_millibucket_of_distilled_water_is_the_watered_tick`) |
+| **the distilled-water half** (1.5× rate, half wear) | the rule is unit-tested (`distilled_water_raises_the_rate_and_halves_the_wear`, `one_millibucket_of_distilled_water_is_the_watered_tick`) and **not in the e2e yet**. The 0.1.1 row said `blocked(no-fluid-registry)`; that was **wrong** — slice 3 measured `FluidsRegistrar::declare_fluid` at this pin (and at `0b14f8a`) and uses it for steam, so the panel's distilled water is a `declare_fluid("distilled_water")` away. It is the next slice's first item, not a gap in the pin |
+| **solar boilers (bronze and steel)** | **tested** — both placed and read back; the steel boiler's tanks read 16,000 mB and its rate 8 mB/t, the bronze 8,000 and 4; each breaks into its own item (26.3 loot), and an unmodded game answers `Unknown block type` for both |
+| **a boiler's water and steam tanks** | **tested** — `fluid 4000` fills the input **through the fluid capability** (3,998 mB read back a tick later) and `fluiddrain` empties the output through the same capability (`Extracted 320 mB of extended_industrialization:steam from tank 1.`, then ≤ 100 mB of new steam) |
+| **a boiler's steam in the sun** | **tested** — at noon the bronze boiler reads `rate 4 mB/t` and its steam rises `64 → 260 mB` across two readouts at distinct `t=` (`1285 → 1334`), with the water falling 3,996 → 3,983 (`16 mB of steam per mB of water`) |
+| **the boiler's dry counterfactual** | **tested** — a fresh boiler with no water reads `active no` and makes 0 mB over 40 ticks; filling it starts it |
+| **the boiler's sky rule** | **tested** — a block at `y+1` turns `sky yes` into `sky no`, the rate to 0 and freezes the steam for 40 ticks; removing it starts the boiler again |
+| **the calcification component and the axe** | **tested** — `calcify 324000` reads `calcification 50% (efficiency 66%)` and halves the rate to 2 mB/t; a **stick** click leaves 50% (the differential), an **iron axe** click resets it to 0% and the rate to 4. The six-hour curve itself is unit-tested (`the_calcification_curve_starts_after_three_hours_and_floors_at_a_third`) |
+| **a boiler's state across a relaunch** | **tested** — steam 812 mB, water 3,929 mB and 50% calcification are identical before and after save + quit + relaunch |
+| **distilled water in a boiler** | the rule is unit-tested (`distilled_water_does_not_calcify_the_boiler`); **not in the e2e** — `extended_industrialization:distilled_water` is not declared yet (see the distilled-water row above; `declare_fluid` makes it expressible) |
+| **the boilers' three recipes** (bronze craft, steel craft, steel upgrade) | **not carried** — they name `modern_industrialization:fire_clay_bricks`, `bronze_boiler`, `steel_boiler`, `steel_upgrade`, `c:plates/silver` and `c:glass_blocks`, none of which this campaign's MI port registers; the creative tab is the entry point, as for slices 1–2 |
 | **the solar panel's auto-output and redstone control** | **not ported** — upstream pushes FE to neighbours (`EnergyHelper.autoOutput`) and reads a redstone control component; this slice publishes the extract capability instead (the automation path) and runs regardless of a signal (upstream's default is ignore) |
 | bending machine, alloy smelter (data recipes) | **not ported** — their recipes need MI plates/ingots the campaign's MI port does not register |
-| composter, brewery, honey extractor, solar boiler (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey); the solar boilers also need the calcification component |
+| composter, brewery, honey extractor (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey) and its own recipe type; the boilers moved out of this row in slice 3 |
 | farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
@@ -252,10 +339,15 @@ left empty. Worth an upstream report at the next pack bump.
 
 **The three panels' loot tables carry the same 1.21.1 shape** (`bonus_rolls: 0.0` beside the plural
 `conditions`), so they are repaired the same way and the e2e breaks each of them with a stone
-pickaxe, asserting its own item in `drops`. `ports/tools/check_261_dialect.py` reports all four
-tables in the 26.3 dialect.
+pickaxe, asserting its own item in `drops`.
 
-## Deviations and gaps (slices 1–2)
+**The two boilers' tables carry it too** (`data/extended_industrialization/loot_table/blocks/
+{bronze,steel}_solar_boiler.json`, same `bonus_rolls` + plural array), repaired the same way; the
+e2e breaks both and asserts each drops its own item. `ports/tools/check_261_dialect.py` reports
+**6** recipe/loot files, every one in the 26.3 dialect, and every `requires_tool` block has a
+mineable tag.
+
+## Deviations and gaps (slices 1–3)
 
 1. **No crafting recipe** for the machine, the panels or the cells (see Content); the creative tab
    is the entry point.
@@ -270,10 +362,12 @@ tables in the 26.3 dialect.
    cube with the jar's top and side overlays.
 7. **The panels do not push their FE out** (`EnergyHelper.autoOutput`) and have **no redstone
    control**; the extract capability is the automation path and they always run.
-8. **Distilled water does not exist in this pack** (`blocked(no-fluid-registry)`): the tank is
-   declared, locked to `extended_industrialization:distilled_water`, and never fills, so the 1.5×
-   rate and the halved wear are unit-tested only. A cell that outlives its panel keeps its wear on
-   the stack.
+8. **Distilled water is not declared yet.** The tank is declared and locked to
+   `extended_industrialization:distilled_water` and never fills, so the 1.5× rate, the halved wear
+   and the boiler's no-calcification half are unit-tested only. The 0.1.1 reason
+   (`blocked(no-fluid-registry)`) was wrong: `declare_fluid` exists at this pin and slice 3 uses it
+   for steam, so the next slice can declare distilled water and prove both. A cell that outlives
+   its panel keeps its wear on the stack.
 9. **Breaking a panel spills its cell** as a second drop (`drops` shows both the block and the
    cell): the engine spills a mod container's slots, where upstream's machine would carry its
    inventory in the item's components. Recorded, not fixed; the canning machine's awkward potion
@@ -282,6 +376,15 @@ tables in the 26.3 dialect.
 11. **Recipes are not re-read on `/reload`** — there is nothing to re-read while the canning table
     is a `const`.
 12. **The rest of the mod**: every family in the coverage table above.
+13. **The boilers' steam is `extended_industrialization:steam`**, not upstream's
+    `modern_industrialization:steam`: the parent port has no steam fluid and another mod's namespace
+    cannot be declared. The tank, the capability and the drain are real; only the id differs.
+14. **The boilers do not push steam out** (`MachineInventoryComponent.autoExtractFluids` every
+    direction); the fluid capability is the automation path, as the panels' energy capability is.
+15. **The axe takes no damage** when it scrapes a boiler: the click's stack is read-only in
+    `use_item_on`, so the port cannot wear it. The reset itself is proven in game.
+16. **No GUI, no `active` model state, no orientation** on the boilers: the readout and the tanks are
+    the interface.
 
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
@@ -295,6 +398,45 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.2 (the solar boilers)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` with the sixteen boiler tests and stubbed `tick`/`rate_mb`/calcification | **10 failed; 61 passed** — `left: 0, right: 4` (the rate), `left: [0, 0, 0, 0, 0], right: [1, 0, 0, 0, 1]` (the water), `left: 0, right: 2` (dawn), `panicked at …: 0` (the calcification curve) (`sdk-test-red-slice3.log`) |
+| tests | `rm -f Cargo.lock && cargo test --offline` | **76 passed**, 0 failed (`runtime::` 55, `support::` 21) (`sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings, `Checking extended_industrialization v0.1.2` (`sdk-clippy-slice3.log`) |
+| format | `cargo fmt --check` | exit 0 |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **85,481 B**, SHA-256 `c0166da1…54cb`, `cmp` **identical**, 81 entries, no packed `Cargo.lock` (`sdk-build-slice3.log`) |
+| check | `cargo horizon-mod check …` | exit 0, `extended_industrialization 0.1.2 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, `85481 bytes, SHA-256 c0166da1…` (`sdk-check-slice3.log`) |
+| fits (pin) | `cargo horizon-mod fits … --build 0a875da` | `0a875da  made for`, exit 0 (`sdk-fits-slice3.log`, a tautology) |
+| fits (different build) | `BUILD_LOCAL=1 cargo horizon-mod fits … --build 0b14f8a` | `0b14f8a  fits`, exit 0 (`sdk-fits-other-slice3.log`) |
+| carried-data dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | `6 recipe/loot file(s), every one in the 26.3 dialect` |
+| gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1** |
+| launcher build | `launcher-game.sh build extended_industrialization` | `Compiling extended_industrialization (1 of 1)`, `native-0a875da-4034d03fadbd` (`native-build-slice3.log`) |
+| in-game | `tools/e2e.sh` on the launcher-built game | **PASS** + `EXIT:0` (`e2e-launcher-slice3.log`; its own control phase also runs) |
+| counterfactual (boiler) | `SELFTEST=steam tools/e2e.sh` | `FAIL: SELFTEST: the boiler made 64 -> 264 mB of steam in the sun, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest-steam-slice3.log`) |
+| counterfactual (solar) | `SELFTEST=1 tools/e2e.sh` | `FAIL: SELFTEST: the LV panel's buffer rose from 2560 to 18880 FE in the sun, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest-slice3.log`) |
+| control | `GAME=$CONTROL_GAME tools/e2e.sh` (the same Nightly, no package) | `FAIL: expected extended_industrialization:electric_canning_machine at 0,100,0, got 'minecraft:air'` + `EXIT:1` (`e2e-launcher-control-slice3.log`) |
+| log audit | `python3 ports/tools/check-e2e-logs.py extended_industrialization-e2e --strict` | `logs=8 ok=8 missing-exit=0 bad-exit=0` |
+
+**Two defects only the game found, both fixed here and worth remembering:**
+
+1. **One Part type cannot be attached as both the block Part and the block-entity Part.** Attaching
+   `BoilerPart` with `block_part` (for `use_item_on`) and `block_entity_part` (for the tick) made the
+   engine refuse the whole package at load: `Mod parts refused: … BoilerPart is attached to
+   extended_industrialization:bronze_solar_boiler twice`. The fix is two types (`BoilerBlock` for the
+   block hook, `BoilerPart` for the tick), exactly the `integrateddynamics` Cable/Altar split. `check`
+   and `fits` cannot see it.
+2. **The 26.3 data set has no `c:` item-tag namespace.** Upstream tests `ItemTags.AXES` (NeoForge's
+   `c:axes`), but this pack ships **`minecraft:axes`** only, so the axe reset did nothing until
+   `is_axe` accepted both spellings. The e2e's stick-then-axe pair is what proved it (a stick left
+   50 %, an iron axe reset to 0 %).
+
+The in-game leg ran against the package `c0166da1…54cb`, 85,481 B, and the launcher's exported
+`horizon-native-mods/extended_industrialization/` tree is the port's own sources and content. The
+two boiler blocks, both tanks, the steam, the sky rule, the drain, the calcification and the axe are
+all asserted by parsed `ctl` replies, never by their absence.
 
 ### Ladder — 0.1.1 (the solar panels)
 
@@ -370,17 +512,54 @@ gives no rate; **the top face** refuses a drain while the other five give it. `S
 does the same for slice 1's assertion. The panel's model was not screenshotted (the leg is
 `--headless`, as slice 1's was); every block, item and readout is proven through `horizon-ctl`.
 
+### The in-game check (quoted from `e2e-launcher-slice3.log`, slice 3)
+
+```
+  fresh bronze boiler: extended_industrialization:bronze_solar_boiler at 4,100,1: water empty, steam 0/8000 mB of extended_industrialization:steam, sunlight 6331 sky yes no rain, no storm, rate 4 mB/t, calcification 0% (efficiency 100%), active no, t=1186
+  fresh steel boiler:  extended_industrialization:steel_solar_boiler at 5,100,1: water empty, steam 0/16000 mB of extended_industrialization:steam, … rate 8 mB/t, calcification 0% (efficiency 100%), active no, t=1194
+  dry boiler at noon:  … water empty, steam 0/8000 mB …, rate 4 mB/t, …, active no, t=1240
+  after 40 dry ticks:  … steam 0/8000 mB …, active no, t=1290
+  after the fill:      … water 3998 mB of minecraft:water, steam 32/8000 mB …, active yes, t=1277
+  before:              … water 3996 mB …, steam 64/8000 mB …, rate 4 mB/t, …, active yes, t=1285
+  after 40 ticks:      … water 3983 mB …, steam 260/8000 mB …, rate 4 mB/t, …, active yes, t=1334
+  the steam rose 64 -> 260 mB across t=1285 -> t=1334, and the water fell 3996 -> 3983
+  fluiddrain down:     Extracted 320 mB of extended_industrialization:steam from tank 1.
+  after the drain:     … steam 32/8000 mB …, active yes, t=1421
+  fluid drain sideways: Unknown face 'sideways': down, up, north, south, west or east.
+  under a block:       … steam 88/8000 mB …, sunlight 6181 sky no no rain, no storm, rate 0 mB/t, active no, t=1381
+  after 40 ticks under the block: … steam 88/8000 mB …, t=1429          (the tank stands still)
+  after 40 ticks uncovered:        … steam 260/8000 mB …, rate 4 mB/t, active yes, t=1471
+  half calcified:      … steam 304/8000 mB …, rate 2 mB/t, calcification 50% (efficiency 66%), active yes, t=1494
+  after a stick click: … rate 2 mB/t, calcification 50% (efficiency 66%), t=1548
+  after the axe:       … rate 4 mB/t, calcification 0% (efficiency 100%), active yes, t=1599
+  steel boiler:        … water 3977 mB …, steam 360/16000 mB of extended_industrialization:steam, … rate 8 mB/t, …, t=1651
+  before:              … water 3929 mB …, steam 812/8000 mB …, calcification 50% (efficiency 67%), t=1670
+  after:               … water 3929 mB …, steam 812/8000 mB …, calcification 50% (efficiency 67%), t=1773   (across a relaunch)
+  break bronze_solar_boiler at 4,100,1: {"drops":{"extended_industrialization:bronze_solar_boiler":1}, …}
+  break steel_solar_boiler at 5,100,1:  {"drops":{"extended_industrialization:steel_solar_boiler":1}, …}
+PASS: … the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch
+EXIT:0
+```
+
+Differentials in the run: **no water** makes nothing (`active no`, 0 mB over 40 ticks); **a block at
+`y+1`** freezes the tank and removing it starts the boiler again; **a stick** on a half-calcified
+boiler leaves it at 50 % while **an iron axe** resets it and restores the rate; the **steel** boiler
+reads its own 16,000 mB tank and 8 mB/t. `SELFTEST=steam` flips the "the steam rose" assertion and
+the leg fails at it, so the scenario can fail. The leg is `--headless`; every block, tank and
+readout is proven through `horizon-ctl`, and the steam is drained by a capability client, not by the
+port's own counter.
+
 ## Next slice
 
-The **solar boiler** (`extended_industrialization:bronze_solar_boiler` / `steel_solar_boiler`) is the
-next family in the same shape and the cheapest one left: a boiler that takes sunlight instead of
-fuel, its own `SolarSunlightComponent` (already ported here as the pure `Sun`), and the
-calcification component (a 33 % efficiency loss an axe resets). Gap line (coverage table):
-"composter, brewery, honey extractor, solar boiler … `blocked(mod-fluid-tank)`". It is *not* free:
-the boiler's output is steam and its input is water, so the slice first owes a decision on which
-fluid the boiler makes — if the campaign's MI port does not register a steam fluid, the in-game
-assertion cannot name the output and the right answer is `blocked(<fluid>)` rather than a boiler
-that fills a tank nobody can read. The in-game assertion that would prove it:
-`/extended_industrialization info <boiler>` after `time set noon` reads `steam <N> mB` rising and
-stands still under a block at `y+1` — exactly the two reads this slice's panel leg already makes,
-plus a drain of the output tank through the fluid capability.
+**Distilled water** is now the highest-value gap and the one this slice's measurement unlocked: the
+pin **does** have `FluidsRegistrar::declare_fluid` (the 0.1.1 `blocked(no-fluid-registry)` was
+wrong), so `extended_industrialization:distilled_water` can be declared exactly as steam was. Gap
+lines: the **distilled-water half** row (panel: 1.5× rate and half wear) and **distilled water in a
+boiler** (no calcification). The in-game assertion that would prove both, in one leg: a panel with
+1 mB of distilled water in its tank reads `rate 480 FE/t` (1.5 × 320) and its cell's `…/12000 left`
+falls once every two ticks, while the same panel on no water makes 320 and wears every tick; a boiler
+filled with distilled water reads `calcification 0%` after 40 ticks where the plain-water one reads
+the tick count and, after `calcify 324000`, the distilled boiler's `calcification` stays put while the
+plain one stays 50 %. The `fluid` command must learn a fluid argument (or gain a `fluid2`/`water`
+control) because `native_fluid_insert` still takes only water and lava; the declaration plus the
+compound write is the route `industrialforegoing` already proves.

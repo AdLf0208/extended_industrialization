@@ -12,15 +12,17 @@ use mod_api::{
     self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, Command, CommandArgumentValue,
     CommandInvocation, ComponentTypesEvent, Compound, Direction, ENERGY, FLUIDS, Flow,
-    FluidResource, FluidStack, Host, HostTransaction, Identifier, ItemKey, ItemStack, LevelSide,
-    ModContainer, ModEnergyBuffer, ModFluidTanks, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text,
+    FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, Identifier, InteractionResult,
+    ItemKey, ItemStack, LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
+    Text, UseItemOnEvent,
 };
 
 use crate::runtime::{
-    CAPACITY_FE, Canning, CellInSlot, CellSpec, FE_PER_EU, INPUT_SLOTS, INPUT_TANK, ItemSpec,
-    MACHINE_ID, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS,
-    STACK_SIZE, Saved, Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, panel, recipe,
+    BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, CAPACITY_FE, Calcification, Canning,
+    CellInSlot, CellSpec, FE_PER_EU, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, OUTPUT_TANK,
+    PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, Saved,
+    Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, panel, recipe,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -50,6 +52,11 @@ const SLOTS_READY: i32 = 1;
 /// Declare the machine: its block entity type with the Part that answers for it, and the three
 /// capabilities the block exposes (its slots, its two tanks and its buffer).
 pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
+    // The steam a boiler makes, as a tank-only fluid key: the campaign's
+    // modern_industrialization port keeps steam as an FE buffer rather than a fluid, and a
+    // package may only declare a fluid in its own namespace, so this is EI's own key. A declared
+    // key is what lets a block entity's tank hold it and the readout resolve it.
+    let _ = r.declare_fluid("steam");
     let block = r.block_key(MACHINE_ID);
     let kind = r
         .block_entity_type(ENTITY_TYPE)
@@ -65,6 +72,9 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     r.block_energy(&block, battery());
     for spec in PANELS {
         declare_panel(r, spec);
+    }
+    for spec in BOILERS {
+        declare_boiler(r, spec);
     }
 }
 
@@ -96,7 +106,8 @@ pub(crate) fn component_type_ids() -> [&'static str; 2] {
     [CELL_COMPONENT, SOLAR_TICKS]
 }
 
-/// `/extended_industrialization info|energy|fluid|drain`: the readout and the harness controls.
+/// `/extended_industrialization info|energy|fluid|drain|fluiddrain|calcify`: the readout and the
+/// harness controls.
 pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "extended_industrialization info <pos:block_pos>",
@@ -111,6 +122,14 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
     ));
     event.commands.push(Command::op(
         "extended_industrialization drain <amount:integer> <pos:block_pos> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization fluiddrain <amount:integer> <pos:block_pos> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization calcify <ticks:integer> <pos:block_pos>",
         2,
     ));
 }
@@ -137,6 +156,14 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("drain") => {
             drain_energy(host, event.command);
+            Flow::Cancel
+        }
+        Some("fluiddrain") => {
+            drain_fluid(host, event.command);
+            Flow::Cancel
+        }
+        Some("calcify") => {
+            set_calcification(host, event.command);
             Flow::Cancel
         }
         _ => Flow::Continue,
@@ -470,6 +497,314 @@ fn write_panel_tank(nbt: &mut Compound, tank: &Tank) {
 }
 
 // ---------------------------------------------------------------------------
+// The solar boilers (slice 3)
+// ---------------------------------------------------------------------------
+
+/// One solar boiler: a block entity type of the boiler's own (its Part carries the tier), and the
+/// two tanks of `List.of(standardInputSlot(capacity), lockedOutputSlot(capacity, steam))`. It has no
+/// item slots upstream, so it declares no container.
+fn declare_boiler(r: &mut dyn Registrar, spec: &BoilerSpec) {
+    let path = spec.id.rsplit(':').next().unwrap_or(spec.id);
+    let block = r.block_key(spec.id);
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    // Two distinct Part types: the engine refuses one type attached to a block as both the block
+    // Part and the block-entity Part ("is attached to … twice"), so the block's own behaviour (the
+    // axe) and the entity's tick are two structs, as `integrateddynamics`' Cable/Altar split.
+    r.block_part(block, BoilerBlock);
+    let _ = r.block_entity_part(&kind, BoilerPart { tier: spec.tier });
+    r.block_fluids(&block, boiler_tanks(spec.tier));
+}
+
+/// A boiler's two tanks: the water input and the steam output, both `8` buckets on a bronze
+/// boiler and `16` on a steel one. Only the first takes a fill and only the second a drain.
+fn boiler_tanks(tier: BoilerTier) -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    let capacity = tier.tank_capacity_mb();
+    tanks.tanks = vec![capacity, capacity];
+    tanks.faces = array::from_fn(|_| vec![INPUT_TANK, OUTPUT_TANK]);
+    tanks.inputs = vec![INPUT_TANK];
+    tanks.outputs = vec![OUTPUT_TANK];
+    tanks
+}
+
+/// What the boiler's input tank holds: upstream's `waterTypes` are `minecraft:water` and
+/// `extended_industrialization:distilled_water`.
+fn boiler_water(tank: &Tank) -> Water {
+    match (tank.fluid.as_deref(), tank.amount) {
+        (Some(DISTILLED_WATER), amount) if amount > 0 => Water::Distilled,
+        (Some(WATER), amount) if amount > 0 => Water::Plain,
+        _ => Water::None,
+    }
+}
+
+/// The boiler's two tanks as [`BoilerPorts`] sees them: the tick reads and writes them in memory
+/// and the Part writes them back once.
+struct BoilerView {
+    tanks: [Tank; 2],
+    capacity: i32,
+}
+
+impl BoilerPorts for BoilerView {
+    fn water(&self) -> Water {
+        boiler_water(&self.tanks[INPUT_TANK])
+    }
+
+    fn water_amount(&self) -> i32 {
+        match self.water() {
+            Water::None => 0,
+            _ => self.tanks[INPUT_TANK].amount.max(0),
+        }
+    }
+
+    fn take_water(&mut self, amount: i32) -> i32 {
+        if self.water() == Water::None {
+            return 0;
+        }
+        let tank = &mut self.tanks[INPUT_TANK];
+        let taken = tank.amount.clamp(0, amount.max(0));
+        tank.amount -= taken;
+        if tank.amount == 0 {
+            tank.fluid = None;
+        }
+        taken
+    }
+
+    fn steam(&self) -> i32 {
+        match self.tanks[OUTPUT_TANK].fluid.as_deref() {
+            Some(STEAM) => self.tanks[OUTPUT_TANK].amount.max(0),
+            _ => 0,
+        }
+    }
+
+    fn steam_room(&self) -> i32 {
+        let tank = &self.tanks[OUTPUT_TANK];
+        match tank.fluid.as_deref() {
+            Some(fluid) if fluid != STEAM => 0,
+            _ => (self.capacity - tank.amount).max(0),
+        }
+    }
+
+    fn put_steam(&mut self, amount: i32) -> i32 {
+        let room = self.steam_room();
+        let fits = room.min(amount.max(0));
+        if fits > 0 {
+            let tank = &mut self.tanks[OUTPUT_TANK];
+            tank.amount += fits;
+            tank.fluid = Some(STEAM.to_owned());
+        }
+        fits
+    }
+}
+
+/// The boiler's saved state: its calcification and the steam its water has earned but the tank had
+/// no room for (`calcification_ticks` and `SteamProductionComponent`'s `steamBuffer`).
+fn read_boiler_state(nbt: &Compound) -> Boiler {
+    Boiler::from_saved(be_long(nbt, "calcification_ticks"), be_steam_buffer(nbt))
+}
+
+/// `steamBuffer` is a compound keyed by fluid id upstream; this port writes the same shape with
+/// its one steam id, and tolerates a flat long from an older save.
+fn be_steam_buffer(nbt: &Compound) -> i64 {
+    match nbt.get(&"steamBuffer".into()) {
+        Some(Tag::Compound(map)) => match map.get(&STEAM.into()) {
+            Some(Tag::Long(value)) => (*value).max(0),
+            _ => 0,
+        },
+        Some(Tag::Long(value)) => (*value).max(0),
+        _ => 0,
+    }
+}
+
+fn set_be_steam_buffer(nbt: &mut Compound, buffer: i64) {
+    if buffer <= 0 {
+        nbt.remove(&"steamBuffer".into());
+        return;
+    }
+    let mut map = Compound::new();
+    map.insert(STEAM.into(), Tag::Long(buffer));
+    nbt.insert("steamBuffer".into(), Tag::Compound(map));
+}
+
+/// A solar boiler's block Part: the block's own right-click, `SolarBoilerMachineBlockEntity
+/// .useItemOn`'s axe that scrapes the scale off. It is a separate type from [`BoilerPart`] because
+/// the engine refuses one Part type attached to a block twice.
+struct BoilerBlock;
+
+#[mod_api::horizon_part]
+impl BlockPart for BoilerBlock {
+    /// `SolarBoilerMachineBlockEntity.useItemOn`: an axe on the boiler scrapes the scale off, so
+    /// the calcification goes back to zero (the axe takes no damage here; see notes.md).
+    fn use_item_on(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let click = event.click;
+        let stack = click.stack?;
+        let base: &dyn Host = host;
+        if !is_axe(base, stack.item()) {
+            return None;
+        }
+        let level = host.level(click.dimension.key().id())?;
+        let entity = host.block_entity(level, click.pos)?;
+        let mut patch = Compound::new();
+        set_be_long(&mut patch, "calcification_ticks", 0);
+        entity.merge_data(host, patch).ok()?;
+        Some(InteractionResult::Consume)
+    }
+}
+
+/// A solar boiler's block-entity Part: the saved state a fresh boiler starts with, one tick of
+/// `SteamProductionComponent`, and its tanks. Separate from [`BoilerBlock`] (see there).
+struct BoilerPart {
+    tier: BoilerTier,
+}
+
+// `BlockEntityPart` requires the `BlockPart` supertrait; this impl has no hook methods and the
+// Part is attached only through `block_entity_part`, so it does not double-register a block hook.
+#[mod_api::horizon_part]
+impl BlockPart for BoilerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for BoilerPart {
+    /// A fresh boiler starts with no calcification and no steam owed.
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    /// A boiler ticks on the server (`EntityBlock.getTicker`).
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    /// One tick: in usable sunlight with water, make the day's and the calcification's rate into
+    /// the output tank, spend the water, and calcify on plain water.
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let tier = self.tier;
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let capacity = tier.tank_capacity_mb();
+        let before_tanks = read_tanks_capped(&fields.nbt, capacity);
+        let before = read_boiler_state(&fields.nbt);
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let sun = sun_at(base, level, pos);
+        let mut after = before;
+        let mut ports = BoilerView {
+            tanks: before_tanks.clone(),
+            capacity,
+        };
+        let _tick = after.tick(&mut ports, sun, tier);
+        let tanks = ports.tanks;
+        if after != before || tanks != before_tanks {
+            set_be_long(
+                &mut fields.nbt,
+                "calcification_ticks",
+                after.calcification_ticks,
+            );
+            set_be_steam_buffer(&mut fields.nbt, after.steam_buffer);
+            write_tanks_capped(&mut fields.nbt, &tanks, capacity);
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// Whether `item` is an axe. Upstream tests `ItemTags.AXES`, NeoForge's `c:axes`; the 26.3 data
+/// set this pin ships carries the vanilla `minecraft:axes` tag instead (measured: no `c:` item tag
+/// namespace at all), so both spellings are accepted and an unknown tag answers false.
+fn is_axe(host: &dyn Host, item: ItemKey) -> bool {
+    item_in_tag(host, item, "minecraft:axes") || item_in_tag(host, item, "c:axes")
+}
+
+/// Whether `item` is in the merged item tag `tag`; an unknown tag answers false.
+fn item_in_tag(host: &dyn Host, item: ItemKey, tag: &str) -> bool {
+    let Ok(tag) = Identifier::parse(tag) else {
+        return false;
+    };
+    let Some(key) = host.tags().key(&tag) else {
+        return false;
+    };
+    host.tags().is_in_tag(item, key).unwrap_or(false)
+}
+
+/// The boiler at `pos`, when the block there is one of the two, and the block entity behind it.
+fn boiler_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(&'static BoilerSpec, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let spec = boiler(&id)?;
+    let entity = host.block_entity(level, pos)?;
+    Some((spec, entity))
+}
+
+/// A boiler's info line: its water, its steam and the tank's size, the sky and this light's rate,
+/// and its calcification.
+fn boiler_line(
+    host: &dyn Host,
+    spec: &BoilerSpec,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let tanks = read_tanks_capped(&nbt, spec.tier.tank_capacity_mb());
+    let boiler = read_boiler_state(&nbt);
+    let water = boiler_water(&tanks[INPUT_TANK]);
+    let level = entity.level(host);
+    let sun = level.map_or_else(|| Sun::at(0).blocked(), |level| sun_at(host, level, pos));
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let status = boiler.status(
+        sun,
+        water,
+        tanks[INPUT_TANK].amount,
+        tanks[OUTPUT_TANK].amount,
+        spec.tier,
+    );
+    let water_text = match status.water {
+        Water::Plain => format!("{} mB of {WATER}", status.water_mb),
+        Water::Distilled => format!("{} mB of {DISTILLED_WATER}", status.water_mb),
+        Water::None => "empty".to_owned(),
+    };
+    let steam_mb = match tanks[OUTPUT_TANK].fluid.as_deref() {
+        Some(STEAM) => status.steam_mb,
+        _ => 0,
+    };
+    let weather = match status.sun.weather_now() {
+        Weather::Clear => "no rain, no storm",
+        Weather::Raining => "rain",
+        Weather::Thundering => "storm",
+    };
+    let calcification = (status.calcification.ratio() * 100.0).round() as i32;
+    let efficiency = (status.calcification.efficiency() * 100.0).round() as i32;
+    Some(format!(
+        "{} at {},{},{}: water {water_text}, steam {steam_mb}/{} mB of {STEAM}, sunlight {} sky {} {weather}, rate {} mB/t, calcification {calcification}% (efficiency {efficiency}%), active {}, t={now}",
+        spec.id,
+        pos[0],
+        pos[1],
+        pos[2],
+        status.capacity_mb,
+        status.sun.time(),
+        yes_no(status.sun.sky() == Sky::Clear),
+        status.rate_mb,
+        yes_no(status.active),
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -761,6 +1096,11 @@ struct Tank {
 /// The saved `fluids` list, as the engine's own `read_tanks`/`write_tanks` shape it: one compound
 /// per tank with `Fluid` (or `minecraft:empty`) and `Amount`.
 fn read_tanks(nbt: &Compound) -> [Tank; 2] {
+    read_tanks_capped(nbt, TANK_CAPACITY_MB)
+}
+
+/// The same list, its amounts clamped to a tier's tank size (a boiler's two tanks share it).
+fn read_tanks_capped(nbt: &Compound, capacity: i32) -> [Tank; 2] {
     let mut tanks: [Tank; 2] = [Tank::default(), Tank::default()];
     let Some(Tag::List(entries)) = nbt.get(&"fluids".into()) else {
         return tanks;
@@ -775,7 +1115,7 @@ fn read_tanks(nbt: &Compound) -> [Tank; 2] {
             tank.fluid = Some(fluid.to_string_lossy());
         }
         if let Some(Tag::Int(amount)) = entry.get(&"Amount".into()) {
-            tank.amount = (*amount).clamp(0, TANK_CAPACITY_MB);
+            tank.amount = (*amount).clamp(0, capacity);
         }
     }
     tanks
@@ -784,6 +1124,10 @@ fn read_tanks(nbt: &Compound) -> [Tank; 2] {
 /// Writes the tanks back in the same shape, an empty tank as `minecraft:empty` so the tank
 /// numbers stay in place.
 fn write_tanks(nbt: &mut Compound, tanks: &[Tank; 2]) {
+    write_tanks_capped(nbt, tanks, TANK_CAPACITY_MB);
+}
+
+fn write_tanks_capped(nbt: &mut Compound, tanks: &[Tank; 2], capacity: i32) {
     let list = tanks
         .iter()
         .map(|tank| {
@@ -792,10 +1136,7 @@ fn write_tanks(nbt: &mut Compound, tanks: &[Tank; 2]) {
                 "Fluid".into(),
                 Tag::String(tank.fluid.as_deref().unwrap_or("minecraft:empty").into()),
             );
-            entry.insert(
-                "Amount".into(),
-                Tag::Int(tank.amount.clamp(0, TANK_CAPACITY_MB)),
-            );
+            entry.insert("Amount".into(), Tag::Int(tank.amount.clamp(0, capacity)));
             Tag::Compound(entry)
         })
         .collect();
@@ -977,9 +1318,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some((spec, entity)) = boiler_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match boiler_line(base, spec, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine or a solar panel).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel or a solar boiler).",
     );
 }
 
@@ -1034,10 +1383,10 @@ fn fill_water(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     }
     let base: &dyn Host = host;
-    if machine_at(base, command, pos).is_none() {
+    if machine_at(base, command, pos).is_none() && boiler_at(base, command, pos).is_none() {
         say(
             host,
-            "That block entity is not an electric canning machine; nothing was changed.",
+            "That block entity is not one of this mod's water machines; nothing was changed.",
         );
         return;
     }
@@ -1131,6 +1480,12 @@ fn panel_line(
     };
     let water_text = match water {
         Water::Distilled => format!("distilled water {} mB", tank.amount),
+        // The panel's tank is locked to distilled water, so plain water is not a state the panel
+        // reaches; if a pipe puts some in anyway the readout says so rather than lying.
+        Water::Plain => format!(
+            "plain water {} mB (the panel wants distilled water)",
+            tank.amount
+        ),
         Water::None => "empty (distilled water is not a fluid in this pack)".to_owned(),
     };
     let weather = match status.sun.weather_now() {
@@ -1182,7 +1537,10 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     };
     let base: &dyn Host = host;
-    if machine_at(base, command, pos).is_none() && panel_at(base, command, pos).is_none() {
+    if machine_at(base, command, pos).is_none()
+        && panel_at(base, command, pos).is_none()
+        && boiler_at(base, command, pos).is_none()
+    {
         say(
             host,
             "That block entity is not one of this mod's machines; nothing was changed.",
@@ -1213,6 +1571,110 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         .transaction(|host, tx| Ok::<u32, ()>(battery.extract(host, tx, want)))
         .unwrap_or(0);
     say(host, format!("Extracted {got} FE."));
+}
+
+/// `/extended_industrialization fluiddrain <amount> <x> <y> <z> <face>`: the harness control that
+/// drains a machine's output tank **through the declared fluid capability**, from the named side,
+/// as a pipe would. It is the boiler's assertion path: the steam must be readable by a capability
+/// client, not only by this mod's own counter.
+fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(amount), Some(face)) = (
+        block_pos(command, "pos"),
+        integer(command, "amount"),
+        word(command, "face"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization fluiddrain <amount> <x> <y> <z> <face>",
+        );
+        return;
+    };
+    let Some(direction) = face_of(face) else {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    };
+    let ours = {
+        let base: &dyn Host = host;
+        machine_at(base, command, pos).is_some()
+            || panel_at(base, command, pos).is_some()
+            || boiler_at(base, command, pos).is_some()
+    };
+    if !ours {
+        say(
+            host,
+            "That block entity is not one of this mod's machines; nothing was changed.",
+        );
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        say(host, "No level here.");
+        return;
+    };
+    let Some(tanks) = level.capability(host, &FLUIDS, pos, Some(direction)) else {
+        say(
+            host,
+            format!("That block has no fluid tank on its {face} face; nothing was extracted."),
+        );
+        return;
+    };
+    let Some(resource) = tanks.resource(host, OUTPUT_TANK) else {
+        say(host, "The output tank is empty; nothing was extracted.");
+        return;
+    };
+    let name = fluid_name(&*host, &resource);
+    let want = u32::try_from(amount.max(0)).unwrap_or(0);
+    let available = tanks.amount(host, OUTPUT_TANK);
+    let asked = want.min(available);
+    let got = host
+        .transaction(|host, tx| {
+            Ok::<u32, ()>(tanks.extract(host, tx, OUTPUT_TANK, &resource, asked))
+        })
+        .unwrap_or(0);
+    say(
+        host,
+        format!("Extracted {got} mB of {name} from tank {OUTPUT_TANK}."),
+    );
+}
+
+/// The fluid a capability resource names, for the reply.
+fn fluid_name(host: &dyn Host, resource: &FluidResource) -> String {
+    match *resource.fluid() {
+        FluidIdentity::Resolved(key) => key.id(host),
+        FluidIdentity::Unresolved(unresolved) => unresolved.id(host),
+        _ => "unknown fluid".to_owned(),
+    }
+}
+
+/// `/extended_industrialization calcify <ticks> <x> <y> <z>`: the harness control that sets a
+/// boiler's calcification so the three-hour curve can be asked about in one command. The axe's
+/// reset is the gameplay path and is proven in the same run.
+fn set_calcification(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(ticks)) = (block_pos(command, "pos"), integer(command, "ticks")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization calcify <ticks> <x> <y> <z>",
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((_, entity)) = boiler_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a solar boiler; nothing was changed.",
+        );
+        return;
+    };
+    let ticks = Calcification::from_ticks(i64::from(ticks)).ticks();
+    let mut patch = Compound::new();
+    set_be_long(&mut patch, "calcification_ticks", ticks);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(host, format!("Calcification set to {ticks} ticks."));
 }
 
 #[cfg(test)]
@@ -1505,6 +1967,107 @@ mod tests {
         assert_eq!(tank.fluid, None, "a spent tank keeps no fluid label");
         assert!(!take_one_mb(&mut tank), "nothing left to draw");
         assert_eq!(panel_water(&tank), Water::None);
+    }
+
+    #[test]
+    fn a_boiler_declares_two_tanks_of_its_tier_and_only_the_second_drains() {
+        for tier in BoilerTier::ALL {
+            let tanks = boiler_tanks(tier);
+            assert_eq!(tanks.tanks, vec![tier.tank_capacity_mb(); 2], "{tier:?}");
+            assert_eq!(tanks.inputs, vec![INPUT_TANK]);
+            assert_eq!(tanks.outputs, vec![OUTPUT_TANK]);
+            for faces in &tanks.faces {
+                assert_eq!(faces, &vec![INPUT_TANK, OUTPUT_TANK]);
+            }
+        }
+        assert_eq!(boiler_tanks(BoilerTier::Bronze).tanks[0], 8_000);
+        assert_eq!(boiler_tanks(BoilerTier::Steel).tanks[0], 16_000);
+    }
+
+    #[test]
+    fn a_boilers_tanks_round_trip_at_its_own_size() {
+        let mut nbt = Compound::new();
+        let tanks = [
+            Tank {
+                fluid: Some(WATER.to_owned()),
+                amount: 7_999,
+            },
+            Tank {
+                fluid: Some(STEAM.to_owned()),
+                amount: 8_002,
+            },
+        ];
+        write_tanks_capped(&mut nbt, &tanks, 8_000);
+        let read = read_tanks_capped(&nbt, 8_000);
+        assert_eq!(read[INPUT_TANK].amount, 7_999);
+        assert_eq!(read[INPUT_TANK].fluid.as_deref(), Some(WATER));
+        assert_eq!(
+            read[OUTPUT_TANK].amount, 8_000,
+            "a steel-sized amount is clamped on a bronze boiler"
+        );
+        assert_eq!(read[OUTPUT_TANK].fluid.as_deref(), Some(STEAM));
+        let mut empty = Compound::new();
+        write_tanks_capped(&mut empty, &[Tank::default(), Tank::default()], 8_000);
+        assert_eq!(
+            read_tanks_capped(&empty, 8_000),
+            [Tank::default(), Tank::default()]
+        );
+    }
+
+    #[test]
+    fn the_boiler_reads_its_two_water_types_and_nothing_else() {
+        let water = |fluid: &str, amount| Tank {
+            fluid: Some(fluid.to_owned()),
+            amount,
+        };
+        assert_eq!(boiler_water(&water(WATER, 5)), Water::Plain);
+        assert_eq!(boiler_water(&water(DISTILLED_WATER, 5)), Water::Distilled);
+        assert_eq!(boiler_water(&water(WATER, 0)), Water::None);
+        assert_eq!(boiler_water(&water("minecraft:lava", 5)), Water::None);
+        assert_eq!(boiler_water(&Tank::default()), Water::None);
+    }
+
+    #[test]
+    fn the_boilers_steam_tank_holds_the_declared_steam_and_refuses_another_fluid() {
+        let mut view = BoilerView {
+            tanks: [Tank::default(), Tank::default()],
+            capacity: 8_000,
+        };
+        assert_eq!(view.water(), Water::None);
+        assert_eq!(view.water_amount(), 0);
+        assert_eq!(view.take_water(1), 0, "nothing to take");
+        assert_eq!(view.steam_room(), 8_000);
+        assert_eq!(view.put_steam(4), 4);
+        assert_eq!(view.steam(), 4);
+        assert_eq!(view.steam_room(), 7_996);
+        // Another fluid in the output tank: the boiler's own steam has no room.
+        view.tanks[OUTPUT_TANK] = Tank {
+            fluid: Some("minecraft:water".to_owned()),
+            amount: 10,
+        };
+        assert_eq!(view.steam_room(), 0);
+        assert_eq!(view.put_steam(4), 0);
+        assert_eq!(view.steam(), 0, "water is not this boiler's steam");
+    }
+
+    #[test]
+    fn the_boilers_saved_steam_buffer_is_the_jars_fluid_keyed_compound() {
+        let mut nbt = Compound::new();
+        set_be_steam_buffer(&mut nbt, 11);
+        let Some(Tag::Compound(map)) = nbt.get(&"steamBuffer".into()) else {
+            panic!("steamBuffer is a compound keyed by fluid id");
+        };
+        assert!(match map.get(&STEAM.into()) {
+            Some(Tag::Long(value)) => *value == 11,
+            _ => false,
+        });
+        assert_eq!(be_steam_buffer(&nbt), 11);
+        set_be_steam_buffer(&mut nbt, 0);
+        assert_eq!(be_steam_buffer(&nbt), 0);
+        assert!(
+            !nbt.contains_key(&"steamBuffer".into()),
+            "zero is not saved"
+        );
     }
 
     #[test]

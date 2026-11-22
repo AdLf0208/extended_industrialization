@@ -589,13 +589,15 @@ impl Sun {
     }
 }
 
-/// What the panel's distilled-water tank holds. Upstream locks the tank to distilled water, so
-/// there is no other fluid to name; this port's fluid registry cannot register it (see notes.md).
+/// What a water tank holds: the two fluids upstream's solar machines accept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Water {
     /// Nothing in the tank.
     None,
-    /// `extended_industrialization:distilled_water`: 1.5 times the energy, half the wear.
+    /// `minecraft:water`: the panel's plain water, and the boiler's calcifying water.
+    Plain,
+    /// `extended_industrialization:distilled_water`: 1.5 times the energy, half the wear, and no
+    /// calcification in a boiler.
     Distilled,
 }
 
@@ -810,6 +812,309 @@ impl Panel {
             sun,
             water,
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The solar boilers (slice 3)
+// ---------------------------------------------------------------------------
+
+/// The steam a boiler makes. Upstream names `MIFluids.STEAM`; the campaign's
+/// `modern_industrialization` port keeps steam as an FE buffer rather than a fluid, and a package
+/// may only declare a fluid in its own namespace, so this is declared tank-only (see notes.md).
+pub const STEAM: &str = "extended_industrialization:steam";
+/// `SteamProductionComponent`'s `waterToSteam` argument in `SolarBoilerMachineBlockEntity`: one
+/// millibucket of water becomes sixteen of steam.
+pub const WATER_TO_STEAM: i64 = 16;
+/// `SolarBoilerCalcificationComponent.START_AFTER_TICKS`: three hours of plain water.
+pub const CALCIFICATION_START_TICKS: i64 = 3 * 60 * 60 * 20;
+/// `CALCIFICATION_DURATION`: another three hours to reach the floor.
+pub const CALCIFICATION_DURATION: i64 = 3 * 60 * 60 * 20;
+/// `MINIMUM_EFFICIENCY`: a fully calcified boiler still makes a third.
+pub const MINIMUM_EFFICIENCY: f32 = 0.33;
+
+/// A solar boiler's tier: the two the jar registers (`EIMachines.java:301-306`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoilerTier {
+    /// The bronze boiler: 4 EU a tick and two 8-bucket tanks.
+    Bronze,
+    /// The steel boiler: 8 EU a tick and two 16-bucket tanks.
+    Steel,
+}
+
+impl BoilerTier {
+    /// The jar's tiers, lowest first.
+    pub const ALL: [Self; 2] = [Self::Bronze, Self::Steel];
+
+    /// The id part the block shares its name with (`bronze`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Bronze => "bronze",
+            Self::Steel => "steel",
+        }
+    }
+
+    /// The steam a tick at full efficiency (`maxEuProduction`, where 1 mB of steam is 1 EU).
+    pub const fn eu_per_tick(self) -> i32 {
+        match self {
+            Self::Bronze => 4,
+            Self::Steel => 8,
+        }
+    }
+
+    /// `FluidType.BUCKET_VOLUME * (bronze ? 8 : 16)` for each of the two tanks.
+    pub const fn tank_capacity_mb(self) -> i32 {
+        match self {
+            Self::Bronze => 8_000,
+            Self::Steel => 16_000,
+        }
+    }
+
+    /// The block's id.
+    pub const fn block_id(self) -> &'static str {
+        match self {
+            Self::Bronze => "extended_industrialization:bronze_solar_boiler",
+            Self::Steel => "extended_industrialization:steel_solar_boiler",
+        }
+    }
+
+    /// The tier an id part names.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+}
+
+/// One solar boiler block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoilerSpec {
+    /// The block's id.
+    pub id: &'static str,
+    /// The tier it is built at.
+    pub tier: BoilerTier,
+}
+
+/// The jar's two boilers (`EIMachines.java:301-306`).
+pub const BOILERS: &[BoilerSpec] = &[
+    BoilerSpec {
+        id: "extended_industrialization:bronze_solar_boiler",
+        tier: BoilerTier::Bronze,
+    },
+    BoilerSpec {
+        id: "extended_industrialization:steel_solar_boiler",
+        tier: BoilerTier::Steel,
+    },
+];
+
+/// The boiler with this id, if it is one of ours.
+pub fn boiler(id: &str) -> Option<&'static BoilerSpec> {
+    BOILERS.iter().find(|boiler| boiler.id == id)
+}
+
+/// `SolarBoilerCalcificationComponent`: the ticks a boiler has run on plain water, and the
+/// efficiency they cost. Upstream saves the tick count (`calcification_ticks`) and resets it to
+/// zero when a player uses an axe on the boiler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Calcification {
+    ticks: i64,
+}
+
+impl Calcification {
+    /// The component at `ticks`, clamped to the range upstream's `tick` can reach.
+    pub fn from_ticks(ticks: i64) -> Self {
+        Self {
+            ticks: ticks.clamp(0, CALCIFICATION_START_TICKS + CALCIFICATION_DURATION),
+        }
+    }
+
+    /// The saved tick count.
+    pub fn ticks(self) -> i64 {
+        self.ticks
+    }
+
+    /// `tick`: one more tick on plain water, never past the floor.
+    pub fn advance(&mut self) {
+        self.ticks = (self.ticks + 1).min(CALCIFICATION_START_TICKS + CALCIFICATION_DURATION);
+    }
+
+    /// `reset`: what an axe does to the boiler.
+    pub fn reset(&mut self) {
+        self.ticks = 0;
+    }
+
+    /// `getCalcification`: 0 during the first three hours, then the fraction of the second three.
+    pub fn ratio(self) -> f32 {
+        if self.ticks <= CALCIFICATION_START_TICKS {
+            return 0.0;
+        }
+        let past = (self.ticks - CALCIFICATION_START_TICKS) as f32;
+        (past / CALCIFICATION_DURATION as f32).clamp(0.0, 1.0)
+    }
+
+    /// `getEfficiency`: 1 until the start, then a straight line down to [`MINIMUM_EFFICIENCY`].
+    pub fn efficiency(self) -> f32 {
+        if self.ticks <= CALCIFICATION_START_TICKS {
+            return 1.0;
+        }
+        let range = 1.0 - MINIMUM_EFFICIENCY;
+        MINIMUM_EFFICIENCY + range * (1.0 - self.ratio())
+    }
+}
+
+/// What one tick of a boiler decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BoilerTick {
+    /// Steam the tick's efficiency asked for, in millibuckets.
+    pub produced_mb: i32,
+    /// Steam that actually entered the output tank.
+    pub inserted_mb: i32,
+    /// Water the tick spent, in millibuckets.
+    pub water_used_mb: i32,
+    /// Whether the boiler ran (it had water and usable sunlight).
+    pub active: bool,
+    /// Whether this tick counted towards calcification.
+    pub calcified: bool,
+}
+
+/// The boiler's own state: how calcified it is, and the fractional steam its water has earned but
+/// the tank had no room for (`SteamProductionComponent`'s `steamBuffer`, saved by fluid id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Boiler {
+    /// The saved `calcification_ticks`.
+    pub calcification_ticks: i64,
+    /// Millibuckets of steam owed to the boiler, not yet in the tank.
+    pub steam_buffer: i64,
+}
+
+/// The tanks a boiler's tick reads and writes: the glue's view without the game.
+pub trait BoilerPorts {
+    /// What the input tank holds.
+    fn water(&self) -> Water;
+    /// How much of it, in millibuckets.
+    fn water_amount(&self) -> i32;
+    /// Takes up to `amount` millibuckets of the water, answering what it took.
+    fn take_water(&mut self, amount: i32) -> i32;
+    /// How much steam the output tank holds.
+    fn steam(&self) -> i32;
+    /// How much steam the output tank can still take.
+    fn steam_room(&self) -> i32;
+    /// Puts up to `amount` millibuckets of steam in the output tank, answering how many went in.
+    fn put_steam(&mut self, amount: i32) -> i32;
+}
+
+/// What `/extended_industrialization info` prints for a boiler.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoilerStatus {
+    /// What the input tank holds.
+    pub water: Water,
+    /// How much water, in millibuckets.
+    pub water_mb: i32,
+    /// How much steam, in millibuckets.
+    pub steam_mb: i32,
+    /// The output tank's capacity, in millibuckets.
+    pub capacity_mb: i32,
+    /// Steam a tick this light and this calcification give, in millibuckets.
+    pub rate_mb: i32,
+    /// The calcification component.
+    pub calcification: Calcification,
+    /// What the sky is.
+    pub sun: Sun,
+    /// Whether the boiler has water and usable sunlight.
+    pub active: bool,
+}
+
+impl Boiler {
+    /// A fresh boiler: no calcification, no steam owed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The boiler a saved compound describes; a tampered count is clamped to the range upstream
+    /// can reach and a negative buffer to zero.
+    pub fn from_saved(calcification_ticks: i64, steam_buffer: i64) -> Self {
+        Self {
+            calcification_ticks: Calcification::from_ticks(calcification_ticks).ticks(),
+            steam_buffer: steam_buffer.max(0),
+        }
+    }
+
+    /// The calcification component this boiler's ticks describe.
+    pub fn calcification(&self) -> Calcification {
+        Calcification::from_ticks(self.calcification_ticks)
+    }
+
+    /// `SolarBoilerCalcificationComponent.reset`: what a player's axe does to the boiler.
+    pub fn reset_calcification(&mut self) {
+        self.calcification_ticks = 0;
+    }
+
+    /// The steam a tick's rate asks for, in millibuckets: `(long) (maxEuProduction *
+    /// getEfficiency(true))`, the java truncating the float as this does.
+    pub fn rate_mb(&self, sun: Sun, tier: BoilerTier) -> i32 {
+        let efficiency = sun.efficiency() * self.calcification().efficiency();
+        let rate = (tier.eu_per_tick() as f32 * efficiency) as i64;
+        i32::try_from(rate.max(0)).unwrap_or(i32::MAX)
+    }
+
+    /// What the readout says now.
+    pub fn status(
+        &self,
+        sun: Sun,
+        water: Water,
+        water_mb: i32,
+        steam_mb: i32,
+        tier: BoilerTier,
+    ) -> BoilerStatus {
+        BoilerStatus {
+            water,
+            water_mb,
+            steam_mb,
+            capacity_mb: tier.tank_capacity_mb(),
+            rate_mb: self.rate_mb(sun, tier),
+            calcification: self.calcification(),
+            sun,
+            active: sun.can_operate() && water != Water::None && water_mb > 0,
+        }
+    }
+
+    /// `SolarBoilerMachineBlockEntity.tick` and `SteamProductionComponent.tryMakeSteam` for one
+    /// tick: in usable sunlight with water, the day's and the calcification's efficiency make
+    /// steam; plain water calcifies the boiler, distilled water does not.
+    pub fn tick(&mut self, ports: &mut dyn BoilerPorts, sun: Sun, tier: BoilerTier) -> BoilerTick {
+        let mut tick = BoilerTick::default();
+        let water = ports.water();
+        // `tryMakeSteam` answers blank with no water, and the caller marks the boiler inactive;
+        // `canOperate` is the sun's own day/sky/weather answer.
+        if !sun.can_operate() || water == Water::None || ports.water_amount() <= 0 {
+            return tick;
+        }
+        tick.active = true;
+        tick.produced_mb = self.rate_mb(sun, tier);
+        let room = i64::from(ports.steam_room().max(0));
+        // The simulation `tryMakeSteam` runs first: how much of the rate the tank would take.
+        let simulated = i64::from(tick.produced_mb).min(room);
+        if simulated > 0 {
+            // `(steamProducedSimulation - buffer + waterToSteam - 1) / waterToSteam`, java's
+            // truncating division included, then clamped by what the tank holds.
+            let owed = simulated - self.steam_buffer;
+            let need = ((owed + WATER_TO_STEAM - 1) / WATER_TO_STEAM).max(0);
+            let available = i64::from(ports.water_amount().max(0));
+            let used = ports.take_water(i32::try_from(need.min(available)).unwrap_or(i32::MAX));
+            tick.water_used_mb = used;
+            self.steam_buffer += i64::from(used) * WATER_TO_STEAM;
+            let amount = i64::from(tick.produced_mb).min(self.steam_buffer).min(room);
+            let inserted = ports.put_steam(i32::try_from(amount).unwrap_or(i32::MAX));
+            self.steam_buffer -= i64::from(inserted);
+            tick.inserted_mb = inserted;
+        }
+        // The caller's own rule: `!waterFluid.isOf(DISTILLED_WATER)` ticks the component, whether
+        // or not the tank had room for the steam.
+        if water == Water::Plain {
+            let mut calcification = self.calcification();
+            calcification.advance();
+            self.calcification_ticks = calcification.ticks();
+            tick.calcified = true;
+        }
+        tick
     }
 }
 
@@ -1899,6 +2204,305 @@ mod tests {
             !Canning::is_machine("extended_industrialization:hv_solar_panel"),
             "a panel is no canning machine"
         );
+    }
+
+    /// A boiler's two tanks without the game: the input holds water, the output steam.
+    #[derive(Debug)]
+    struct SteamBench {
+        water: Water,
+        water_mb: i32,
+        steam: i32,
+        capacity: i32,
+    }
+
+    impl SteamBench {
+        /// A bronze boiler's tanks with one bucket of plain water and nothing made yet.
+        fn with_water() -> Self {
+            Self {
+                water: Water::Plain,
+                water_mb: 1_000,
+                steam: 0,
+                capacity: BoilerTier::Bronze.tank_capacity_mb(),
+            }
+        }
+
+        /// The same bench for another tier, its tanks at that tier's size.
+        fn for_tier(tier: BoilerTier) -> Self {
+            Self {
+                capacity: tier.tank_capacity_mb(),
+                ..Self::with_water()
+            }
+        }
+    }
+
+    impl BoilerPorts for SteamBench {
+        fn water(&self) -> Water {
+            self.water
+        }
+
+        fn water_amount(&self) -> i32 {
+            self.water_mb
+        }
+
+        fn take_water(&mut self, amount: i32) -> i32 {
+            let taken = self.water_mb.clamp(0, amount.max(0));
+            self.water_mb -= taken;
+            if self.water_mb == 0 {
+                self.water = Water::None;
+            }
+            taken
+        }
+
+        fn steam(&self) -> i32 {
+            self.steam
+        }
+
+        fn steam_room(&self) -> i32 {
+            (self.capacity - self.steam).max(0)
+        }
+
+        fn put_steam(&mut self, amount: i32) -> i32 {
+            let fits = self.steam_room().min(amount.max(0));
+            self.steam += fits;
+            fits
+        }
+    }
+
+    #[test]
+    fn a_bronze_boiler_makes_four_millibuckets_of_steam_a_tick_at_noon() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Bronze);
+        assert_eq!(tick.produced_mb, 4);
+        assert_eq!(tick.inserted_mb, 4);
+        assert_eq!(bench.steam, 4);
+        assert_eq!(tick.water_used_mb, 1, "the first steam costs one water");
+        assert_eq!(bench.water_mb, 999);
+        assert!(tick.active);
+    }
+
+    #[test]
+    fn a_steel_boiler_makes_eight_millibuckets_of_steam_a_tick_at_noon() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::for_tier(BoilerTier::Steel);
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Steel);
+        assert_eq!(tick.produced_mb, 8);
+        assert_eq!(tick.inserted_mb, 8);
+        assert_eq!(bench.steam, 8);
+        assert_eq!(tick.water_used_mb, 1);
+    }
+
+    #[test]
+    fn one_millibucket_of_water_is_sixteen_of_steam() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        let mut used = Vec::new();
+        for _ in 0..5 {
+            used.push(
+                boiler
+                    .tick(&mut bench, noon(), BoilerTier::Bronze)
+                    .water_used_mb,
+            );
+        }
+        assert_eq!(used, vec![1, 0, 0, 0, 1], "16 mB of steam per water");
+        assert_eq!(bench.water_mb, 998);
+        assert_eq!(bench.steam, 20);
+        assert_eq!(boiler.steam_buffer, 12, "20 made from 32 mB earned");
+    }
+
+    #[test]
+    fn a_full_steam_tank_stops_the_steam_but_not_the_calcification() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        bench.steam = bench.capacity;
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Bronze);
+        assert_eq!(
+            tick.produced_mb, 4,
+            "the rate is the machine's, tank or no tank"
+        );
+        assert_eq!(tick.inserted_mb, 0, "a full tank takes no steam");
+        assert_eq!(tick.water_used_mb, 0, "no water is spent on steam lost");
+        assert!(tick.active, "upstream reports active while it has water");
+        assert!(tick.calcified, "plain water calcifies even at a full tank");
+        assert_eq!(boiler.calcification_ticks, 1);
+    }
+
+    #[test]
+    fn a_covered_sky_makes_no_steam_and_no_calcification() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        let tick = boiler.tick(&mut bench, noon().blocked(), BoilerTier::Bronze);
+        assert_eq!(tick.produced_mb, 0);
+        assert_eq!(bench.steam, 0);
+        assert_eq!(bench.water_mb, 1_000, "no water is spent in the dark");
+        assert!(!tick.active);
+        assert_eq!(boiler.calcification_ticks, 0);
+    }
+
+    #[test]
+    fn no_water_makes_no_steam() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        bench.water = Water::None;
+        bench.water_mb = 0;
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Bronze);
+        assert_eq!(tick.produced_mb, 0);
+        assert_eq!(bench.steam, 0);
+        assert!(!tick.active);
+        assert_eq!(boiler.calcification_ticks, 0);
+    }
+
+    #[test]
+    fn distilled_water_does_not_calcify_the_boiler() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        bench.water = Water::Distilled;
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Bronze);
+        assert_eq!(tick.produced_mb, 4);
+        assert_eq!(tick.water_used_mb, 1);
+        assert!(!tick.calcified);
+        assert_eq!(boiler.calcification_ticks, 0);
+    }
+
+    #[test]
+    fn the_calcification_curve_starts_after_three_hours_and_floors_at_a_third() {
+        assert_eq!(
+            Calcification::from_ticks(CALCIFICATION_START_TICKS).efficiency(),
+            1.0
+        );
+        let half =
+            Calcification::from_ticks(CALCIFICATION_START_TICKS + CALCIFICATION_DURATION / 2);
+        assert!((half.ratio() - 0.5).abs() < 0.001, "{}", half.ratio());
+        assert!(
+            (half.efficiency() - 0.665).abs() < 0.001,
+            "{}",
+            half.efficiency()
+        );
+        let spent =
+            Calcification::from_ticks(CALCIFICATION_START_TICKS + CALCIFICATION_DURATION + 1);
+        assert_eq!(spent.ratio(), 1.0);
+        assert!((spent.efficiency() - MINIMUM_EFFICIENCY).abs() < 0.001);
+        assert_eq!(
+            spent.ticks(),
+            CALCIFICATION_START_TICKS + CALCIFICATION_DURATION
+        );
+    }
+
+    #[test]
+    fn plain_water_advances_calcification_one_tick_at_a_time() {
+        let mut calcification = Calcification::default();
+        for _ in 0..3 {
+            calcification.advance();
+        }
+        assert_eq!(calcification.ticks(), 3);
+        // Reaching the end caps the count rather than running past it.
+        let mut spent =
+            Calcification::from_ticks(CALCIFICATION_START_TICKS + CALCIFICATION_DURATION);
+        spent.advance();
+        assert_eq!(
+            spent.ticks(),
+            CALCIFICATION_START_TICKS + CALCIFICATION_DURATION
+        );
+    }
+
+    #[test]
+    fn an_axe_resets_the_calcification() {
+        let mut boiler = Boiler::from_saved(CALCIFICATION_START_TICKS + 40_000, 0);
+        assert!(boiler.calcification().efficiency() < 1.0);
+        boiler.reset_calcification();
+        assert_eq!(boiler.calcification_ticks, 0);
+        assert_eq!(boiler.calcification().efficiency(), 1.0);
+    }
+
+    #[test]
+    fn a_calcified_boiler_makes_less_steam() {
+        let mut boiler =
+            Boiler::from_saved(CALCIFICATION_START_TICKS + CALCIFICATION_DURATION / 2, 0);
+        let mut bench = SteamBench::with_water();
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Bronze);
+        assert_eq!(tick.produced_mb, 2, "4 * 0.665 truncates to 2");
+        assert_eq!(boiler.rate_mb(noon(), BoilerTier::Bronze), 2);
+    }
+
+    #[test]
+    fn dawn_makes_less_than_noon() {
+        let boiler = Boiler::new();
+        // `Sun::at(750)`: the parabola gives about 0.536 of full efficiency, and 4 * that floors to 2.
+        assert_eq!(boiler.rate_mb(Sun::at(750), BoilerTier::Bronze), 2);
+        assert_eq!(boiler.rate_mb(Sun::at(6_000), BoilerTier::Bronze), 4);
+        assert_eq!(boiler.rate_mb(Sun::at(18_000), BoilerTier::Bronze), 0);
+    }
+
+    #[test]
+    fn the_bronze_and_steel_tanks_are_eight_and_sixteen_buckets() {
+        assert_eq!(BoilerTier::Bronze.tank_capacity_mb(), 8_000);
+        assert_eq!(BoilerTier::Steel.tank_capacity_mb(), 16_000);
+        assert_eq!(BoilerTier::Bronze.eu_per_tick(), 4);
+        assert_eq!(BoilerTier::Steel.eu_per_tick(), 8);
+    }
+
+    #[test]
+    fn a_saved_boiler_round_trips_and_clamps() {
+        let saved = Boiler::from_saved(120, 11);
+        assert_eq!((saved.calcification_ticks, saved.steam_buffer), (120, 11));
+        let tampered = Boiler::from_saved(-5, -3);
+        assert_eq!(
+            (tampered.calcification_ticks, tampered.steam_buffer),
+            (0, 0)
+        );
+        let over = Boiler::from_saved(i64::MAX, i64::MAX);
+        assert_eq!(
+            over.calcification_ticks,
+            CALCIFICATION_START_TICKS + CALCIFICATION_DURATION
+        );
+    }
+
+    #[test]
+    fn only_the_two_boiler_ids_are_boilers() {
+        for tier in BoilerTier::ALL {
+            assert_eq!(
+                boiler(tier.block_id()).map(|spec| spec.tier),
+                Some(tier),
+                "{}",
+                tier.block_id()
+            );
+        }
+        assert!(boiler(MACHINE_ID).is_none(), "the machine is no boiler");
+        assert!(
+            boiler("extended_industrialization:lv_solar_panel").is_none(),
+            "a panel is no boiler"
+        );
+        assert_eq!(BOILERS.len(), 2);
+    }
+
+    #[test]
+    fn the_readout_says_what_the_boiler_makes_now() {
+        let mut boiler = Boiler::new();
+        let mut bench = SteamBench::with_water();
+        let tick = boiler.tick(&mut bench, noon(), BoilerTier::Bronze);
+        assert_eq!(tick.produced_mb, 4);
+        let status = boiler.status(
+            noon(),
+            Water::Plain,
+            bench.water_mb,
+            bench.steam,
+            BoilerTier::Bronze,
+        );
+        assert_eq!(status.rate_mb, 4);
+        assert_eq!(status.capacity_mb, 8_000);
+        assert_eq!(status.steam_mb, 4);
+        assert_eq!(status.water_mb, 999);
+        assert_eq!(status.calcification.ratio(), 0.0);
+        assert!(status.active);
+        let dark = boiler.status(
+            noon().blocked(),
+            Water::Plain,
+            bench.water_mb,
+            bench.steam,
+            BoilerTier::Bronze,
+        );
+        assert_eq!(dark.rate_mb, 0);
+        assert!(!dark.active);
     }
 
     #[test]

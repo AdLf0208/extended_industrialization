@@ -29,10 +29,17 @@
 #    midnight it stands still again; `drain` takes FE out through the energy capability on `down`
 #    and is refused on `up`; an MV cell in an LV panel makes nothing; the MV and HV panels make their
 #    own rates; each panel drops itself when broken; unknown ids are refused.
+#  - a **solar boiler** with no water makes nothing; once filled through the fluid capability it
+#    makes 4 mB of steam a tick at noon (its two readouts at distinct `t=`), the steam leaves through
+#    the declared fluid capability, a block at `y+1` stops it and removing the block starts it
+#    again; half calcification halves its rate, an axe scrapes it back and a stick does not; the
+#    steel boiler has 16,000 mB tanks and 8 mB/t; each boiler keeps its steam, water and
+#    calcification across a relaunch and drops itself when broken.
 #
 # SELFTEST=1 flips the "the LV panel's buffer rose in the sun" assertion (it must FAIL), proving the
-# scenario can fail. SELFTEST=filling keeps the slice-1 counterfactual (the filling recipe produced
-# a water bottle, which the flipped assertion denies).
+# scenario can fail; SELFTEST=steam does the same for the boiler's "the steam rose". SELFTEST=filling
+# keeps the slice-1 counterfactual (the filling recipe produced a water bottle, which the flipped
+# assertion denies).
 #
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
@@ -152,6 +159,18 @@ in_mb() { sed -nE 's/.*in: ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
 out_mb() { sed -nE 's/.*out: ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
 # slot_of LINE INDEX: the text of slot INDEX, e.g. "minecraft:glass_bottle x1" or "empty".
 slot_of() { sed -nE "s/.*slots \[.*$2=([^],]+).*/\1/p" <<<"$1"; }
+# steam_of LINE: the millibuckets in a boiler's output tank.
+steam_of() { sed -nE 's/.*steam ([0-9]+)\/[0-9]+ mB of extended_industrialization:steam.*/\1/p' <<<"$1"; }
+# water_of LINE: the millibuckets in a boiler's input tank, 0 when it is empty.
+water_of() { sed -nE 's/.*water ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
+# steam_capacity_of LINE: the steam tank's size.
+steam_capacity_of() { sed -nE 's/.*steam [0-9]+\/([0-9]+) mB of extended_industrialization:steam.*/\1/p' <<<"$1"; }
+# rate_mb_of LINE: a boiler's steam a tick.
+rate_mb_of() { sed -nE 's/.*rate ([0-9]+) mB\/t.*/\1/p' <<<"$1"; }
+# calcification_of LINE: the calcification percentage the readout prints.
+calcification_of() { sed -nE 's/.*calcification ([0-9]+)%.*/\1/p' <<<"$1"; }
+# drained_of REPLY: the millibuckets a `fluiddrain` reply says it took.
+drained_of() { sed -nE 's/.*Extracted ([0-9]+) mB of .*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -222,7 +241,9 @@ control() {
     ctl wait 20
     local reply id
     for id in "$MACHINE" extended_industrialization:lv_solar_panel \
-              extended_industrialization:hv_solar_panel; do
+              extended_industrialization:hv_solar_panel \
+              extended_industrialization:bronze_solar_boiler \
+              extended_industrialization:steel_solar_boiler; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -600,6 +621,221 @@ echo "  after: $POST"
 [ "$(cell_of "$POST")" = "$PCELL" ] \
     || fail "the panel's cell or its wear changed across the relaunch ('$PCELL' -> '$(cell_of "$POST")')"
 
+echo "== the solar boilers: the sun makes steam, and what hides it makes none =="
+# The two boilers stand in the arena's own sky shaft (x 3..8, z -1..1), one block beside the
+# panels, so `canSeeSky(pos.above())` is true and only the block this phase places can cover it.
+BX=4; SX=5; BZ=1
+ctl command "setblock $BX 100 $BZ extended_industrialization:bronze_solar_boiler" >/dev/null
+ctl command "setblock $SX 100 $BZ extended_industrialization:steel_solar_boiler" >/dev/null
+ctl wait 8
+BRONZE=extended_industrialization:bronze_solar_boiler
+STEEL=extended_industrialization:steel_solar_boiler
+for pair in "$BX:$BRONZE" "$SX:$STEEL"; do
+    x=${pair%%:*}
+    id=${pair#*:}
+    got=$(ctl block "$x" 100 "$BZ" | jq -r '.name // .block // empty')
+    echo "  block($x,100,$BZ) = $got"
+    [ "$got" = "$id" ] || fail "expected $id at $x,100,$BZ, got '$got'"
+done
+BRONZE_LINE=$(info "$BX" 100 "$BZ")
+echo "  fresh bronze boiler: $BRONZE_LINE"
+[ "$(steam_of "$BRONZE_LINE")" = 0 ] || fail "a fresh boiler holds steam: $BRONZE_LINE"
+[ "$(steam_capacity_of "$BRONZE_LINE")" = 8000 ] \
+    || fail "the bronze boiler's steam tank is not 8,000 mB: $BRONZE_LINE"
+[ "$(calcification_of "$BRONZE_LINE")" = 0 ] || fail "a fresh boiler is calcified: $BRONZE_LINE"
+case "$BRONZE_LINE" in
+    *"water empty"*) ;;
+    *) fail "a fresh boiler's water tank is not empty: $BRONZE_LINE" ;;
+esac
+STEEL_LINE=$(info "$SX" 100 "$BZ")
+echo "  fresh steel boiler: $STEEL_LINE"
+[ "$(steam_capacity_of "$STEEL_LINE")" = 16000 ] \
+    || fail "the steel boiler's steam tank is not 16,000 mB: $STEEL_LINE"
+
+echo "== counterfactual: a boiler with no water makes no steam =="
+ctl command "time set noon" >/dev/null
+ctl command "weather clear 1000000" >/dev/null
+ctl wait 6
+DRY=$(info "$BX" 100 "$BZ")
+echo "  dry boiler at noon: $DRY"
+# `rate` is the machine's sunlight-and-calcification rate (upstream's `getEfficiency(true)`), not
+# what it can make without water: `active no` and a still tank are the dry boiler's proof.
+case "$DRY" in
+    *"active no"*) ;;
+    *) fail "a dry boiler reports active: $DRY" ;;
+esac
+[ "$(steam_of "$DRY")" = 0 ] || fail "a dry boiler holds steam: $DRY"
+ctl wait 40
+DRY2=$(info "$BX" 100 "$BZ")
+echo "  after 40 dry ticks: $DRY2"
+[ "$(steam_of "$DRY2")" = 0 ] || fail "a dry boiler made steam: $DRY2"
+
+echo "== the water tank fills through the declared fluid capability =="
+say "extended_industrialization fluid 4000 $BX 100 $BZ"
+REPLY=$(wait_chat "Inserted 4000 mB of minecraft:water into tank 0.")
+echo "  fluid: $REPLY"
+[ "$REPLY" = "Inserted 4000 mB of minecraft:water into tank 0." ] \
+    || fail "the boiler's fluid capability did not take 4,000 mB: $REPLY"
+FILLED=$(info "$BX" 100 "$BZ")
+echo "  after the fill: $FILLED"
+# The boiler is already in the sun when the fill lands, so it has spent a little water and made
+# steam by the time the readback arrives: 4,000 mB at most, and never much less.
+WATER=$(water_of "$FILLED")
+[ -n "$WATER" ] && [ "$WATER" -le 4000 ] && [ "$WATER" -ge 3900 ] \
+    || fail "the boiler's water tank does not hold about 4,000 mB: $FILLED"
+[ "$(steam_of "$FILLED")" -gt 0 ] || fail "the filled boiler made no steam in the sun: $FILLED"
+
+echo "== the sun makes steam, and the readouts' t= differ =="
+BEFORE=$(info "$BX" 100 "$BZ")
+echo "  before: $BEFORE"
+[ "$(rate_mb_of "$BEFORE")" = 4 ] || fail "the bronze boiler's noon rate is not 4 mB/t: $BEFORE"
+S1=$(steam_of "$BEFORE")
+T1=$(tick_of "$BEFORE")
+W1=$(water_of "$BEFORE")
+ctl wait 40
+AFTER=$(info "$BX" 100 "$BZ")
+echo "  after 40 ticks: $AFTER"
+S2=$(steam_of "$AFTER")
+T2=$(tick_of "$AFTER")
+[ -n "$T1" ] && [ -n "$T2" ] && [ "$T2" -gt "$T1" ] \
+    || fail "the two boiler readouts are not distinct ticks (t=$T1 then t=$T2)"
+if [ "$SELFTEST" = steam ]; then
+    # The flipped assertion: it says the steam stood still, which the run above disproves.
+    [ "$S2" -le "$S1" ] \
+        || fail "SELFTEST: the boiler made $S1 -> $S2 mB of steam in the sun, so the assertion is alive"
+fi
+[ "$S2" -gt "$S1" ] || fail "the boiler made no steam in the sun ($S1 -> $S2 mB)"
+[ $(( S2 - S1 )) -ge 100 ] \
+    || fail "the boiler made only $(( S2 - S1 )) mB between t=$T1 and t=$T2 (40 ticks at 4 mB/t is 160)"
+[ "$(water_of "$AFTER")" -lt "$W1" ] || fail "the boiler spent no water on its steam: $AFTER"
+echo "  the steam rose $S1 -> $S2 mB across t=$T1 -> t=$T2, and the water fell $W1 -> $(water_of "$AFTER")"
+
+echo "== the steam leaves through the declared fluid capability =="
+# The boiler keeps producing while the drain round-trips, so the drain asks for everything and the
+# assertion is that the capability gave at least what the readout held and the tank is then empty
+# (only the ticks since the drain may be in it).
+BEFORE=$(info "$BX" 100 "$BZ")
+S3=$(steam_of "$BEFORE")
+say "extended_industrialization fluiddrain 100000 $BX 100 $BZ down"
+ctl wait 4
+GOT=$(wait_chat "from tank 1.")
+echo "  fluiddrain down: $GOT"
+DRAINED=$(drained_of "$GOT")
+[ -n "$DRAINED" ] || fail "the fluid capability did not answer the drain: $GOT"
+[ "$DRAINED" -ge "$S3" ] \
+    || fail "the fluid capability gave $DRAINED mB of steam, less than the $S3 mB it read: $GOT"
+line=$(info "$BX" 100 "$BZ")
+echo "  after the drain: $line"
+# The drain's own round trip is ~15 ticks, so the tank may hold what the boiler made since; it
+# must be far below what it held before (4 mB a tick at noon).
+AFTER_STEAM=$(steam_of "$line")
+[ "$AFTER_STEAM" -lt "$S3" ] && [ "$AFTER_STEAM" -le 100 ] \
+    || fail "the drained steam stayed in the tank ($S3 -> $AFTER_STEAM mB): $line"
+say "extended_industrialization fluiddrain 1000 $BX 100 $BZ sideways"
+ctl wait 4
+SIDEWAYS=$(wait_chat "Unknown face")
+echo "  fluid drain sideways: $SIDEWAYS"
+[ -n "$SIDEWAYS" ] || fail "an unknown fluid face was not refused"
+
+echo "== differential: a covered sky stops the boiler, and uncovering starts it again =="
+ctl command "setblock $BX 101 $BZ minecraft:stone" >/dev/null
+ctl wait 6
+COVERED=$(info "$BX" 100 "$BZ")
+echo "  under a block: $COVERED"
+case "$COVERED" in
+    *"sky no"*) ;;
+    *) fail "a block above the boiler left the sky visible: $COVERED" ;;
+esac
+[ "$(rate_mb_of "$COVERED")" = 0 ] || fail "a covered boiler still has a rate: $COVERED"
+C1=$(steam_of "$COVERED")
+ctl wait 40
+STILL=$(info "$BX" 100 "$BZ")
+echo "  after 40 ticks under the block: $STILL"
+[ "$(steam_of "$STILL")" = "$C1" ] \
+    || fail "the boiler made steam with its sky covered ($C1 -> $(steam_of "$STILL"))"
+ctl command "setblock $BX 101 $BZ minecraft:air" >/dev/null
+ctl wait 40
+AGAIN=$(info "$BX" 100 "$BZ")
+echo "  after 40 ticks uncovered: $AGAIN"
+[ "$(steam_of "$AGAIN")" -gt "$(steam_of "$STILL")" ] \
+    || fail "the uncovered boiler made no steam: $AGAIN"
+
+echo "== the calcification component costs efficiency, and an axe scrapes it off =="
+HALF=$(( 3 * 60 * 60 * 20 + 3 * 60 * 30 * 20 ))
+say "extended_industrialization calcify $HALF $BX 100 $BZ"
+REPLY=$(wait_chat "Calcification set to $HALF ticks.")
+echo "  calcify: $REPLY"
+[ "$REPLY" = "Calcification set to $HALF ticks." ] || fail "the calcification control failed: $REPLY"
+CALC=$(info "$BX" 100 "$BZ")
+echo "  half calcified: $CALC"
+[ "$(calcification_of "$CALC")" = 50 ] || fail "half calcification does not read 50%: $CALC"
+[ "$(rate_mb_of "$CALC")" = 2 ] || fail "a half calcified boiler still makes 4 mB/t: $CALC"
+# A stick is no axe: the same click changes nothing.
+ctl command "item replace entity @s hotbar.0 with minecraft:stick" >/dev/null
+ctl wait 3
+ctl select minecraft:stick >/dev/null
+ctl tp "$BX.5" 100 3.5 >/dev/null
+ctl wait 6
+ctl look-at-block "$BX" 100 "$BZ" up >/dev/null
+ctl wait 2
+ctl interact "$BX" 100 "$BZ" up >/dev/null 2>&1 || true
+ctl wait 4
+STICK=$(info "$BX" 100 "$BZ")
+echo "  after a stick click: $STICK"
+[ "$(calcification_of "$STICK")" = 50 ] || fail "a stick reset the calcification: $STICK"
+# An axe is: the same click resets it to zero.
+ctl command "item replace entity @s hotbar.0 with minecraft:iron_axe" >/dev/null
+ctl wait 3
+ctl select minecraft:iron_axe >/dev/null
+ctl wait 4
+ctl look-at-block "$BX" 100 "$BZ" up >/dev/null
+ctl wait 2
+AXED=$(ctl interact "$BX" 100 "$BZ" up 2>&1 || true)
+echo "  axe: $AXED"
+ctl wait 4
+RESET=$(info "$BX" 100 "$BZ")
+echo "  after the axe: $RESET"
+[ "$(calcification_of "$RESET")" = 0 ] || fail "the axe did not reset the calcification: $RESET"
+[ "$(rate_mb_of "$RESET")" = 4 ] || fail "the axe did not bring the rate back: $RESET"
+
+echo "== the steel boiler makes its own rate and its own tank size =="
+say "extended_industrialization fluid 4000 $SX 100 $BZ"
+wait_chat "Inserted 4000 mB of minecraft:water into tank 0." >/dev/null
+ctl wait 40
+STEEL_LINE=$(info "$SX" 100 "$BZ")
+echo "  steel boiler: $STEEL_LINE"
+[ "$(rate_mb_of "$STEEL_LINE")" = 8 ] || fail "the steel boiler's rate is not 8 mB/t: $STEEL_LINE"
+[ "$(steam_of "$STEEL_LINE")" -gt 0 ] || fail "the steel boiler made no steam: $STEEL_LINE"
+[ "$(steam_capacity_of "$STEEL_LINE")" = 16000 ] \
+    || fail "the steel boiler's tank is not 16,000 mB: $STEEL_LINE"
+
+echo "== a boiler keeps its steam and water across a relaunch =="
+# Covered and drained of sunlight, so the steam cannot move between the two reads.
+ctl command "setblock $BX 101 $BZ minecraft:stone" >/dev/null
+say "extended_industrialization calcify $HALF $BX 100 $BZ"
+wait_chat "Calcification set to $HALF ticks." >/dev/null
+ctl wait 6
+PRE=$(info "$BX" 100 "$BZ")
+echo "  before: $PRE"
+PS=$(steam_of "$PRE")
+PW=$(water_of "$PRE")
+PC=$(calcification_of "$PRE")
+ctl command "save-all" >/dev/null 2>&1 || true
+ctl wait 10
+ctl quit >/dev/null 2>&1 || true
+sleep 2
+launch
+ctl tp "$BX.5" 100 3.5 >/dev/null
+ctl wait 20
+POST=$(info "$BX" 100 "$BZ")
+echo "  after: $POST"
+[ "$(steam_of "$POST")" = "$PS" ] || fail "the steam changed across the relaunch ($PS -> $(steam_of "$POST"))"
+[ "$(water_of "$POST")" = "$PW" ] || fail "the water changed across the relaunch ($PW -> $(water_of "$POST"))"
+[ "$(calcification_of "$POST")" = "$PC" ] \
+    || fail "the calcification changed across the relaunch ($PC% -> $(calcification_of "$POST")%)"
+ctl command "setblock $BX 101 $BZ minecraft:air" >/dev/null
+ctl wait 4
+
 echo "== the three cells are items this world has, and an unknown one is refused =="
 for tier in lv mv hv; do
     reply=$(ctl command "give @s extended_industrialization:${tier}_photovoltaic_cell" 2>&1 || true)
@@ -624,6 +860,10 @@ case "$REFUSED" in
 esac
 
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
+# The boiler phases left the player beside the boilers; go back within survival reach of the
+# canning machine before breaking it.
+ctl tp 0.5 100 3.5 >/dev/null
+ctl wait 10
 ctl command "gamemode survival" >/dev/null
 ctl wait 6
 ctl command "item replace entity @s hotbar.0 with minecraft:stone_pickaxe" >/dev/null
@@ -658,6 +898,20 @@ for pair in "$LV:lv" "$MV:mv" "$HV:hv"; do
         || fail "the broken ${tier}_solar_panel did not drop its own item: $BROKE"
 done
 echo "  each panel's loot table dropped one of its own item"
+for pair in "$BX:bronze" "$SX:steel"; do
+    x=${pair%%:*}
+    tier=${pair##*:}
+    ctl tp "$x.5" 100 3.5 >/dev/null
+    ctl wait 4
+    ctl look-at-block "$x" 100 "$BZ" up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$x" 100 "$BZ" 2>&1 || true)
+    echo "  break ${tier}_solar_boiler at $x,100,$BZ: $BROKE"
+    jq -e --arg id "extended_industrialization:${tier}_solar_boiler" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken ${tier}_solar_boiler did not drop its own item: $BROKE"
+done
+echo "  each boiler's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -665,4 +919,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, and the machine's buffer, both tanks and slots and the panels' cells survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

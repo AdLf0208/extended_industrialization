@@ -88,3 +88,24 @@ tanks, both item pairs, the recipe tick and the two outputs — can be exercised
 without a second mod's items. Every other EI machine's recipes name
 `modern_industrialization:` items (plates, casings, hulls) that this campaign's MI port
 (`ported-partial`: the electric macerator and nine dusts) does not register.
+
+## Slice 3 — the solar boilers (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+`SolarBoilerMachineBlockEntity` is a plain MI `MachineBlockEntity` with `Tickable` and
+`SteamMachineTierHolder`; there is no machine recipe table — the juice is in its components.
+
+| What | Upstream | Where |
+|---|---|---|
+| tier rate | `maxEuProduction = bronze ? 4 : 8` (EU a tick, and 1 mB of steam is 1 EU in MI) | the constructor |
+| water/steam tanks | `FluidType.BUCKET_VOLUME * (bronze ? 8 : 16)` each; input `standardInputSlot`, output `lockedOutputSlot(capacity, MIFluids.STEAM)` | the constructor |
+| steam production | `SteamProductionComponent(fluidStorage, [water, distilled_water], STEAM, () -> (long)(maxEuProduction * getEfficiency(true)), () -> 16)` | the constructor |
+| the rule | in usable sunlight, simulate inserting the rate; if any fits, spend `ceil((fits - buffer)/16)` water clamped to the tank, add `used * 16` to the buffer, insert `min(rate, buffer)` and subtract it; return the water found (blank only when there is none) | `SteamProductionComponent.tryMakeSteam` |
+| calcification | one tick whenever the water found is **not** distilled; 3 h clean (`216,000`), then 3 h down to `MINIMUM_EFFICIENCY` 0.33; `getEfficiency = 0.33 + 0.67 * (1 - calcification)` | `SolarBoilerCalcificationComponent` |
+| axe | `stack.is(ItemTags.AXES)` in `useItemOn` resets the component, plays `AXE_SCRAPE`; the electric/steam/diesel tools take their own fuel first | `useItemOn` |
+| output | `autoExtractFluids` to every direction every tick | `tick` |
+| daylight | the same `SolarSunlightComponent` slice 2 already ports as `Sun` (`canOperate`, the parabola, sky/rain/thunder) | shared |
+| recipes | `craft/{bronze,steel}.json` (fire-clay bricks, bronze/steel boiler, `c:glass_blocks`, `c:plates/silver`) and the steel upgrade (packer/unpacker/assembler variants) | `data/.../solar_boiler/` |
+
+At this pin the campaign's `modern_industrialization` port has **no steam fluid** (it models steam
+as an FE buffer), so the port declares `extended_industrialization:steam` tank-only; the 26.3 data
+set also spells the axe tag `minecraft:axes`, not NeoForge's `c:axes`.

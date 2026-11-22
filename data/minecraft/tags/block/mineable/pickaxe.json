@@ -3,6 +3,8 @@
     "extended_industrialization:electric_canning_machine",
     "extended_industrialization:lv_solar_panel",
     "extended_industrialization:mv_solar_panel",
-    "extended_industrialization:hv_solar_panel"
+    "extended_industrialization:hv_solar_panel",
+    "extended_industrialization:bronze_solar_boiler",
+    "extended_industrialization:steel_solar_boiler"
   ]
 }

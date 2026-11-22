@@ -10,5 +10,10 @@
   "item.extended_industrialization.lv_solar_panel": "LV Solar Panel",
   "item.extended_industrialization.mv_photovoltaic_cell": "MV Photovoltaic Cell",
   "item.extended_industrialization.mv_solar_panel": "MV Solar Panel",
-  "itemGroup.extended_industrialization.machines": "Extended Industrialization"
+  "itemGroup.extended_industrialization.machines": "Extended Industrialization",
+  "block.extended_industrialization.bronze_solar_boiler": "Bronze Solar Boiler",
+  "item.extended_industrialization.bronze_solar_boiler": "Bronze Solar Boiler",
+  "block.extended_industrialization.steel_solar_boiler": "Steel Solar Boiler",
+  "item.extended_industrialization.steel_solar_boiler": "Steel Solar Boiler",
+  "text.extended_industrialization.solar_boiler_calcification": "Will calcify and lose efficiency over time to a minimum of 33% efficiency when not using distilled water. Using an axe on the boiler will reset its calcification."
 }

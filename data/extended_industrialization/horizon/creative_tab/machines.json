@@ -8,6 +8,8 @@
     "extended_industrialization:hv_solar_panel",
     "extended_industrialization:lv_photovoltaic_cell",
     "extended_industrialization:mv_photovoltaic_cell",
-    "extended_industrialization:hv_photovoltaic_cell"
+    "extended_industrialization:hv_photovoltaic_cell",
+    "extended_industrialization:bronze_solar_boiler",
+    "extended_industrialization:steel_solar_boiler"
   ]
 }

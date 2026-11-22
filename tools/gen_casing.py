@@ -19,8 +19,9 @@ from pathlib import Path
 WIDTH = HEIGHT = 16
 OUT_DIR = Path("assets/extended_industrialization/textures/block")
 
-# Each tier's plate palette: a cool steel, a warmer alloy, then a darker blue steel, which is how
-# Modern Industrialization's LV/MV/HV casings read apart from one another at a glance.
+# Each tier's plate palette: a cool steel, a warmer alloy, a darker blue steel, then the two
+# bricked boiler casings (`MachineCasings.BRICKED_BRONZE` and `BRICKED_STEEL`), which read as
+# fire-clay brick rather than plate.
 PALETTES = {
     "lv": (
         (104, 112, 124, 255),  # base
@@ -43,11 +44,33 @@ PALETTES = {
         (152, 162, 186, 255),
         (52, 58, 74, 255),
     ),
+    "bricked_bronze": (
+        (140, 96, 66, 255),
+        (164, 118, 84, 255),
+        (112, 74, 50, 255),
+        (186, 146, 110, 255),
+        (78, 50, 34, 255),
+    ),
+    "bricked_steel": (
+        (106, 108, 112, 255),
+        (134, 138, 144, 255),
+        (80, 82, 86, 255),
+        (162, 168, 176, 255),
+        (54, 56, 60, 255),
+    ),
 }
 
+# The casings whose fire-clay brick courses are drawn over the plate.
+BRICKED = frozenset({"bricked_bronze", "bricked_steel"})
 
-def pixel(x: int, y: int, palette: tuple[tuple[int, int, int, int], ...]) -> tuple[int, int, int, int]:
-    """The colour of (x, y): a bevelled plate with a rivet in each corner."""
+
+def pixel(
+    x: int,
+    y: int,
+    palette: tuple[tuple[int, int, int, int], ...],
+    bricked: bool = False,
+) -> tuple[int, int, int, int]:
+    """The colour of (x, y): a bevelled plate with a rivet in each corner, or brick courses."""
     base, light, dark, rivet, shadow = palette
     edge = x in (0, WIDTH - 1) or y in (0, HEIGHT - 1)
     inner_edge = x in (1, WIDTH - 2) or y in (1, HEIGHT - 2)
@@ -58,6 +81,20 @@ def pixel(x: int, y: int, palette: tuple[tuple[int, int, int, int], ...]) -> tup
         return light if x == 0 or y == 0 else shadow
     if inner_edge:
         return dark
+    if bricked:
+        # Three courses of brick with staggered vertical joints, on a plate's own edge.
+        mortar = (
+            y in (5, 10)
+            or (y < 5 and x == 8)
+            or (5 < y < 10 and x in (4, 12))
+            or (y > 10 and x == 8)
+        )
+        if mortar:
+            return shadow
+        # A lit top edge on every brick, so the courses read at 16x16.
+        if y in (3, 8, 13):
+            return light
+        return base
     # A faint plate seam down the middle, so the casing is not a flat colour.
     if x == 8:
         return dark
@@ -93,7 +130,13 @@ def main() -> int:
     status = 0
     for tier, palette in PALETTES.items():
         out = OUT_DIR / f"{tier}_machine_casing.png"
-        data = png([[pixel(x, y, palette) for x in range(WIDTH)] for y in range(HEIGHT)])
+        bricked = tier in BRICKED
+        data = png(
+            [
+                [pixel(x, y, palette, bricked) for x in range(WIDTH)]
+                for y in range(HEIGHT)
+            ]
+        )
         if check:
             if not out.exists():
                 print(f"missing {out}", file=sys.stderr)

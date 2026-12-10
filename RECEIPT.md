@@ -1,11 +1,11 @@
-# Package receipt — extended_industrialization 0.1.3
+# Package receipt — extended_industrialization 0.1.4
 
 | field | value |
 |---|---|
-| version | `0.1.3` |
+| version | `0.1.4` |
 | file | `extended_industrialization.hmod` |
-| bytes | 87,136 |
-| sha256 | `8149751d8e1476a6751db80103f52f5a72bb229a553202ccefe3dacedbec5ec2` |
+| bytes | 87,994 |
+| sha256 | `40c89c326bd5e28b13b7033837053e53e11e6fe929c669afdf354c9bd9ea426a` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

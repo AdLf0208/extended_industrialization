@@ -60,11 +60,10 @@ ports/tools/launcher-game.sh run extended_industrialization
 
 ## Not in this slice
 
-The GUIs, the honey recipes (a mod fluid the pin's tank fill cannot carry), the distilled-water
-bonus (no fluid registry at this pin), the bending machine and alloy smelter (their recipes need
-Modern Industrialization items), the composter, brewery, honey extractor and solar boilers (mod
-fluids), the multiblocks, the tesla network, the tools and armour, and every crafting recipe. See
-[`notes.md`](notes.md) for the full coverage table and the reasons.
+The GUIs, the canning machine's runtime-generated recipes (canned food and every bucket), the
+bending machine and alloy smelter (their recipes need Modern Industrialization items), the
+composter, brewery and honey extractor, the multiblocks, the tesla network, the tools and armour,
+and every crafting recipe. See [`notes.md`](notes.md) for the full coverage table and the reasons.
 
 ## Licence
 

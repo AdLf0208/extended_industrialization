@@ -20,9 +20,9 @@ use mod_api::{
 
 use crate::runtime::{
     BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, CAPACITY_FE, Calcification, Canning,
-    CellInSlot, CellSpec, FE_PER_EU, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, OUTPUT_TANK,
-    PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, Saved,
-    Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, panel, recipe,
+    CellInSlot, CellSpec, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID,
+    OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE,
+    STEAM, Saved, Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, panel, recipe,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -79,20 +79,23 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
 }
 
 /// The tank-only fluids this package declares, as the paths `declare_fluid` takes (the registrar
-/// prefixes its own namespace): the steam a boiler makes and the distilled water a panel and a
-/// boiler accept. Upstream names `MIFluids.STEAM` and `EIFluids.DISTILLED_WATER`; a package may only
-/// declare a fluid in its own namespace, so both are EI's own keys.
+/// prefixes its own namespace): the steam a boiler makes, the distilled water a panel and a
+/// boiler accept, and the honey the canning machine fills and empties. Upstream names
+/// `MIFluids.STEAM`, `EIFluids.DISTILLED_WATER` and `EIFluids.HONEY`; a package may only
+/// declare a fluid in its own namespace, so all three are EI's own keys.
 pub(crate) fn declared_fluids() -> &'static [&'static str] {
-    &["steam", "distilled_water"]
+    &["steam", "distilled_water", "honey"]
 }
 
 /// The fluid a `/extended_industrialization fluid … <fluid>` argument names: the two water types
 /// the solar machines accept (plain for the canning machine and a boiler, distilled for a panel
-/// and a boiler). Short names and full ids both spell them; anything else names no fluid here.
+/// and a boiler) and the honey the canning machine accepts. Short names and full ids both spell
+/// them; anything else names no fluid here.
 fn fluid_arg_of(word: &str) -> Option<&'static str> {
     match word {
         "water" | "minecraft:water" => Some(WATER),
         "distilled" | "distilled_water" | DISTILLED_WATER => Some(DISTILLED_WATER),
+        "honey" | HONEY => Some(HONEY),
         _ => None,
     }
 }
@@ -1406,15 +1409,14 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
 }
 
 /// `/extended_industrialization fluid <amount> <x> <y> <z> <fluid>`: fills the input tank with
-/// the named water type **through the declared fluid capability**, as a pipe would, so the
-/// command fails if the block does not publish its tank. Distilled water is this package's own
-/// declared fluid; where the capability refuses a mod fluid, the same tank is written through
-/// the entity's `fluids` compound (the route `industrialforegoing` proves), which the panel and
-/// boiler ticks and the capability all read back. Each machine takes only its own water types:
-/// the canning machine plain water, a panel distilled water, a boiler either.
+/// the named fluid **through the declared fluid capability**, as a pipe would, so the
+/// command fails if the block does not publish its tank. Distilled water and honey are this
+/// package's own declared fluids; where the capability refuses a mod fluid, the same tank is
+/// written through the entity's `fluids` compound (the route `industrialforegoing` proves),
+/// which every tick and the capability all read back. Each machine takes only its own fluids:
+/// the canning machine plain water or honey, a panel distilled water, a boiler either water.
 fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
-    let usage =
-        "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water>";
+    let usage = "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey>";
     let (Some(pos), Some(amount), Some(named)) = (
         block_pos(command, "pos"),
         integer(command, "amount"),
@@ -1426,7 +1428,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let Some(fluid) = fluid_arg_of(named) else {
         say(
             host,
-            format!("Unknown fluid '{named}': water or distilled_water."),
+            format!("Unknown fluid '{named}': water, distilled_water or honey."),
         );
         return;
     };
@@ -1446,11 +1448,11 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     }
-    if machine.is_some() && fluid != WATER {
+    if machine.is_some() && fluid != WATER && fluid != HONEY {
         say(
             host,
             format!(
-                "The electric canning machine's input tank holds {WATER} only; nothing was inserted."
+                "The electric canning machine's input tank holds {WATER} or {HONEY} only; nothing was inserted."
             ),
         );
         return;
@@ -1459,6 +1461,15 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         say(
             host,
             format!("The solar panel's tank holds {DISTILLED_WATER} only; nothing was inserted."),
+        );
+        return;
+    }
+    if boiler.is_some() && fluid == HONEY {
+        say(
+            host,
+            format!(
+                "The solar boiler's input tank holds {WATER} or {DISTILLED_WATER} only; nothing was inserted."
+            ),
         );
         return;
     }
@@ -1482,14 +1493,23 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     };
     let inserted = if inserted > 0 {
         inserted
-    } else if fluid == DISTILLED_WATER {
+    } else if fluid != WATER {
         // The capability refused the mod fluid (or there is none): write the tank the entity
         // itself saves, respecting the fluid already held and the room left.
         let want_i32 = i32::try_from(want).unwrap_or(i32::MAX);
         if let Some((_, entity)) = panel {
-            fill_tank_compound(host, entity, want_i32, PANEL_TANK_MB, false)
+            fill_tank_compound(host, entity, fluid, want_i32, PANEL_TANK_MB, false)
         } else if let Some((spec, entity)) = boiler {
-            fill_tank_compound(host, entity, want_i32, spec.tier.tank_capacity_mb(), true)
+            fill_tank_compound(
+                host,
+                entity,
+                fluid,
+                want_i32,
+                spec.tier.tank_capacity_mb(),
+                true,
+            )
+        } else if let Some(entity) = machine {
+            fill_tank_compound(host, entity, fluid, want_i32, TANK_CAPACITY_MB, true)
         } else {
             0
         }
@@ -1502,12 +1522,14 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     );
 }
 
-/// Writes distilled water into a block entity's input tank through its saved `fluids`
+/// Writes a declared mod fluid into a block entity's input tank through its saved `fluids`
 /// compound, answering how many millibuckets went in. A panel's tank is the one-entry list; a
-/// boiler's is the first of two, so both entries are seeded from the entity's own data first.
+/// boiler's and the canning machine's are the first of two, so both entries are seeded from the
+/// entity's own data first.
 fn fill_tank_compound(
     host: &mut dyn ServerHost,
     entity: BlockEntityRef,
+    fluid: &str,
     want: i32,
     capacity: i32,
     two_tanks: bool,
@@ -1519,7 +1541,7 @@ fn fill_tank_compound(
     let mut patch = Compound::new();
     let inserted = if two_tanks {
         let mut tanks = read_tanks_capped(&nbt, capacity);
-        let taken = add_to_tank(&mut tanks[INPUT_TANK], DISTILLED_WATER, want, capacity);
+        let taken = add_to_tank(&mut tanks[INPUT_TANK], fluid, want, capacity);
         if taken <= 0 {
             return 0;
         }
@@ -1527,7 +1549,7 @@ fn fill_tank_compound(
         taken
     } else {
         let mut tank = read_panel_tank(&nbt);
-        let taken = add_to_tank(&mut tank, DISTILLED_WATER, want, capacity);
+        let taken = add_to_tank(&mut tank, fluid, want, capacity);
         if taken <= 0 {
             return 0;
         }
@@ -2208,16 +2230,16 @@ mod tests {
     }
 
     #[test]
-    fn distilled_water_is_declared_alongside_steam() {
+    fn honey_is_declared_alongside_steam_and_distilled_water() {
         assert_eq!(
             declared_fluids(),
-            &["steam", "distilled_water"],
-            "both tank-only fluids the solar machines use must be declared"
+            &["steam", "distilled_water", "honey"],
+            "every tank-only fluid this package declares must be declared"
         );
     }
 
     #[test]
-    fn the_fluid_argument_names_only_the_two_water_types() {
+    fn the_fluid_argument_names_the_waters_and_honey() {
         assert_eq!(fluid_arg_of("water"), Some(WATER));
         assert_eq!(fluid_arg_of("minecraft:water"), Some(WATER));
         assert_eq!(fluid_arg_of("distilled_water"), Some(DISTILLED_WATER));
@@ -2226,8 +2248,27 @@ mod tests {
             Some(DISTILLED_WATER)
         );
         assert_eq!(fluid_arg_of("distilled"), Some(DISTILLED_WATER));
+        assert_eq!(fluid_arg_of("honey"), Some(HONEY));
+        assert_eq!(fluid_arg_of(HONEY), Some(HONEY));
         assert_eq!(fluid_arg_of("lava"), None);
-        assert_eq!(fluid_arg_of("honey"), None);
+    }
+
+    #[test]
+    fn filling_a_tank_with_honey_respects_fluid_and_room() {
+        let mut tank = Tank::default();
+        assert_eq!(add_to_tank(&mut tank, HONEY, 250, 16_000), 250);
+        assert_eq!(tank.fluid.as_deref(), Some(HONEY));
+        assert_eq!(tank.amount, 250);
+        let mut water_tank = Tank {
+            fluid: Some(WATER.to_owned()),
+            amount: 650,
+        };
+        assert_eq!(
+            add_to_tank(&mut water_tank, HONEY, 250, 16_000),
+            0,
+            "a tank of plain water takes no honey"
+        );
+        assert_eq!(water_tank.amount, 650);
     }
 
     #[test]

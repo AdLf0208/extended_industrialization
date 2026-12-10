@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–4 (the canning machine, the solar panels, the solar boilers, distilled water)
+# Extended Industrialization → Horizon, slices 1–5 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,20 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–4 implemented and verified in game**.
+Status: **slices 1–5 implemented and verified in game**.
+
+- **Slice 5 — honey canning** (`0.1.4`, pin `11cd443`): `extended_industrialization:honey` is
+  declared as a tank-only fluid exactly as steam and distilled water are. The jar's two honey
+  canning rows join the pure runtime table (250 mB a way, 2 EU × 100): filling a glass bottle
+  into a honey bottle and emptying a honey bottle back into a glass bottle and 250 mB. The
+  `/extended_industrialization fluid` command takes a `honey` spelling (the canning machine
+  accepts water or honey; panels and boilers still refuse it), filling through the fluid
+  capability first and otherwise through the entity's saved `fluids` compound, as for distilled
+  water. Proved in game on a second canning machine (the first machine's tank holds plain
+  water): 1,000 mB of honey in, one glass bottle + 250 mB → one honey bottle with both
+  consumed, then emptying returns the glass bottle and 250 mB to tank 1; the water pair and
+  both distilled-water phases run green in the same leg. `SELFTEST=honey` inverts the
+  honey-bottle assertion (`EXIT:1`).
 
 - **Slice 4 — distilled water** (`0.1.3`, pin `11cd443`): `extended_industrialization:distilled_water`
   is declared as a tank-only fluid exactly as steam was. The `/extended_industrialization fluid`
@@ -219,7 +232,7 @@ the next slice's first candidate (below).
 | `component_types` (74) | `Mod::component_types` | `extended_industrialization:photovoltaic_cell` and `…:solar_ticks`, the two data component types the cell items set in their content files. |
 | `block_use_item_on` (`use_item_on`, v1) | `BoilerBlock::use_item_on` | A boiler's axe right-click: resets its calcification and consumes the click. |
 | `block_entity_fluids` (54) | `declare_boiler` | The boiler's two tier-sized tanks (slice 3). |
-| `FluidsRegistrar::declare_fluid` (registration, not a hook) | `declare` | `extended_industrialization:steam`, the tank-only fluid the boilers fill. |
+| `FluidsRegistrar::declare_fluid` (registration, not a hook) | `declare` | `extended_industrialization:steam` (the boilers' output), `…:distilled_water` (slice 4) and `…:honey` (slice 5), the tank-only fluids in this namespace. |
 
 **11 hooks/registration calls, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -235,9 +248,10 @@ extended_industrialization:electric_canning_machine at 0,100,0: 30000/32000 FE (
 extended_industrialization:lv_solar_panel at 4,100,0: 17920/32000 FE (1792 EU), cell extended_industrialization:lv_photovoltaic_cell (lv) 11944/12000 left, 32 EU/t, match yes, water empty, sunlight 6140 sky yes no rain, no storm, rate 320 FE/t, t=634
 /extended_industrialization energy <amount> <x> <y> <z>   (operator level 2)
 Energy set to 32000 FE.
-/extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water>   (operator level 2, fills tank 0 through the fluid capability; distilled water falls back to the saved-fluids compound where the capability refuses a mod fluid)
+/extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey>   (operator level 2, fills tank 0 through the fluid capability; a declared mod fluid falls back to the saved-fluids compound where the capability refuses it)
 Inserted 1000 mB of minecraft:water into tank 0.
 Inserted 4000 mB of extended_industrialization:distilled_water into tank 0.
+Inserted 1000 mB of extended_industrialization:honey into tank 0.
 /extended_industrialization drain <amount> <x> <y> <z> <face>   (operator level 2, drains through the energy capability)
 Extracted 5000 FE.
 That block has no energy on its up face; nothing was extracted.
@@ -295,7 +309,8 @@ at load. Blocks and cells are obtainable from the creative tab.
 |---|---|
 | canning machine, **water** fill (`…/filling/minecraft/water_bottle`) | **tested** — e2e phase "the jar's filling recipe runs": 1 glass bottle + 350 mB → 1 `minecraft:potion(minecraft:water)`, bottle and 350 mB consumed, 200 EU spent |
 | canning machine, **water** empty (`…/emptying/minecraft/water_bottle`) | **tested** — e2e phase "the emptying recipe runs": 1 water bottle → 1 glass bottle + 350 mB in tank 1, the bottle consumed |
-| canning machine, **honey** fill/empty (2 data recipes) | `blocked(mod-fluid-tank)` — honey is a mod fluid and `native_fluid_insert` (`native_fluids.rs`) takes only `minecraft:water`/`minecraft:lava`, so the tank cannot be filled with it |
+| canning machine, **honey** fill (`…/filling/minecraft/honey_bottle`: 1 glass bottle + 250 mB `c:honey` → 1 honey bottle, 2 EU × 100) | **tested** (slice 5, `0.1.4` at `11cd443`) — `extended_industrialization:honey` declared tank-only; on a second machine `fluid 1000 … honey` fills tank 0 and the run finishes into `minecraft:honey_bottle x1` with the glass bottle and 250 mB consumed (1,000 → 750 mB parsed). `SELFTEST=honey` flips it (`EXIT:1`). The rule stays unit-tested (`the_table_holds_the_jars_two_honey_recipes`, `honey_filling_takes_the_bottle_and_250_mb_and_gives_a_honey_bottle`, `a_honey_bottle_is_not_a_glass_bottle_and_honey_is_not_water`) |
+| canning machine, **honey** empty (`…/emptying/minecraft/honey_bottle`: 1 honey bottle → 1 glass bottle + 250 mB `extended_industrialization:honey`, 2 EU × 100) | **tested** (slice 5) — the honey bottle is consumed and tank 1 reads 250 mB of honey with the glass bottle in output slot 2. Unit-tested (`honey_emptying_gives_250_mb_and_a_glass_bottle`) |
 | canning machine, generated recipes (every food, every bucket) | **not carried** — they are runtime-generated by `CanningMachineRecipeType`, not files in the jar |
 | the canning machine block | **tested** — placed, read back; the break drops one of its own item (loot); an unmodded game answers `Unknown block type` |
 | the machine's four slots | **tested** — `/item replace block … container.N` fills slot 0 and 1 and clears slot 2; the info line reads every slot back |
@@ -321,7 +336,7 @@ at load. Blocks and cells are obtainable from the creative tab.
 | **the boilers' three recipes** (bronze craft, steel craft, steel upgrade) | **not carried** — they name `modern_industrialization:fire_clay_bricks`, `bronze_boiler`, `steel_boiler`, `steel_upgrade`, `c:plates/silver` and `c:glass_blocks`, none of which this campaign's MI port registers; the creative tab is the entry point, as for slices 1–2 |
 | **the solar panel's auto-output and redstone control** | **not ported** — upstream pushes FE to neighbours (`EnergyHelper.autoOutput`) and reads a redstone control component; this slice publishes the extract capability instead (the automation path) and runs regardless of a signal (upstream's default is ignore) |
 | bending machine, alloy smelter (data recipes) | **not ported** — their recipes need MI plates/ingots the campaign's MI port does not register |
-| composter, brewery, honey extractor (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey) and its own recipe type; the boilers moved out of this row in slice 3 |
+| composter, brewery, honey extractor (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey) and its own recipe type; the boilers moved out of this row in slice 3 and the canning machine's honey moved out in slice 5 (the honey extractor's operation recipes are runtime-generated, not files in the jar) |
 | farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
@@ -362,7 +377,8 @@ mineable tag.
 
 1. **No crafting recipe** for the machine, the panels or the cells (see Content); the creative tab
    is the entry point.
-2. **2 of the jar's 4 canning data recipes.** The honey pair is `blocked(mod-fluid-tank)`; see the
+2. **4 of the jar's 4 canning data recipes** (slice 5 added the honey pair). The machine's
+   runtime-generated families (canned food, every bucket) are still not carried; see the
    coverage table.
 3. **No data-driven machine recipe type.** The pin offers no machine-recipe registry (the recipe
    *kind* API is for the crafting table), so the two canning recipes are a `const` table in
@@ -400,6 +416,15 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 
 ## Changelog
 
+- **0.1.4 (slice 5, pin `11cd443`)**: `extended_industrialization:honey` declared (`declare_fluid`)
+  alongside steam and distilled water; the jar's two honey canning rows join the pure runtime
+  table (glass bottle + 250 mB honey → honey bottle; honey bottle → glass bottle + 250 mB, both
+  2 EU × 100); `/extended_industrialization fluid` takes a `honey` spelling (canning machine
+  only; panels and boilers refuse it). Proved in game on a second canning machine: 1,000 mB of
+  honey filled through the command, one glass bottle + 250 mB → one honey bottle with both
+  consumed (1,000 → 750 mB), emptying returns the glass bottle and 250 mB to tank 1; the water
+  pair and both distilled-water phases still run green in the same leg. `SELFTEST=honey` inverts
+  the honey-bottle assertion (`EXIT:1`).
 - **0.1.3 (slice 4, pin `11cd443`)**: re-cut to Horizon `11cd4438…` + mixins `e59da909…`.
   `extended_industrialization:distilled_water` declared (`declare_fluid`) alongside steam;
   `/extended_industrialization fluid <amount> <pos> <fluid>` takes `water` or
@@ -421,6 +446,35 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.4 (honey canning, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` with the honey table/filling/emptying/differential tests, the honey declared/fluid-spelling tests and no implementation | compile failed, `E0425` ×21 (`HONEY`/`HONEY_BOTTLE` not found), exit 101 (`honey-0.1.4/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **84 passed** (was 79), 0 failed, exit 0 (`honey-0.1.4/sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`honey-0.1.4/sdk-clippy.log`) |
+| format | `cargo fmt --check` | exit 0 (`honey-0.1.4/sdk-fmt.log`; the remote runner does not sync formatted sources back, so the two fmt fixes were applied locally and re-checked through the slot) |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` | **87,994 B**, SHA-256 `40c89c326bd5e28b13b7033837053e53e11e6fe929c669afdf354c9bd9ea426a` (`honey-0.1.4/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.4 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `87994 bytes, SHA-256 40c89c32…` (`honey-0.1.4/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`honey-0.1.4/sdk-fits.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | `native-11cd443-c020911a6fb6`, `Compiling extended_industrialization (1 of 1)` (`honey-0.1.4/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` (local slot: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths — slice 4/0.1.3 ran this leg the same way) | **PASS** + `EXIT:0` (`honey-0.1.4/e2e-0.1.4-default.log`) |
+| counterfactual | `SELFTEST=honey tools/e2e.sh` | `FAIL: SELFTEST: the honey filling recipe gave minecraft:honey_bottle x1, so the assertion is alive` + `EXIT:1` (`honey-0.1.4/e2e-0.1.4-selftest-honey.log`) |
+
+Honey lines quoted from `e2e-0.1.4-default.log` (second canning machine at `1,100,0`; the first
+machine's input tank still holds plain water, so the water pair and both distilled phases prove
+slice 5 did not regress them):
+
+```
+  fluid honey: Inserted 1000 mB of extended_industrialization:honey into tank 0.
+  honey machine after the fill: … in: 1000 mB of extended_industrialization:honey, out: empty, …
+  honey filling started: … 31120/32000 FE … in: 750 mB of extended_industrialization:honey … active extended_industrialization:canning_machine/filling/minecraft/honey_bottle …
+  after the honey filling run: … 30000/32000 FE … in: 750 mB … slots […, 2=minecraft:honey_bottle x1, …]
+  one glass bottle + 250 mB of honey -> one honey bottle, bottle and 250 mB consumed
+  after the honey emptying run: … 28000/32000 FE … in: 750 mB … out: 250 mB of extended_industrialization:honey, slots [0=empty, …, 2=minecraft:glass_bottle x1, …]
+  one honey bottle -> one glass bottle + 250 mB of honey in tank 1
+```
 
 ### Ladder — 0.1.3 (distilled water, pin `11cd443`)
 
@@ -610,17 +664,16 @@ port's own counter.
 
 ## Next slice
 
-**The honey canning recipes** are now the highest-value gap, and slice 4 is exactly the measurement
-that unlocks them: it proved a declared mod fluid (`extended_industrialization:distilled_water`,
-like `…:steam`) can be declared, filled into a real tank through the saved-fluids route, read back
-by the tick and drained by the capability. Gap line: the coverage row "**canning machine, honey
-fill/empty** (2 data recipes) — `blocked(mod-fluid-tank)`". Why it fits the `machines` tier: the
-canning machine, its two tanks, slots, buffer and `CrafterComponent` tick already exist and are
-proved; the slice adds one declared fluid (`extended_industrialization:honey`, the same own-namespace
-deviation as steam), the jar's two honey recipe rows in the pure runtime table, and a `honey`
-spelling for the `fluid` command. The in-game assertion that would prove it, in one leg: with the
-machine's input tank filled with honey through `fluid … honey` and a glass bottle in slot 0, a run
-finishes into a honey bottle with the bottle and the honey consumed (parsed slot + tank readouts);
-the emptying recipe then returns the glass bottle and its honey to tank 1, while the water pair
-still runs and a water-filled tank starts no honey run. `SELFTEST=honey` would invert the
-honey-bottle assertion to `FAIL`/`EXIT:1`.
+**The electric honey extractor** is the next candidate, from the coverage row "composter, brewery,
+honey extractor (data recipes) — `blocked(mod-fluid-tank)`": slice 5 declared
+`extended_industrialization:honey` and proved a mod fluid can be filled into, moved by and drained
+from a real tank, which is the extractor's fluid half. The jar carries only the extractor's
+craft/assembler recipes (its operation recipes are runtime-generated, like the canning machine's
+generated families), so the slice starts with upstream source analysis of the generated rule and
+stops `blocked(<symbol>)` if it names a fluid or item this pin cannot carry. Why it fits the
+`machines` tier: it is the same single-block-electric shape as the canning machine (buffer, slots,
+tanks, capability readouts), with the extractor's own tick rules in the pure runtime. The in-game
+assertion that would prove it, in one leg: place the extractor, fill its input through the
+container/fluid capabilities per the generated rule, run it to completion and assert the parsed
+output tank/slot counts before and after with the input consumed; a run with no input/FE makes
+nothing. `SELFTEST=extractor` would invert the output assertion to `FAIL`/`EXIT:1`.

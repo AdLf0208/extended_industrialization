@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.3"
+version = "0.1.4"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -18,8 +18,11 @@ that turns water into steam at the day's sunlight efficiency (4 or 8 mB a tick, 
 mB of water), with 8- and 16-bucket water and steam tanks, a calcification component that costs up
 to two thirds after six hours of plain water and an axe that scrapes it off. Slice 4 declares
 extended_industrialization:distilled_water: a panel cooled with it makes 1.5x the energy and wears
-its cell half as fast, and a boiler fed with it never calcifies. The machine's own state
-is exposed through /extended_industrialization. The honey recipes, the rest of the canning machine's
+its cell half as fast, and a boiler fed with it never calcifies. Slice 5 declares
+extended_industrialization:honey and adds the jar's two honey canning recipes: a glass bottle filled
+from 250 mB of honey into a honey bottle, and a honey bottle emptied back into a glass bottle and
+250 mB of honey. The machine's own state
+is exposed through /extended_industrialization. The rest of the canning machine's
 generated recipes, the multiblocks, the tesla network, the farmer and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,

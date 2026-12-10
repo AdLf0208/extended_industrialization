@@ -50,6 +50,12 @@ pub const GLASS_BOTTLE: &str = "minecraft:glass_bottle";
 pub const POTION_CONTENTS: &str = "minecraft:potion_contents";
 /// The potion value a water bottle carries.
 pub const WATER_POTION: &str = "minecraft:water";
+/// The honey fluid the jar's honey pair moves (`EIFluids.HONEY`, entered in the filling recipe
+/// as the `c:honey` fluid tag, which the jar's own tag fills with this one fluid). This package
+/// declares it in its own namespace tank-only, exactly as steam and distilled water are declared.
+pub const HONEY: &str = "extended_industrialization:honey";
+/// The filled container the honey recipes move.
+pub const HONEY_BOTTLE: &str = "minecraft:honey_bottle";
 
 /// An item a recipe asks for, or gives: its id and, where the jar narrows it, the potion its
 /// `minecraft:potion_contents` must name. `None` matches the plain item, as an ingredient without
@@ -1199,13 +1205,15 @@ pub fn max_efficiency_ticks(recipe: &CanningRecipe) -> i32 {
     i32::try_from(ticks).unwrap_or(i32::MAX)
 }
 
-/// The canning recipes this slice carries: the jar's two water recipes.
+/// The canning recipes this slice carries: the jar's two water recipes and its two honey
+/// recipes.
 ///
-/// `data/extended_industrialization/recipe/canning_machine/{filling,emptying}/minecraft/water_bottle.json`,
-/// every `eu`, `duration` and amount copied. The jar's honey pair is not here: honey is a mod
-/// fluid, and the pin's `native_fluid_insert` takes only water and lava, so a tank cannot be
-/// filled with it (recorded as `blocked(mod-fluid-tank)` in notes.md). The machine's
-/// runtime-generated families (canned food, every bucket) are not data, so they are not carried.
+/// `data/extended_industrialization/recipe/canning_machine/{filling,emptying}/minecraft/{water_bottle,honey_bottle}.json`,
+/// every `eu`, `duration` and amount copied. The honey pair names 250 mB a way (350 mB for
+/// water): the filling row takes the `c:honey` fluid tag (the jar's tag holds only
+/// `extended_industrialization:honey`, declared tank-only by this package) and the emptying
+/// row names that fluid directly. The machine's runtime-generated families (canned food, every
+/// bucket) are not data, so they are not carried.
 pub const RECIPES: &[CanningRecipe] = &[
     CanningRecipe {
         // canning_machine/filling/minecraft/water_bottle.json
@@ -1243,6 +1251,44 @@ pub const RECIPES: &[CanningRecipe] = &[
         fluid_outputs: &[FluidOutput {
             fluid: WATER,
             amount: 350,
+        }],
+    },
+    CanningRecipe {
+        // canning_machine/filling/minecraft/honey_bottle.json
+        id: "extended_industrialization:canning_machine/filling/minecraft/honey_bottle",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain(GLASS_BOTTLE),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: HONEY,
+            amount: 250,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain(HONEY_BOTTLE),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        // canning_machine/emptying/minecraft/honey_bottle.json
+        id: "extended_industrialization:canning_machine/emptying/minecraft/honey_bottle",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain(HONEY_BOTTLE),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain(GLASS_BOTTLE),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: HONEY,
+            amount: 250,
         }],
     },
 ];
@@ -1441,8 +1487,8 @@ mod tests {
     fn the_table_holds_the_jars_two_water_recipes() {
         assert_eq!(
             RECIPES.len(),
-            2,
-            "the jar's canning machine has two water recipes"
+            4,
+            "the jar's canning machine has two water recipes and two honey recipes"
         );
         let fill =
             recipe("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
@@ -1498,6 +1544,122 @@ mod tests {
                 amount: 350
             }
         );
+    }
+
+    #[test]
+    fn the_table_holds_the_jars_two_honey_recipes() {
+        let fill =
+            recipe("extended_industrialization:canning_machine/filling/minecraft/honey_bottle")
+                .expect("the honey filling recipe");
+        assert_eq!((fill.eu, fill.duration), (2, 100));
+        assert_eq!(
+            fill.item_inputs[0],
+            ItemInput {
+                item: ItemSpec::plain(GLASS_BOTTLE),
+                amount: 1
+            }
+        );
+        assert_eq!(
+            fill.fluid_inputs[0],
+            FluidInput {
+                fluid: HONEY,
+                amount: 250
+            }
+        );
+        assert_eq!(
+            fill.item_outputs[0],
+            ItemOutput {
+                item: ItemSpec::plain(HONEY_BOTTLE),
+                amount: 1
+            }
+        );
+        assert!(fill.fluid_outputs.is_empty());
+
+        let empty =
+            recipe("extended_industrialization:canning_machine/emptying/minecraft/honey_bottle")
+                .expect("the honey emptying recipe");
+        assert_eq!((empty.eu, empty.duration), (2, 100));
+        assert_eq!(
+            empty.item_inputs[0],
+            ItemInput {
+                item: ItemSpec::plain(HONEY_BOTTLE),
+                amount: 1
+            }
+        );
+        assert!(empty.fluid_inputs.is_empty());
+        assert_eq!(
+            empty.item_outputs[0],
+            ItemOutput {
+                item: ItemSpec::plain(GLASS_BOTTLE),
+                amount: 1
+            }
+        );
+        assert_eq!(
+            empty.fluid_outputs[0],
+            FluidOutput {
+                fluid: HONEY,
+                amount: 250
+            }
+        );
+    }
+
+    #[test]
+    fn honey_filling_takes_the_bottle_and_250_mb_and_gives_a_honey_bottle() {
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 1)
+            .with_fluid(INPUT_TANK, HONEY, 1_000);
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some("extended_industrialization:canning_machine/filling/minecraft/honey_bottle")
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain(HONEY_BOTTLE)), 1);
+        assert_eq!(
+            bench.count(&ItemSpec::plain(GLASS_BOTTLE)),
+            0,
+            "the one bottle is used"
+        );
+        assert_eq!(bench.fluid(INPUT_TANK, HONEY), 750, "250 mB spent");
+    }
+
+    #[test]
+    fn honey_emptying_gives_250_mb_and_a_glass_bottle() {
+        let mut machine = charged();
+        let mut bench = Bench::new().with_input(ItemSpec::plain(HONEY_BOTTLE), 1);
+        let crafted = run_to_completion(&mut machine, &mut bench, 200);
+        assert_eq!(
+            crafted,
+            Some("extended_industrialization:canning_machine/emptying/minecraft/honey_bottle")
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain(GLASS_BOTTLE)), 1);
+        assert_eq!(bench.count(&ItemSpec::plain(HONEY_BOTTLE)), 0);
+        assert_eq!(bench.fluid(OUTPUT_TANK, HONEY), 250);
+    }
+
+    #[test]
+    fn a_honey_bottle_is_not_a_glass_bottle_and_honey_is_not_water() {
+        let mut machine = charged();
+        // A glass bottle with only plain water in the tank fills water, never honey.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 1)
+            .with_fluid(INPUT_TANK, WATER, 1_000);
+        assert_eq!(
+            run_to_completion(&mut machine, &mut bench, 40),
+            Some("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain(HONEY_BOTTLE)), 0);
+        // A honey bottle with only honey in the tank empties; it is not refilled as glass.
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(HONEY_BOTTLE), 1)
+            .with_fluid(INPUT_TANK, HONEY, 1_000);
+        assert_eq!(
+            run_to_completion(&mut machine, &mut bench, 200),
+            Some("extended_industrialization:canning_machine/emptying/minecraft/honey_bottle")
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain(HONEY_BOTTLE)), 0);
+        assert_eq!(bench.fluid(INPUT_TANK, HONEY), 1_000, "nothing was filled");
     }
 
     #[test]

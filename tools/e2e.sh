@@ -40,11 +40,18 @@
 # scenario can fail; SELFTEST=steam does the same for the boiler's "the steam rose". SELFTEST=filling
 # keeps the slice-1 counterfactual (the filling recipe produced a water bottle, which the flipped
 # assertion denies). SELFTEST=distilled flips the distilled panel's "the buffer rose 1.5x" assertion.
+# SELFTEST=honey flips the honey filling's "a honey bottle was produced" assertion.
 #
 # Distilled water (slice 4): a panel filled through `fluid … distilled_water` reads 480 FE/t and
 # wears its cell about half as fast as the dry panel beside the same sun; a boiler fed distilled
 # water makes steam at its full rate, reads 0% calcification after 40 ticks, and does not advance
 # across a calcification rounding edge that the plain-water boiler beside it crosses.
+#
+# Honey (slice 5): a second canning machine's input tank is filled with the declared
+# `extended_industrialization:honey` through `fluid … honey`; the jar's filling recipe turns one
+# glass bottle + 250 mB of honey into one honey bottle (both consumed), and the emptying recipe
+# returns a glass bottle and 250 mB of honey to tank 1. The water pair above it and the distilled
+# phases below it still run in the same leg.
 #
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
@@ -164,6 +171,10 @@ progress_of() { sed -nE 's/.*progress ([0-9]+)\/1000.*/\1/p' <<<"$1"; }
 in_mb() { sed -nE 's/.*in: ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
 # out_mb LINE: the millibuckets in tank 1, 0 when it is empty.
 out_mb() { sed -nE 's/.*out: ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
+# honey_in_mb LINE: the millibuckets of honey in tank 0.
+honey_in_mb() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:honey.*/\1/p' <<<"$1"; }
+# honey_out_mb LINE: the millibuckets of honey in tank 1.
+honey_out_mb() { sed -nE 's/.*out: ([0-9]+) mB of extended_industrialization:honey.*/\1/p' <<<"$1"; }
 # slot_of LINE INDEX: the text of slot INDEX, e.g. "minecraft:glass_bottle x1" or "empty".
 slot_of() { sed -nE "s/.*slots \[.*$2=([^],]+).*/\1/p" <<<"$1"; }
 # steam_of LINE: the millibuckets in a boiler's output tank.
@@ -401,6 +412,79 @@ esac
     || fail "the awkward potion was taken: $line"
 [ "$(out_mb "$line")" = 350 ] || fail "an awkward potion produced water: $line"
 echo "  the awkward potion is untouched and no water is produced"
+
+echo "== the jar's honey recipes: one glass bottle + 250 mB of honey -> one honey bottle =="
+# A second canning machine: the first machine's input tank still holds plain water, and a tank
+# takes one fluid at a time, so the honey pair runs on its own machine beside it.
+HX=1
+ctl command "setblock $HX $Y $Z $MACHINE" >/dev/null
+ctl wait 6
+got=$(ctl block "$HX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($HX,$Y,$Z) = $got"
+[ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $HX,$Y,$Z, got '$got'"
+say "extended_industrialization fluid 1000 $HX $Y $Z honey"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:honey into tank 0.")
+echo "  fluid honey: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:honey into tank 0." ] \
+    || fail "the declared honey fluid did not fill the input tank: $REPLY"
+line=$(info "$HX" "$Y" "$Z")
+echo "  honey machine after the fill: $line"
+[ "$(honey_in_mb "$line")" = 1000 ] \
+    || fail "the honey machine's input tank does not hold 1000 mB of honey: $line"
+put_slot "$HX" "$Y" "$Z" 0 minecraft:glass_bottle
+say "extended_industrialization energy 32000 $HX $Y $Z"
+REPLY=$(wait_chat "Energy set to 32000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 32000 FE." ] \
+    || fail "the honey machine's buffer did not take 32,000 FE: $REPLY"
+ctl wait 6
+line=$(info "$HX" "$Y" "$Z")
+echo "  honey filling started: $line"
+case "$line" in
+    *"active extended_industrialization:canning_machine/filling/minecraft/honey_bottle"*) ;;
+    *) fail "the honey filling recipe did not start: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the glass bottle was not taken at the honey run's start: $line"
+[ "$(honey_in_mb "$line")" = 750 ] \
+    || fail "the honey run did not take 250 mB at the start: $line"
+ctl wait 40
+line=$(info "$HX" "$Y" "$Z")
+echo "  after the honey filling run: $line"
+HONEY_FILLED=$(slot_of "$line" 2)
+echo "  produced: $HONEY_FILLED"
+if [ "$SELFTEST" = honey ]; then
+    # The flipped assertion: it says the honey filling gave nothing, which the run disproves.
+    [ "$HONEY_FILLED" = "minecraft:honey_bottle x0" ] \
+        || fail "SELFTEST: the honey filling recipe gave $HONEY_FILLED, so the assertion is alive"
+fi
+case "$HONEY_FILLED" in
+    "minecraft:honey_bottle x1") ;;
+    *) fail "expected a honey bottle in output slot 2, got '$HONEY_FILLED' ($line)" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the glass bottle was not consumed by the honey run: $line"
+[ "$(honey_in_mb "$line")" = 750 ] || fail "the honey run did not spend 250 mB: $line"
+[ "$(energy_of "$line")" -lt 32000 ] || fail "the honey run spent no FE: $line"
+echo "  one glass bottle + 250 mB of honey -> one honey bottle, bottle and 250 mB consumed"
+
+echo "== the jar's honey emptying recipe: one honey bottle -> one glass bottle + 250 mB =="
+put_slot "$HX" "$Y" "$Z" 2 minecraft:air
+ctl wait 4
+put_slot "$HX" "$Y" "$Z" 0 minecraft:honey_bottle
+ctl wait 40
+line=$(info "$HX" "$Y" "$Z")
+echo "  after the honey emptying run: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the honey bottle was not consumed: $line"
+[ "$(honey_out_mb "$line")" = 250 ] \
+    || fail "the emptying run did not give 250 mB of honey: $line"
+EMPTIED=$(slot_of "$line" 2)
+echo "  produced: $EMPTIED"
+case "$EMPTIED" in
+    "minecraft:glass_bottle x1") ;;
+    *) fail "expected a glass bottle in output slot 2, got '$EMPTIED' ($line)" ;;
+esac
+echo "  one honey bottle -> one glass bottle + 250 mB of honey in tank 1"
 
 echo "== the machine keeps its state across a relaunch =="
 before=$(info "$X" "$Y" "$Z")
@@ -1038,4 +1122,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

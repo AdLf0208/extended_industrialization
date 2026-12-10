@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–3 (the canning machine, the solar panels, the solar boilers)
+# Extended Industrialization → Horizon, slices 1–4 (the canning machine, the solar panels, the solar boilers, distilled water)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,17 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–3 implemented and verified in game**.
+Status: **slices 1–4 implemented and verified in game**.
+
+- **Slice 4 — distilled water** (`0.1.3`, pin `11cd443`): `extended_industrialization:distilled_water`
+  is declared as a tank-only fluid exactly as steam was. The `/extended_industrialization fluid`
+  command takes a fluid argument (`water` | `distilled_water`): plain water still fills through
+  the fluid capability; distilled water fills through the capability where the pin accepts a
+  declared mod fluid and otherwise through the entity's saved `fluids` compound (the route
+  `industrialforegoing` proves), respecting the fluid already held and the room left. A panel on
+  distilled water makes 1.5× (480 FE/t for LV) and wears its cell every other tick; a boiler on
+  distilled water makes steam and never advances calcification. Both behaviours were already
+  unit-tested; slice 4 declares the fluid and proves both in game.
 
 - **Slice 3 — the bronze and steel solar boilers** (`0.1.2`): two blocks,
   `extended_industrialization:{bronze,steel}_solar_boiler`, each a fuel-less boiler: an 8- or
@@ -222,11 +232,12 @@ with a command that inserts **through `LEVEL.capability(…, FLUIDS, …)`**, th
 ```
 /extended_industrialization info <x> <y> <z>
 extended_industrialization:electric_canning_machine at 0,100,0: 30000/32000 FE (3000 EU), in: 650 mB of minecraft:water, out: empty, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=249
-extended_industrialization:lv_solar_panel at 4,100,0: 17920/32000 FE (1792 EU), cell extended_industrialization:lv_photovoltaic_cell (lv) 11944/12000 left, 32 EU/t, match yes, water empty (distilled water is not a fluid in this pack), sunlight 6140 sky yes no rain, no storm, rate 320 FE/t, t=634
+extended_industrialization:lv_solar_panel at 4,100,0: 17920/32000 FE (1792 EU), cell extended_industrialization:lv_photovoltaic_cell (lv) 11944/12000 left, 32 EU/t, match yes, water empty, sunlight 6140 sky yes no rain, no storm, rate 320 FE/t, t=634
 /extended_industrialization energy <amount> <x> <y> <z>   (operator level 2)
 Energy set to 32000 FE.
-/extended_industrialization fluid <amount> <x> <y> <z>    (operator level 2, fills tank 0 with water through the fluid capability)
+/extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water>   (operator level 2, fills tank 0 through the fluid capability; distilled water falls back to the saved-fluids compound where the capability refuses a mod fluid)
 Inserted 1000 mB of minecraft:water into tank 0.
+Inserted 4000 mB of extended_industrialization:distilled_water into tank 0.
 /extended_industrialization drain <amount> <x> <y> <z> <face>   (operator level 2, drains through the energy capability)
 Extracted 5000 FE.
 That block has no energy on its up face; nothing was extracted.
@@ -298,7 +309,7 @@ at load. Blocks and cells are obtainable from the creative tab.
 | **the photovoltaic cell component (three items)** | **tested** — each cell is given and read from the inventory; the panel's readout names the cell, its tier, its remaining ticks and its `EU/t` from the component, and `match no` for another tier's cell; an unknown cell id is refused |
 | **the cell's wear and breakage** | **tested** — the readout's `…/12000 left` falls by one per generating tick (and stands still when the panel does not run); the break itself is **unit-tested** (`a_cell_breaks_when_its_lifetime_is_spent`), because 12,000 ticks is ten minutes in game |
 | **a cell of another tier is not used** | **tested** — an MV cell in an LV panel reads `match no`, `rate 0` and leaves the buffer at 0 after 40 ticks |
-| **the distilled-water half** (1.5× rate, half wear) | the rule is unit-tested (`distilled_water_raises_the_rate_and_halves_the_wear`, `one_millibucket_of_distilled_water_is_the_watered_tick`) and **not in the e2e yet**. The 0.1.1 row said `blocked(no-fluid-registry)`; that was **wrong** — slice 3 measured `FluidsRegistrar::declare_fluid` at this pin (and at `0b14f8a`) and uses it for steam, so the panel's distilled water is a `declare_fluid("distilled_water")` away. It is the next slice's first item, not a gap in the pin |
+| **the distilled-water half** (1.5× rate, half wear) | **tested** (slice 4, `0.1.3` at `11cd443`) — the fluid is declared (`declared_fluids` = `steam`, `distilled_water`) and the `fluid` command takes a fluid argument. In game: a dry LV panel wears its cell ~1 tick/tick at 320 FE/t; after `fluid 4000 … distilled_water` the same panel reads `rate 480 FE/t`, its buffer rises at the 1.5× rate, distilled water is spent, and the cell wears about half the dry count over the same window. `SELFTEST=distilled` flips the rise assertion (`EXIT:1`). The rule stays unit-tested (`distilled_water_raises_the_rate_and_halves_the_wear`, `one_millibucket_of_distilled_water_is_the_watered_tick`, `the_fluid_argument_names_only_the_two_water_types`, `filling_a_tank_with_distilled_water_respects_fluid_and_room`) |
 | **solar boilers (bronze and steel)** | **tested** — both placed and read back; the steel boiler's tanks read 16,000 mB and its rate 8 mB/t, the bronze 8,000 and 4; each breaks into its own item (26.3 loot), and an unmodded game answers `Unknown block type` for both |
 | **a boiler's water and steam tanks** | **tested** — `fluid 4000` fills the input **through the fluid capability** (3,998 mB read back a tick later) and `fluiddrain` empties the output through the same capability (`Extracted 320 mB of extended_industrialization:steam from tank 1.`, then ≤ 100 mB of new steam) |
 | **a boiler's steam in the sun** | **tested** — at noon the bronze boiler reads `rate 4 mB/t` and its steam rises `64 → 260 mB` across two readouts at distinct `t=` (`1285 → 1334`), with the water falling 3,996 → 3,983 (`16 mB of steam per mB of water`) |
@@ -306,7 +317,7 @@ at load. Blocks and cells are obtainable from the creative tab.
 | **the boiler's sky rule** | **tested** — a block at `y+1` turns `sky yes` into `sky no`, the rate to 0 and freezes the steam for 40 ticks; removing it starts the boiler again |
 | **the calcification component and the axe** | **tested** — `calcify 324000` reads `calcification 50% (efficiency 66%)` and halves the rate to 2 mB/t; a **stick** click leaves 50% (the differential), an **iron axe** click resets it to 0% and the rate to 4. The six-hour curve itself is unit-tested (`the_calcification_curve_starts_after_three_hours_and_floors_at_a_third`) |
 | **a boiler's state across a relaunch** | **tested** — steam 812 mB, water 3,929 mB and 50% calcification are identical before and after save + quit + relaunch |
-| **distilled water in a boiler** | the rule is unit-tested (`distilled_water_does_not_calcify_the_boiler`); **not in the e2e** — `extended_industrialization:distilled_water` is not declared yet (see the distilled-water row above; `declare_fluid` makes it expressible) |
+| **distilled water in a boiler** | **tested** (slice 4) — a fresh bronze boiler filled with 4,000 mB of distilled water makes steam at 4 mB/t and reads `calcification 0%` after 40 ticks. The curve moves 1% per 2,160 ticks, so both boilers are then set just below the 50.5% rounding edge: after 60 ticks the plain-water boiler reads 51% and the distilled one stays 50% (its ticks never count). The rule stays unit-tested (`distilled_water_does_not_calcify_the_boiler`) |
 | **the boilers' three recipes** (bronze craft, steel craft, steel upgrade) | **not carried** — they name `modern_industrialization:fire_clay_bricks`, `bronze_boiler`, `steel_boiler`, `steel_upgrade`, `c:plates/silver` and `c:glass_blocks`, none of which this campaign's MI port registers; the creative tab is the entry point, as for slices 1–2 |
 | **the solar panel's auto-output and redstone control** | **not ported** — upstream pushes FE to neighbours (`EnergyHelper.autoOutput`) and reads a redstone control component; this slice publishes the extract capability instead (the automation path) and runs regardless of a signal (upstream's default is ignore) |
 | bending machine, alloy smelter (data recipes) | **not ported** — their recipes need MI plates/ingots the campaign's MI port does not register |
@@ -362,12 +373,11 @@ mineable tag.
    cube with the jar's top and side overlays.
 7. **The panels do not push their FE out** (`EnergyHelper.autoOutput`) and have **no redstone
    control**; the extract capability is the automation path and they always run.
-8. **Distilled water is not declared yet.** The tank is declared and locked to
-   `extended_industrialization:distilled_water` and never fills, so the 1.5× rate, the halved wear
-   and the boiler's no-calcification half are unit-tested only. The 0.1.1 reason
-   (`blocked(no-fluid-registry)`) was wrong: `declare_fluid` exists at this pin and slice 3 uses it
-   for steam, so the next slice can declare distilled water and prove both. A cell that outlives
-   its panel keeps its wear on the stack.
+8. **Distilled water is declared** (slice 4). Filling it through the pin's tank capability is
+   attempted first; where the capability refuses a mod fluid, the `fluid` command writes the
+   entity's saved `fluids` compound instead — the same compound the panel/boiler ticks and the
+   capability read back, so the tank is real either way. A cell that outlives its panel keeps
+   its wear on the stack.
 9. **Breaking a panel spills its cell** as a second drop (`drops` shows both the block and the
    cell): the engine spills a mod container's slots, where upstream's machine would carry its
    inventory in the item's components. Recorded, not fixed; the canning machine's awkward potion
@@ -388,6 +398,19 @@ mineable tag.
 
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Changelog
+
+- **0.1.3 (slice 4, pin `11cd443`)**: re-cut to Horizon `11cd4438…` + mixins `e59da909…`.
+  `extended_industrialization:distilled_water` declared (`declare_fluid`) alongside steam;
+  `/extended_industrialization fluid <amount> <pos> <fluid>` takes `water` or
+  `distilled_water` (each machine refuses the other's water type), filling through the fluid
+  capability first and through the saved `fluids` compound where the capability refuses a mod
+  fluid. Proved in game: an LV panel on distilled water reads `rate 480 FE/t`, rises at 1.5×,
+  spends distilled water and wears its cell 27 ticks against the dry panel's 50 over the same
+  window; a bronze boiler on distilled water makes steam at `calcification 0%` after 40 ticks
+  and does not advance across the 50.5% rounding edge (50%) where the plain-water boiler beside
+  it crosses to 51%. `SELFTEST=distilled` inverts the 1.5× rise assertion (`EXIT:1`).
+
 ## Verification
 
 Pin **`0a875da91dbb0fdcb7ba8c42c11341aa229af51a`**, mixins
@@ -398,6 +421,42 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.3 (distilled water, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` with `distilled_water_is_declared_alongside_steam`, `the_fluid_argument_names_only_the_two_water_types`, `filling_a_tank_with_distilled_water_respects_fluid_and_room` and no implementation | compile failed, `E0425` ×11 (`fluid_arg_of`/`add_to_tank` not found), exit 101 (`repin-11cd443/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **79 passed**, 0 failed, exit 0 (`repin-11cd443/sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (after narrowing the two new helpers to private: `private_interfaces` on `Tank`) (`repin-11cd443/sdk-clippy.log`) |
+| format | `cargo fmt --check` (via a local slot, `BUILD_LOCAL=1`) | exit 0 (`repin-11cd443/sdk-fmt.log`) |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` | **87,136 B**, SHA-256 `8149751d8e1476a6751db80103f52f5a72bb229a553202ccefe3dacedbec5ec2` (`repin-11cd443/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.3 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `87136 bytes, SHA-256 8149751d…` (`repin-11cd443/sdk-check-fits.log`) |
+| fits | `BUILD_LOCAL=1 … cargo horizon-mod fits … --build 11cd4438…` (the remote runner's SDK signature check fails) | `11cd443  made for`, exit 0 (`repin-11cd443/sdk-fits.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | `native-11cd443-dd4402b34475`, `Compiling extended_industrialization (1 of 1)` (`repin-11cd443/launcher-build.log`) |
+| in-game | `BUILD_LOCAL=1 build-slot.sh e2e -- tools/e2e.sh` on the launcher-built game | **PASS** + `EXIT:0` (`repin-11cd443/e2e-0.1.3-default.log`) |
+| counterfactual | `SELFTEST=distilled tools/e2e.sh` | `FAIL: SELFTEST: the distilled panel's buffer rose from 3840 to 27360 FE, so the assertion is alive` + `EXIT:1` (`repin-11cd443/e2e-0.1.3-selftest-distilled.log`) |
+
+Distilled-water lines quoted from `e2e-0.1.3-default.log`:
+
+```
+  dry panel after 40 ticks: … cell … 11649/12000 left … rate 320 FE/t …
+  fluid distilled_water: Inserted 4000 mB of extended_industrialization:distilled_water into tank 0.
+  watered panel: … water distilled water 3979 mB … rate 480 FE/t …
+  the distilled panel rose 5760 -> 31200 FE across t=1321 -> t=1374, wore 27 ticks against the dry 50, and spent 53 mB of distilled water
+  distilled boiler after 40 ticks: … water 3985 mB of extended_industrialization:distilled_water … calcification 0% … rate 4 mB/t
+  distilled boiler at the edge after 60 ticks: … calcification 50% (efficiency 66%) …
+  plain boiler at the edge after 60 ticks:     … calcification 51% (efficiency 66%) …
+```
+
+Two harness defects found by the game legs, both fixed in `tools/e2e.sh` (not the port):
+the dry-panel baseline asserted a drained buffer of exactly 0 FE while the panel had already
+refilled at 320 FE/t between the drain and the readout; `wait_chat` exited silently under
+`pipefail` when a reply had not arrived on the first poll (a failed `grep` in its pipeline),
+now `|| true` so it polls again; and `fail()` printed its verdict before dumping 80 log lines,
+pushing the verdict out of the last lines `check-slice.py` reads — the verdict now follows the
+dump. The leg is `--headless`; no screenshot oracle exists for this port, and every claim is a
+parsed `ctl` readout.
 
 ### Ladder — 0.1.2 (the solar boilers)
 
@@ -551,15 +610,17 @@ port's own counter.
 
 ## Next slice
 
-**Distilled water** is now the highest-value gap and the one this slice's measurement unlocked: the
-pin **does** have `FluidsRegistrar::declare_fluid` (the 0.1.1 `blocked(no-fluid-registry)` was
-wrong), so `extended_industrialization:distilled_water` can be declared exactly as steam was. Gap
-lines: the **distilled-water half** row (panel: 1.5× rate and half wear) and **distilled water in a
-boiler** (no calcification). The in-game assertion that would prove both, in one leg: a panel with
-1 mB of distilled water in its tank reads `rate 480 FE/t` (1.5 × 320) and its cell's `…/12000 left`
-falls once every two ticks, while the same panel on no water makes 320 and wears every tick; a boiler
-filled with distilled water reads `calcification 0%` after 40 ticks where the plain-water one reads
-the tick count and, after `calcify 324000`, the distilled boiler's `calcification` stays put while the
-plain one stays 50 %. The `fluid` command must learn a fluid argument (or gain a `fluid2`/`water`
-control) because `native_fluid_insert` still takes only water and lava; the declaration plus the
-compound write is the route `industrialforegoing` already proves.
+**The honey canning recipes** are now the highest-value gap, and slice 4 is exactly the measurement
+that unlocks them: it proved a declared mod fluid (`extended_industrialization:distilled_water`,
+like `…:steam`) can be declared, filled into a real tank through the saved-fluids route, read back
+by the tick and drained by the capability. Gap line: the coverage row "**canning machine, honey
+fill/empty** (2 data recipes) — `blocked(mod-fluid-tank)`". Why it fits the `machines` tier: the
+canning machine, its two tanks, slots, buffer and `CrafterComponent` tick already exist and are
+proved; the slice adds one declared fluid (`extended_industrialization:honey`, the same own-namespace
+deviation as steam), the jar's two honey recipe rows in the pure runtime table, and a `honey`
+spelling for the `fluid` command. The in-game assertion that would prove it, in one leg: with the
+machine's input tank filled with honey through `fluid … honey` and a glass bottle in slot 0, a run
+finishes into a honey bottle with the bottle and the honey consumed (parsed slot + tank readouts);
+the emptying recipe then returns the glass bottle and its honey to tank 1, while the water pair
+still runs and a water-filled tank starts no honey run. `SELFTEST=honey` would invert the
+honey-bottle assertion to `FAIL`/`EXIT:1`.

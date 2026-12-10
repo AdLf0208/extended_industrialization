@@ -39,7 +39,12 @@
 # SELFTEST=1 flips the "the LV panel's buffer rose in the sun" assertion (it must FAIL), proving the
 # scenario can fail; SELFTEST=steam does the same for the boiler's "the steam rose". SELFTEST=filling
 # keeps the slice-1 counterfactual (the filling recipe produced a water bottle, which the flipped
-# assertion denies).
+# assertion denies). SELFTEST=distilled flips the distilled panel's "the buffer rose 1.5x" assertion.
+#
+# Distilled water (slice 4): a panel filled through `fluid … distilled_water` reads 480 FE/t and
+# wears its cell about half as fast as the dry panel beside the same sun; a boiler fed distilled
+# water makes steam at its full rate, reads 0% calcification after 40 ticks, and does not advance
+# across a calcification rounding edge that the plain-water boiler beside it crosses.
 #
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
@@ -89,7 +94,7 @@ ctl() { "$CTL" --socket "$SOCK" "$@"; }
 # A native command is reached through player chat (`ctl command` runs the console path and skips
 # the mod's `perform_command` hook).
 say() { ctl chat "/$1" >/dev/null; }
-fail() { echo "FAIL: $*" >&2; ctl logs --lines 80 >&2 || true; exit 1; }
+fail() { ctl logs --lines 80 >&2 || true; echo "FAIL: $*" >&2; exit 1; }
 
 # info X Y Z: the machine's line, after a fresh reply arrives. The reply goes to chat.
 info() { # info X Y Z
@@ -129,7 +134,9 @@ wait_chat() { # wait_chat SUBSTRING
     local out line
     for _ in $(seq 1 20); do
         out=$(ctl messages 20)
-        line=$(jq -r '.chat[]' <<<"$out" | grep -F "$1" | tail -1)
+        # `|| true`: under pipefail a not-yet-arrived reply makes grep fail, and that must
+        # mean "poll again", not exit the script before the reply can arrive.
+        line=$(jq -r '.chat[]' <<<"$out" | grep -F "$1" | tail -1) || true
         if [ -n "$line" ]; then
             echo "$line"
             return 0
@@ -171,6 +178,12 @@ rate_mb_of() { sed -nE 's/.*rate ([0-9]+) mB\/t.*/\1/p' <<<"$1"; }
 calcification_of() { sed -nE 's/.*calcification ([0-9]+)%.*/\1/p' <<<"$1"; }
 # drained_of REPLY: the millibuckets a `fluiddrain` reply says it took.
 drained_of() { sed -nE 's/.*Extracted ([0-9]+) mB of .*/\1/p' <<<"$1"; }
+# cell_left_of LINE: the ticks a panel's cell has left, from "<n>/12000 left".
+cell_left_of() { sed -nE 's/.*cell .* ([0-9]+)\/[0-9]+ left.*/\1/p' <<<"$1"; }
+# panel_distilled_of LINE: the millibuckets of distilled water in a panel's tank.
+panel_distilled_of() { sed -nE 's/.*water distilled water ([0-9]+) mB.*/\1/p' <<<"$1"; }
+# distilled_water_of LINE: the millibuckets of distilled water in a boiler's input tank.
+distilled_water_of() { sed -nE 's/.*water ([0-9]+) mB of extended_industrialization:distilled_water.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -304,7 +317,7 @@ esac
 echo "  the bottle stays and nothing runs"
 
 echo "== the water tank fills through the declared fluid capability =="
-say "extended_industrialization fluid 1000 $X $Y $Z"
+say "extended_industrialization fluid 1000 $X $Y $Z water"
 REPLY=$(wait_chat "Inserted")
 echo "  fluid: $REPLY"
 case "$REPLY" in
@@ -621,6 +634,65 @@ echo "  after: $POST"
 [ "$(cell_of "$POST")" = "$PCELL" ] \
     || fail "the panel's cell or its wear changed across the relaunch ('$PCELL' -> '$(cell_of "$POST")')"
 
+echo "== distilled water: a panel makes 1.5x the energy and wears its cell half as fast =="
+ctl command "setblock $LV 101 0 minecraft:air" >/dev/null
+ctl command "time set noon" >/dev/null
+ctl command "weather clear 1000000" >/dev/null
+ctl wait 6
+say "extended_industrialization drain 1000000 $LV 100 0 down"
+ctl wait 4
+DRAINED=$(wait_chat "Extracted")
+echo "  drain before the distilled phase: $DRAINED"
+[ -n "$(energy_of "$(info "$LV" 100 0)")" ] || fail "no panel readout for the distilled baseline"
+DRY1=$(info "$LV" 100 0)
+echo "  dry panel at noon: $DRY1"
+[ "$(rate_of "$DRY1")" = 320 ] || fail "the dry LV panel's rate is not 320 FE/t: $DRY1"
+# (The buffer is not 0 here: the drain took it empty, and the panel has been refilling at
+# 320 FE/t since, at noon under a clear sky — the drain reply above is the emptying proof.)
+L1=$(cell_left_of "$DRY1")
+ctl wait 40
+DRY2=$(info "$LV" 100 0)
+echo "  dry panel after 40 ticks: $DRY2"
+L2=$(cell_left_of "$DRY2")
+DRY_WEAR=$(( L1 - L2 ))
+[ "$DRY_WEAR" -ge 30 ] \
+    || fail "the dry panel's cell did not wear about a tick a tick ($L1 -> $L2 left): $DRY2"
+say "extended_industrialization fluid 4000 $LV 100 0 distilled_water"
+REPLY=$(wait_chat "Inserted 4000 mB of extended_industrialization:distilled_water into tank 0.")
+echo "  fluid distilled_water: $REPLY"
+[ "$REPLY" = "Inserted 4000 mB of extended_industrialization:distilled_water into tank 0." ] \
+    || fail "the panel's tank did not take distilled water: $REPLY"
+# Empty the buffer again (the dry baseline refilled it) so the wet rise has the full 32,000 FE of room.
+say "extended_industrialization drain 1000000 $LV 100 0 down"
+ctl wait 4
+wait_chat "Extracted" >/dev/null
+WET1=$(info "$LV" 100 0)
+echo "  watered panel: $WET1"
+[ "$(rate_of "$WET1")" = 480 ] \
+    || fail "the distilled-water LV panel's rate is not 480 FE/t (1.5 x 320): $WET1"
+E1=$(energy_of "$WET1"); C1=$(cell_left_of "$WET1"); M1=$(panel_distilled_of "$WET1"); T1=$(tick_of "$WET1")
+[ -n "$C1" ] && [ -n "$M1" ] || fail "the watered panel does not read back its cell and tank: $WET1"
+ctl wait 40
+WET2=$(info "$LV" 100 0)
+echo "  watered panel after 40 ticks: $WET2"
+E2=$(energy_of "$WET2"); C2=$(cell_left_of "$WET2"); M2=$(panel_distilled_of "$WET2"); T2=$(tick_of "$WET2")
+[ -n "$T1" ] && [ -n "$T2" ] && [ "$T2" -gt "$T1" ] \
+    || fail "the two watered-panel readouts are not distinct ticks (t=$T1 then t=$T2)"
+if [ "$SELFTEST" = distilled ]; then
+    # The flipped assertion: it says the watered buffer stood still, which the run above disproves.
+    [ "$E2" -le "$E1" ] \
+        || fail "SELFTEST: the distilled panel's buffer rose from $E1 to $E2 FE, so the assertion is alive"
+fi
+[ "$E2" -gt "$E1" ] || fail "the distilled panel's buffer did not rise ($E1 -> $E2 FE)"
+[ $(( E2 - E1 )) -ge 12000 ] \
+    || fail "the distilled panel made only $(( E2 - E1 )) FE between t=$T1 and t=$T2 (480 FE/t is 1.5x the dry 320)"
+WET_WEAR=$(( C1 - C2 ))
+[ "$WET_WEAR" -lt "$DRY_WEAR" ] && [ $(( WET_WEAR * 2 )) -le $(( DRY_WEAR + 10 )) ] \
+    || fail "the watered cell wore $WET_WEAR ticks where the dry cell wore $DRY_WEAR (distilled water halves the wear)"
+[ "$M2" -lt "$M1" ] \
+    || fail "the watered panel spent no distilled water ($M1 -> $M2 mB)"
+echo "  the distilled panel rose $E1 -> $E2 FE across t=$T1 -> t=$T2, wore $WET_WEAR ticks against the dry $DRY_WEAR, and spent $(( M1 - M2 )) mB of distilled water"
+
 echo "== the solar boilers: the sun makes steam, and what hides it makes none =="
 # The two boilers stand in the arena's own sky shaft (x 3..8, z -1..1), one block beside the
 # panels, so `canSeeSky(pos.above())` is true and only the block this phase places can cover it.
@@ -671,7 +743,7 @@ echo "  after 40 dry ticks: $DRY2"
 [ "$(steam_of "$DRY2")" = 0 ] || fail "a dry boiler made steam: $DRY2"
 
 echo "== the water tank fills through the declared fluid capability =="
-say "extended_industrialization fluid 4000 $BX 100 $BZ"
+say "extended_industrialization fluid 4000 $BX 100 $BZ water"
 REPLY=$(wait_chat "Inserted 4000 mB of minecraft:water into tank 0.")
 echo "  fluid: $REPLY"
 [ "$REPLY" = "Inserted 4000 mB of minecraft:water into tank 0." ] \
@@ -799,7 +871,7 @@ echo "  after the axe: $RESET"
 [ "$(rate_mb_of "$RESET")" = 4 ] || fail "the axe did not bring the rate back: $RESET"
 
 echo "== the steel boiler makes its own rate and its own tank size =="
-say "extended_industrialization fluid 4000 $SX 100 $BZ"
+say "extended_industrialization fluid 4000 $SX 100 $BZ water"
 wait_chat "Inserted 4000 mB of minecraft:water into tank 0." >/dev/null
 ctl wait 40
 STEEL_LINE=$(info "$SX" 100 "$BZ")
@@ -808,6 +880,53 @@ echo "  steel boiler: $STEEL_LINE"
 [ "$(steam_of "$STEEL_LINE")" -gt 0 ] || fail "the steel boiler made no steam: $STEEL_LINE"
 [ "$(steam_capacity_of "$STEEL_LINE")" = 16000 ] \
     || fail "the steel boiler's tank is not 16,000 mB: $STEEL_LINE"
+
+echo "== distilled water: a boiler makes steam and never calcifies =="
+# A second bronze boiler (the first holds plain water, and a tank takes one fluid at a time).
+DX=6; DZ=1
+ctl command "setblock $DX 100 $DZ extended_industrialization:bronze_solar_boiler" >/dev/null
+ctl command "time set noon" >/dev/null
+ctl command "weather clear 1000000" >/dev/null
+ctl wait 8
+say "extended_industrialization fluid 4000 $DX 100 $DZ distilled_water"
+REPLY=$(wait_chat "Inserted 4000 mB of extended_industrialization:distilled_water into tank 0.")
+echo "  fluid distilled_water: $REPLY"
+[ "$REPLY" = "Inserted 4000 mB of extended_industrialization:distilled_water into tank 0." ] \
+    || fail "the boiler's tank did not take distilled water: $REPLY"
+DIST1=$(info "$DX" 100 "$DZ")
+echo "  distilled boiler after the fill: $DIST1"
+DW=$(distilled_water_of "$DIST1")
+[ -n "$DW" ] && [ "$DW" -le 4000 ] && [ "$DW" -ge 3900 ] \
+    || fail "the boiler's input does not hold about 4,000 mB of distilled water: $DIST1"
+ctl wait 40
+DIST2=$(info "$DX" 100 "$DZ")
+echo "  distilled boiler after 40 ticks: $DIST2"
+[ "$(calcification_of "$DIST2")" = 0 ] \
+    || fail "the distilled boiler calcified in 40 ticks: $DIST2"
+[ "$(rate_mb_of "$DIST2")" = 4 ] || fail "the distilled bronze boiler's rate is not 4 mB/t: $DIST2"
+[ "$(steam_of "$DIST2")" -gt 0 ] || fail "the distilled boiler made no steam: $DIST2"
+# The curve moves 1% per 2,160 ticks, so 40 ticks of plain-water advance is invisible in the
+# printed percent. Put both boilers just below a rounding boundary (50.5%) and let them run:
+# the plain one crosses to 51%, the distilled one stays at 50% because its ticks never count.
+HALF=$(( 3 * 60 * 60 * 20 + 3 * 60 * 30 * 20 ))
+say "extended_industrialization calcify $HALF $DX 100 $DZ"
+wait_chat "Calcification set to $HALF ticks." >/dev/null
+say "extended_industrialization calcify $HALF $BX 100 $BZ"
+wait_chat "Calcification set to $HALF ticks." >/dev/null
+EDGE=$(( HALF + 1060 ))
+say "extended_industrialization calcify $EDGE $DX 100 $DZ"
+wait_chat "Calcification set to $EDGE ticks." >/dev/null
+say "extended_industrialization calcify $EDGE $BX 100 $BZ"
+wait_chat "Calcification set to $EDGE ticks." >/dev/null
+ctl wait 60
+DIST3=$(info "$DX" 100 "$DZ")
+PLAIN3=$(info "$BX" 100 "$BZ")
+echo "  distilled boiler at the edge after 60 ticks: $DIST3"
+echo "  plain boiler at the edge after 60 ticks:     $PLAIN3"
+[ "$(calcification_of "$DIST3")" = 50 ] \
+    || fail "the distilled boiler advanced past the edge (expected 50%): $DIST3"
+[ "$(calcification_of "$PLAIN3")" = 51 ] \
+    || fail "the plain boiler did not cross the edge to 51%: $PLAIN3"
 
 echo "== a boiler keeps its steam and water across a relaunch =="
 # Covered and drained of sunlight, so the steam cannot move between the two reads.
@@ -919,4 +1038,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

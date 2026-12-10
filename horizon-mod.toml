@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.2"
+version = "0.1.3"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -16,7 +16,9 @@ grows nothing at night, under a covered sky, in rain or in a storm; the cell wea
 carries its wear on the item. Slice 3 is the bronze and steel solar boilers: a fuel-less boiler
 that turns water into steam at the day's sunlight efficiency (4 or 8 mB a tick, 16 mB of steam per
 mB of water), with 8- and 16-bucket water and steam tanks, a calcification component that costs up
-to two thirds after six hours of plain water and an axe that scrapes it off. The machine's own state
+to two thirds after six hours of plain water and an axe that scrapes it off. Slice 4 declares
+extended_industrialization:distilled_water: a panel cooled with it makes 1.5x the energy and wears
+its cell half as fast, and a boiler fed with it never calcifies. The machine's own state
 is exposed through /extended_industrialization. The honey recipes, the rest of the canning machine's
 generated recipes, the multiblocks, the tesla network, the farmer and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]
@@ -32,5 +34,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

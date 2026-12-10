@@ -38,8 +38,8 @@ const CELL_COMPONENT: &str = "extended_industrialization:photovoltaic_cell";
 /// The data component that records how many ticks of sunshine a cell has served
 /// (`EIComponents.SOLAR_TICKS`), written on the stack so a cell carries its wear between panels.
 const SOLAR_TICKS: &str = "extended_industrialization:solar_ticks";
-/// The fluid the panel's tank is locked to (`EIFluids.DISTILLED_WATER`). This port's fluid
-/// registry cannot register a tank-only fluid (see notes.md), so the tank names it and stays empty.
+/// The fluid the panel's tank is locked to (`EIFluids.DISTILLED_WATER`), declared as a tank-only
+/// fluid exactly as the boiler's steam is (see [`declared_fluids`]).
 const DISTILLED_WATER: &str = "extended_industrialization:distilled_water";
 /// One panel tank: `32 * FluidType.BUCKET_VOLUME`.
 const PANEL_TANK_MB: i32 = 32_000;
@@ -52,11 +52,11 @@ const SLOTS_READY: i32 = 1;
 /// Declare the machine: its block entity type with the Part that answers for it, and the three
 /// capabilities the block exposes (its slots, its two tanks and its buffer).
 pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
-    // The steam a boiler makes, as a tank-only fluid key: the campaign's
-    // modern_industrialization port keeps steam as an FE buffer rather than a fluid, and a
-    // package may only declare a fluid in its own namespace, so this is EI's own key. A declared
-    // key is what lets a block entity's tank hold it and the readout resolve it.
-    let _ = r.declare_fluid("steam");
+    // The tank-only fluids this package declares in its own namespace (see [`declared_fluids`]):
+    // a declared key is what lets a block entity's tank hold it and `fluid_key` resolve it.
+    for fluid in declared_fluids() {
+        let _ = r.declare_fluid(fluid);
+    }
     let block = r.block_key(MACHINE_ID);
     let kind = r
         .block_entity_type(ENTITY_TYPE)
@@ -76,6 +76,45 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     for spec in BOILERS {
         declare_boiler(r, spec);
     }
+}
+
+/// The tank-only fluids this package declares, as the paths `declare_fluid` takes (the registrar
+/// prefixes its own namespace): the steam a boiler makes and the distilled water a panel and a
+/// boiler accept. Upstream names `MIFluids.STEAM` and `EIFluids.DISTILLED_WATER`; a package may only
+/// declare a fluid in its own namespace, so both are EI's own keys.
+pub(crate) fn declared_fluids() -> &'static [&'static str] {
+    &["steam", "distilled_water"]
+}
+
+/// The fluid a `/extended_industrialization fluid … <fluid>` argument names: the two water types
+/// the solar machines accept (plain for the canning machine and a boiler, distilled for a panel
+/// and a boiler). Short names and full ids both spell them; anything else names no fluid here.
+fn fluid_arg_of(word: &str) -> Option<&'static str> {
+    match word {
+        "water" | "minecraft:water" => Some(WATER),
+        "distilled" | "distilled_water" | DISTILLED_WATER => Some(DISTILLED_WATER),
+        _ => None,
+    }
+}
+
+/// Adds up to `amount` of `fluid` to one tank, answering how many millibuckets went in: none
+/// when the tank already holds another fluid, and never past `capacity`.
+fn add_to_tank(tank: &mut Tank, fluid: &str, amount: i32, capacity: i32) -> i32 {
+    if amount <= 0 {
+        return 0;
+    }
+    if let Some(held) = tank.fluid.as_deref()
+        && held != fluid
+    {
+        return 0;
+    }
+    let room = (capacity - tank.amount).max(0);
+    let taken = amount.min(room);
+    if taken > 0 {
+        tank.amount += taken;
+        tank.fluid = Some(fluid.to_owned());
+    }
+    taken
 }
 
 /// One solar panel: a block entity type of the panel's own (its Part carries the tier), one item
@@ -117,7 +156,7 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         2,
     ));
     event.commands.push(Command::op(
-        "extended_industrialization fluid <amount:integer> <pos:block_pos>",
+        "extended_industrialization fluid <amount:integer> <pos:block_pos> <fluid:word>",
         2,
     ));
     event.commands.push(Command::op(
@@ -151,7 +190,7 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
             Flow::Cancel
         }
         Some("fluid") => {
-            fill_water(host, event.command);
+            fill_fluid(host, event.command);
             Flow::Cancel
         }
         Some("drain") => {
@@ -1366,14 +1405,28 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
     say(host, format!("Energy set to {after} FE."));
 }
 
-/// `/extended_industrialization fluid <amount> <x> <y> <z>`: fills the input tank with water
-/// **through the declared fluid capability**, as a pipe would, so the command fails if the block
-/// does not publish its tank.
-fn fill_water(host: &mut dyn ServerHost, command: &CommandInvocation) {
-    let (Some(pos), Some(amount)) = (block_pos(command, "pos"), integer(command, "amount")) else {
+/// `/extended_industrialization fluid <amount> <x> <y> <z> <fluid>`: fills the input tank with
+/// the named water type **through the declared fluid capability**, as a pipe would, so the
+/// command fails if the block does not publish its tank. Distilled water is this package's own
+/// declared fluid; where the capability refuses a mod fluid, the same tank is written through
+/// the entity's `fluids` compound (the route `industrialforegoing` proves), which the panel and
+/// boiler ticks and the capability all read back. Each machine takes only its own water types:
+/// the canning machine plain water, a panel distilled water, a boiler either.
+fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let usage =
+        "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water>";
+    let (Some(pos), Some(amount), Some(named)) = (
+        block_pos(command, "pos"),
+        integer(command, "amount"),
+        word(command, "fluid"),
+    ) else {
+        say(host, usage);
+        return;
+    };
+    let Some(fluid) = fluid_arg_of(named) else {
         say(
             host,
-            "Usage: /extended_industrialization fluid <amount> <x> <y> <z>",
+            format!("Unknown fluid '{named}': water or distilled_water."),
         );
         return;
     };
@@ -1383,33 +1436,108 @@ fn fill_water(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     }
     let base: &dyn Host = host;
-    if machine_at(base, command, pos).is_none() && boiler_at(base, command, pos).is_none() {
+    let machine = machine_at(base, command, pos);
+    let panel = panel_at(base, command, pos);
+    let boiler = boiler_at(base, command, pos);
+    if machine.is_none() && panel.is_none() && boiler.is_none() {
         say(
             host,
             "That block entity is not one of this mod's water machines; nothing was changed.",
         );
         return;
     }
-    let Some(key) = host.fluid_key(WATER) else {
-        say(host, "This game has no water.");
+    if machine.is_some() && fluid != WATER {
+        say(
+            host,
+            format!(
+                "The electric canning machine's input tank holds {WATER} only; nothing was inserted."
+            ),
+        );
+        return;
+    }
+    if panel.is_some() && fluid != DISTILLED_WATER {
+        say(
+            host,
+            format!("The solar panel's tank holds {DISTILLED_WATER} only; nothing was inserted."),
+        );
+        return;
+    }
+    let Some(key) = host.fluid_key(fluid) else {
+        say(host, format!("This game has no {fluid}."));
         return;
     };
     let Some(level) = host.level(host.dimension()) else {
         say(host, "No level here.");
         return;
     };
-    let Some(tanks) = level.capability(host, &FLUIDS, pos, Some(Direction::Up)) else {
-        say(host, "That block has no fluid tank.");
-        return;
+    let inserted = match level.capability(host, &FLUIDS, pos, Some(Direction::Up)) {
+        Some(tanks) => {
+            let resource = FluidResource::of(&FluidStack::new(key, 1));
+            host.transaction(|host, tx| {
+                Ok::<u32, ()>(tanks.insert(host, tx, INPUT_TANK, &resource, want))
+            })
+            .unwrap_or(0)
+        }
+        None => 0,
     };
-    let resource = FluidResource::of(&FluidStack::new(key, 1));
-    let inserted = host
-        .transaction(|host, tx| Ok::<u32, ()>(tanks.insert(host, tx, INPUT_TANK, &resource, want)))
-        .unwrap_or(0);
+    let inserted = if inserted > 0 {
+        inserted
+    } else if fluid == DISTILLED_WATER {
+        // The capability refused the mod fluid (or there is none): write the tank the entity
+        // itself saves, respecting the fluid already held and the room left.
+        let want_i32 = i32::try_from(want).unwrap_or(i32::MAX);
+        if let Some((_, entity)) = panel {
+            fill_tank_compound(host, entity, want_i32, PANEL_TANK_MB, false)
+        } else if let Some((spec, entity)) = boiler {
+            fill_tank_compound(host, entity, want_i32, spec.tier.tank_capacity_mb(), true)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     say(
         host,
-        format!("Inserted {inserted} mB of {WATER} into tank {INPUT_TANK}."),
+        format!("Inserted {inserted} mB of {fluid} into tank {INPUT_TANK}."),
     );
+}
+
+/// Writes distilled water into a block entity's input tank through its saved `fluids`
+/// compound, answering how many millibuckets went in. A panel's tank is the one-entry list; a
+/// boiler's is the first of two, so both entries are seeded from the entity's own data first.
+fn fill_tank_compound(
+    host: &mut dyn ServerHost,
+    entity: BlockEntityRef,
+    want: i32,
+    capacity: i32,
+    two_tanks: bool,
+) -> u32 {
+    let base: &dyn Host = host;
+    let Some(nbt) = entity.data(base) else {
+        return 0;
+    };
+    let mut patch = Compound::new();
+    let inserted = if two_tanks {
+        let mut tanks = read_tanks_capped(&nbt, capacity);
+        let taken = add_to_tank(&mut tanks[INPUT_TANK], DISTILLED_WATER, want, capacity);
+        if taken <= 0 {
+            return 0;
+        }
+        write_tanks_capped(&mut patch, &tanks, capacity);
+        taken
+    } else {
+        let mut tank = read_panel_tank(&nbt);
+        let taken = add_to_tank(&mut tank, DISTILLED_WATER, want, capacity);
+        if taken <= 0 {
+            return 0;
+        }
+        write_panel_tank(&mut patch, &tank);
+        taken
+    };
+    if entity.merge_data(host, patch).is_err() {
+        return 0;
+    }
+    u32::try_from(inserted).unwrap_or(0)
 }
 
 /// A `word` argument, as the dispatcher parsed it.
@@ -1486,7 +1614,7 @@ fn panel_line(
             "plain water {} mB (the panel wants distilled water)",
             tank.amount
         ),
-        Water::None => "empty (distilled water is not a fluid in this pack)".to_owned(),
+        Water::None => "empty".to_owned(),
     };
     let weather = match status.sun.weather_now() {
         Weather::Clear => "no rain, no storm",
@@ -2077,5 +2205,57 @@ mod tests {
         assert_eq!(face_of("north"), Some(Direction::North));
         assert_eq!(face_of("east"), Some(Direction::East));
         assert_eq!(face_of("sideways"), None);
+    }
+
+    #[test]
+    fn distilled_water_is_declared_alongside_steam() {
+        assert_eq!(
+            declared_fluids(),
+            &["steam", "distilled_water"],
+            "both tank-only fluids the solar machines use must be declared"
+        );
+    }
+
+    #[test]
+    fn the_fluid_argument_names_only_the_two_water_types() {
+        assert_eq!(fluid_arg_of("water"), Some(WATER));
+        assert_eq!(fluid_arg_of("minecraft:water"), Some(WATER));
+        assert_eq!(fluid_arg_of("distilled_water"), Some(DISTILLED_WATER));
+        assert_eq!(
+            fluid_arg_of("extended_industrialization:distilled_water"),
+            Some(DISTILLED_WATER)
+        );
+        assert_eq!(fluid_arg_of("distilled"), Some(DISTILLED_WATER));
+        assert_eq!(fluid_arg_of("lava"), None);
+        assert_eq!(fluid_arg_of("honey"), None);
+    }
+
+    #[test]
+    fn filling_a_tank_with_distilled_water_respects_fluid_and_room() {
+        let mut tank = Tank::default();
+        assert_eq!(add_to_tank(&mut tank, DISTILLED_WATER, 1, 4_000), 1);
+        assert_eq!(tank.fluid.as_deref(), Some(DISTILLED_WATER));
+        assert_eq!(tank.amount, 1);
+        tank.amount = 3_999;
+        assert_eq!(
+            add_to_tank(&mut tank, DISTILLED_WATER, 10, 4_000),
+            1,
+            "only the room left is taken"
+        );
+        assert_eq!(tank.amount, 4_000);
+        let mut plain = Tank {
+            fluid: Some(WATER.to_owned()),
+            amount: 5,
+        };
+        assert_eq!(
+            add_to_tank(&mut plain, DISTILLED_WATER, 5, 4_000),
+            0,
+            "a tank of plain water takes no distilled water"
+        );
+        assert_eq!(plain.amount, 5);
+        assert_eq!(
+            add_to_tank(&mut Tank::default(), DISTILLED_WATER, -3, 4_000),
+            0
+        );
     }
 }

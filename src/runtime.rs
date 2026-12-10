@@ -1124,6 +1124,156 @@ impl Boiler {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The electric honey extractor (slice 6)
+// ---------------------------------------------------------------------------
+
+/// The electric honey extractor's block id (`EIMachines.java`, `ElectricFluidHarvestingMachineBlockEntity`).
+pub const EXTRACTOR_ID: &str = "extended_industrialization:electric_honey_extractor";
+/// The extractor's energy buffer: `new EnergyComponent(this, 3200)` EU for LV, in FE.
+pub const EXTRACTOR_CAPACITY_FE: i32 = 32_000;
+/// The extractor's one tank: `32 * FluidType.BUCKET_VOLUME`, locked to honey output.
+pub const EXTRACTOR_TANK_MB: i32 = 32_000;
+/// EU the electric extractor consumes a pumping tick (its `euCost` in `EIMachines`).
+pub const EXTRACTOR_EU_PER_TICK: i32 = 4;
+/// Ticks of pumping between harvests (`HoneyExtractorBehavior.ELECTRIC`: 100).
+pub const EXTRACTOR_PUMPING_TICKS: i32 = 100;
+/// Millibuckets per harvest: `(long) outputMultiplier * BUCKET_VOLUME / 5` with the electric
+/// multiplier 2, so 2 × 1,000 / 5 = 400 mB a honey level.
+pub const EXTRACTOR_OUTPUT_MB: i32 = 400;
+/// The blocks whose block entity is a `BeehiveBlockEntity`; the extractor reads the one in
+/// front of it.
+pub const BEEHIVE_IDS: &[&str] = &["minecraft:beehive", "minecraft:bee_nest"];
+
+/// The position a machine at `pos` facing `facing` touches: upstream's
+/// `machine.getBlockPos().relative(machine.orientation.facingDirection)`. A vertical or
+/// unknown facing touches no hive.
+pub fn hive_pos(pos: [i32; 3], facing: &str) -> Option<[i32; 3]> {
+    let step = match facing {
+        "north" => [0, 0, -1],
+        "south" => [0, 0, 1],
+        "west" => [-1, 0, 0],
+        "east" => [1, 0, 0],
+        _ => return None,
+    };
+    Some([pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]])
+}
+
+/// What the extractor's tick reads and writes outside its own state: the hive in front and
+/// the honey tank.
+pub trait ExtractorPorts {
+    /// The hive's `honey_level`, or `None` when no beehive block entity is in front.
+    fn hive_level(&self) -> Option<i32>;
+    /// Sets the hive's `honey_level`, answering whether the hive took it.
+    fn set_hive_level(&mut self, level: i32) -> bool;
+    /// How much more honey the tank can take, without changing it.
+    fn honey_room(&self) -> i32;
+    /// Puts up to `amount` millibuckets of honey in the tank, answering how many went in.
+    fn put_honey(&mut self, amount: i32) -> i32;
+}
+
+/// What one extractor tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExtractorTick {
+    /// EU the tick consumed from the buffer.
+    pub energy_used_eu: i64,
+    /// Whether the extractor paid for this tick.
+    pub active: bool,
+    /// Whether this tick harvested a honey level.
+    pub harvested: bool,
+    /// Honey the harvest put in the tank.
+    pub collected_mb: i32,
+}
+
+/// What `/extended_industrialization info` prints for an extractor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractorStatus {
+    /// Stored FE.
+    pub energy: i32,
+    /// Stored FE in EU.
+    pub eu: i32,
+    /// The buffer's capacity in FE.
+    pub capacity_fe: i32,
+    /// Pumping ticks banked toward the next harvest.
+    pub pumping_ticks: i32,
+    /// Honey in the tank.
+    pub honey_mb: i32,
+    /// The hive in front and its level, if there is one.
+    pub hive_level: Option<i32>,
+    /// Whether a hive is in front and the buffer can pay a tick.
+    pub active: bool,
+}
+
+/// The electric honey extractor's state: its buffer and the pumping ticks banked toward the
+/// next harvest (`pumpingTicks`, saved upstream). The tank and the hive belong to the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Extractor {
+    /// Stored FE (the block entity's saved `energy`).
+    pub energy: i32,
+    /// Ticks paid toward the next harvest.
+    pub pumping_ticks: i32,
+}
+
+impl Extractor {
+    /// The extractor a saved compound describes, clamped to what upstream can reach.
+    pub fn from_saved(energy: i32, pumping_ticks: i32) -> Self {
+        Self {
+            energy: energy.clamp(0, EXTRACTOR_CAPACITY_FE),
+            pumping_ticks: pumping_ticks.clamp(0, EXTRACTOR_PUMPING_TICKS - 1),
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took.
+    pub fn insert_fe(&mut self, amount: i32) -> i32 {
+        let taken = amount.clamp(0, EXTRACTOR_CAPACITY_FE - self.energy);
+        self.energy += taken;
+        taken
+    }
+
+    /// What the readout says now.
+    pub fn status(&self, honey_mb: i32, hive_level: Option<i32>) -> ExtractorStatus {
+        ExtractorStatus {
+            energy: self.energy,
+            eu: self.energy / FE_PER_EU,
+            capacity_fe: EXTRACTOR_CAPACITY_FE,
+            pumping_ticks: self.pumping_ticks,
+            honey_mb: honey_mb.max(0),
+            hive_level,
+            active: hive_level.is_some() && self.energy >= FE_PER_EU,
+        }
+    }
+
+    /// `FluidHarvestingMachineBlockEntity.tick` with `HoneyExtractorBehavior`: with a hive in
+    /// front, pay 4 EU a tick; every 100 paid ticks, take one honey level for 400 mB — but
+    /// only when the whole amount fits. Upstream's `operate` drops the level before measuring
+    /// the room, so a full tank eats the level for nothing; that defect is fixed here (see
+    /// notes.md): no room for the whole harvest, no level taken.
+    pub fn tick(&mut self, ports: &mut dyn ExtractorPorts) -> ExtractorTick {
+        let mut tick = ExtractorTick::default();
+        let Some(level) = ports.hive_level() else {
+            return tick;
+        };
+        let moved_eu = i64::from(EXTRACTOR_EU_PER_TICK.min(self.energy / FE_PER_EU)).max(0);
+        if moved_eu == 0 {
+            return tick;
+        }
+        self.energy -= i32::try_from(moved_eu * i64::from(FE_PER_EU)).unwrap_or(0);
+        tick.energy_used_eu = moved_eu;
+        tick.active = true;
+        self.pumping_ticks += 1;
+        if self.pumping_ticks >= EXTRACTOR_PUMPING_TICKS {
+            self.pumping_ticks = 0;
+            if level > 0 && ports.honey_room() >= EXTRACTOR_OUTPUT_MB {
+                let taken = ports.set_hive_level(level - 1);
+                let collected = ports.put_honey(EXTRACTOR_OUTPUT_MB);
+                tick.collected_mb = collected;
+                tick.harvested = taken && collected >= EXTRACTOR_OUTPUT_MB;
+            }
+        }
+        tick
+    }
+}
+
 /// The recipe with this id, if the table holds it.
 pub fn recipe(id: &str) -> Option<&'static CanningRecipe> {
     RECIPES.iter().find(|recipe| recipe.id == id)
@@ -2665,6 +2815,166 @@ mod tests {
         );
         assert_eq!(dark.rate_mb, 0);
         assert!(!dark.active);
+    }
+
+    // -----------------------------------------------------------------------
+    // The electric honey extractor (slice 6)
+    // -----------------------------------------------------------------------
+
+    /// A bench with a hive in front of the extractor and one honey tank.
+    #[derive(Debug)]
+    struct HiveBench {
+        level: Option<i32>,
+        honey_mb: i32,
+        capacity_mb: i32,
+    }
+
+    impl HiveBench {
+        fn new(level: Option<i32>) -> Self {
+            Self {
+                level,
+                honey_mb: 0,
+                capacity_mb: EXTRACTOR_TANK_MB,
+            }
+        }
+    }
+
+    impl ExtractorPorts for HiveBench {
+        fn hive_level(&self) -> Option<i32> {
+            self.level
+        }
+
+        fn set_hive_level(&mut self, level: i32) -> bool {
+            if self.level.is_some() {
+                self.level = Some(level.clamp(0, 5));
+                true
+            } else {
+                false
+            }
+        }
+
+        fn honey_room(&self) -> i32 {
+            (self.capacity_mb - self.honey_mb).max(0)
+        }
+
+        fn put_honey(&mut self, amount: i32) -> i32 {
+            let fits = self.honey_room().min(amount.max(0));
+            self.honey_mb += fits;
+            fits
+        }
+    }
+
+    #[test]
+    fn the_extractor_uses_the_jars_numbers() {
+        assert_eq!(
+            EXTRACTOR_ID,
+            "extended_industrialization:electric_honey_extractor"
+        );
+        assert_eq!(EXTRACTOR_CAPACITY_FE, 32_000, "3200 EU at 1 EU = 10 FE");
+        assert_eq!(EXTRACTOR_TANK_MB, 32_000, "32 buckets, locked honey output");
+        assert_eq!(EXTRACTOR_EU_PER_TICK, 4, "the electric machine's euCost");
+        assert_eq!(EXTRACTOR_PUMPING_TICKS, 100);
+        assert_eq!(
+            EXTRACTOR_OUTPUT_MB, 400,
+            "multiplier 2 * 1000 mB / 5 per honey level"
+        );
+        assert_eq!(BEEHIVE_IDS, &["minecraft:beehive", "minecraft:bee_nest"]);
+    }
+
+    #[test]
+    fn the_hive_sits_in_the_facing_direction_only() {
+        assert_eq!(hive_pos([1, 100, 2], "north"), Some([1, 100, 1]));
+        assert_eq!(hive_pos([1, 100, 2], "south"), Some([1, 100, 3]));
+        assert_eq!(hive_pos([1, 100, 2], "west"), Some([0, 100, 2]));
+        assert_eq!(hive_pos([1, 100, 2], "east"), Some([2, 100, 2]));
+        assert_eq!(hive_pos([1, 100, 2], "up"), None);
+        assert_eq!(hive_pos([1, 100, 2], "down"), None);
+        assert_eq!(hive_pos([1, 100, 2], "sideways"), None);
+    }
+
+    #[test]
+    fn the_extractor_pumps_100_ticks_then_takes_one_honey_level() {
+        let mut bench = HiveBench::new(Some(3));
+        let mut extractor = Extractor::from_saved(32_000, 0);
+        for _ in 0..99 {
+            let tick = extractor.tick(&mut bench);
+            assert!(tick.active);
+            assert!(!tick.harvested);
+        }
+        assert_eq!(extractor.pumping_ticks, 99);
+        assert_eq!(
+            bench.honey_mb, 0,
+            "nothing is collected before the 100th tick"
+        );
+        assert_eq!(bench.level, Some(3));
+        let tick = extractor.tick(&mut bench);
+        assert!(tick.harvested);
+        assert_eq!(tick.collected_mb, 400);
+        assert_eq!(bench.honey_mb, 400);
+        assert_eq!(bench.level, Some(2), "one honey level is taken");
+        assert_eq!(extractor.pumping_ticks, 0, "the pump starts over");
+        assert_eq!(
+            extractor.energy,
+            32_000 - 4 * 100 * FE_PER_EU,
+            "4 EU a tick for 100 ticks is the whole run's cost"
+        );
+    }
+
+    #[test]
+    fn the_extractor_spends_nothing_without_a_hive_in_front() {
+        let mut bench = HiveBench::new(None);
+        let mut extractor = Extractor::from_saved(32_000, 0);
+        for _ in 0..120 {
+            let tick = extractor.tick(&mut bench);
+            assert!(!tick.active);
+            assert!(!tick.harvested);
+        }
+        assert_eq!(extractor.energy, 32_000);
+        assert_eq!(extractor.pumping_ticks, 0);
+        assert_eq!(bench.honey_mb, 0);
+    }
+
+    #[test]
+    fn the_extractor_pumps_a_dry_hive_but_takes_nothing_from_it() {
+        // Upstream's `canOperate` asks only for a hive, so a level-0 hive is pumped for the
+        // full 100 ticks and then gives nothing.
+        let mut bench = HiveBench::new(Some(0));
+        let mut extractor = Extractor::from_saved(32_000, 0);
+        for _ in 0..100 {
+            extractor.tick(&mut bench);
+        }
+        assert_eq!(bench.honey_mb, 0);
+        assert_eq!(bench.level, Some(0));
+        assert_eq!(extractor.pumping_ticks, 0);
+        assert_eq!(extractor.energy, 32_000 - 400 * FE_PER_EU);
+    }
+
+    #[test]
+    fn a_full_tank_keeps_the_honey_level() {
+        // Upstream defect, fixed here: `operate()` drops the level before asking the tank for
+        // room, so a full tank eats a level for nothing. This port takes the level only when
+        // the whole 400 mB fits.
+        let mut bench = HiveBench::new(Some(5));
+        bench.honey_mb = EXTRACTOR_TANK_MB - 399;
+        let mut extractor = Extractor::from_saved(32_000, 99);
+        let tick = extractor.tick(&mut bench);
+        assert!(!tick.harvested);
+        assert_eq!(bench.level, Some(5), "no room, no level taken");
+        assert_eq!(bench.honey_mb, EXTRACTOR_TANK_MB - 399);
+    }
+
+    #[test]
+    fn the_extractor_holds_its_pumping_ticks_while_unpowered() {
+        let mut bench = HiveBench::new(Some(1));
+        let mut extractor = Extractor::from_saved(0, 40);
+        let tick = extractor.tick(&mut bench);
+        assert!(!tick.active);
+        assert_eq!(
+            extractor.pumping_ticks, 40,
+            "an unpaid tick does not advance the pump"
+        );
+        assert_eq!(extractor.insert_fe(50_000), 32_000);
+        assert_eq!(extractor.energy, 32_000);
     }
 
     #[test]

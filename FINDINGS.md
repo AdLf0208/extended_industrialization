@@ -109,3 +109,23 @@ without a second mod's items. Every other EI machine's recipes name
 At this pin the campaign's `modern_industrialization` port has **no steam fluid** (it models steam
 as an FE buffer), so the port declares `extended_industrialization:steam` tank-only; the 26.3 data
 set also spells the axe tag `minecraft:axes`, not NeoForge's `c:axes`.
+
+## Slice 6 — the electric honey extractor (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+`HoneyExtractorBehavior.java`, `FluidHarvestingBehavior.java`,
+`FluidHarvestingMachineBlockEntity.java` and `ElectricFluidHarvestingMachineBlockEntity.java`
+(plus `EIMachines.java`'s builder and `EIFluids.HONEY`):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `ElectricFluidHarvestingMachineBlockEntity`, LV tier, `euCost` **4**, tank `32 * BUCKET_VOLUME` locked to `EIFluids.HONEY`, buffer `new EnergyComponent(this, 3200)` insertable for LV cables only, redstone control, **no item slots** | `EIMachines.java` builder; the electric BE class |
+| tick | if enabled (redstone) and `canOperate()`: consume `euCost` EU, `pumpingTicks += 1` when paid; at `totalPumpingTicks` (= **100**) run `operate()` and reset | `FluidHarvestingMachineBlockEntity.tick` |
+| hive test | the block entity at `blockPos.relative(orientation.facingDirection)` is a `BeehiveBlockEntity`; the level is the block state's `HONEY_LEVEL` | `HoneyExtractorBehavior.getHive`/`operate` |
+| harvest | `honey_level > 0`: set the level to `level - 1`, then add `min((long) multiplier * BUCKET_VOLUME / 5, remainingSpace)` honey (electric multiplier **2** → **400 mB**) | `HoneyExtractorBehavior.operate` |
+| steel twin | `euCost` **2** (steam), multiplier **1** (200 mB), 16-bucket steam input + honey output tanks | `SteamFluidHarvestingMachineBlockEntity`, `HoneyExtractorBehavior.STEEL` |
+
+Inputs named by the rule: the honey fluid (`extended_industrialization:honey`), a
+`minecraft:beehive`/`bee_nest` neighbour with its `honey_level` state, FE energy, and the facing.
+The jar's extractor recipes are craft/assembler only (MI components); the operation rule above is
+runtime-generated, not a data file. Upstream defect kept out of the port: the level drops before
+the tank room is measured, so a full tank eats a level for nothing (see `notes.md`).

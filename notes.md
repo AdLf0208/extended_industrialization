@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–5 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning)
+# Extended Industrialization → Horizon, slices 1–6 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–5 implemented and verified in game**.
+Status: **slices 1–6 implemented and verified in game**.
 
 - **Slice 5 — honey canning** (`0.1.4`, pin `11cd443`): `extended_industrialization:honey` is
   declared as a tank-only fluid exactly as steam and distilled water are. The jar's two honey
@@ -33,6 +33,20 @@ Status: **slices 1–5 implemented and verified in game**.
   consumed, then emptying returns the glass bottle and 250 mB to tank 1; the water pair and
   both distilled-water phases run green in the same leg. `SELFTEST=honey` inverts the
   honey-bottle assertion (`EXIT:1`).
+
+- **Slice 6 — the electric honey extractor** (`0.1.5`, pin `11cd443`): one block,
+  `extended_industrialization:electric_honey_extractor` (the jar's `electric` fluid-harvesting
+  machine): a 32,000 FE insert-only buffer, one 32,000 mB tank locked to honey output, no item
+  slots. Its rule is upstream's runtime-generated one (`HoneyExtractorBehavior.ELECTRIC` +
+  `FluidHarvestingMachineBlockEntity.tick`): with a beehive block entity in the facing direction
+  it pays 4 EU a tick, and every 100 paid ticks takes one `honey_level` off the hive for
+  `2 × 1000 / 5 = 400` mB of `extended_industrialization:honey`. The facing comes from the block's
+  own `facing` state (the block rides the vanilla `furnace` template, which is what gives it one);
+  the level is read and written with `block_property`/`set_block_property`, the block entity
+  staying. Proved in game: a hive at level 3 with exactly 400 EU in the buffer gives 400 mB and
+  drops to level 2 (read off the hive block itself), the honey leaves through the fluid
+  capability; a hive-less control facing stone spends nothing. `SELFTEST=extractor` inverts it
+  (`EXIT:1`). The steel (steam) extractor is not ported; see the gaps.
 
 - **Slice 4 — distilled water** (`0.1.3`, pin `11cd443`): `extended_industrialization:distilled_water`
   is declared as a tank-only fluid exactly as steam was. The `/extended_industrialization fluid`
@@ -217,6 +231,35 @@ calcification) is shipped and proven in game. It also **corrects the 0.1.1 note*
 tank-only fluid could not be registered; the distilled-water half of slice 2 is expressible and is
 the next slice's first candidate (below).
 
+## What slice 6 is (the electric honey extractor)
+
+`extended_industrialization:electric_honey_extractor`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java`, `ElectricFluidHarvestingMachineBlockEntity` +
+`HoneyExtractorBehavior.ELECTRIC` + `FluidHarvestingMachineBlockEntity.tick`):
+
+- a **32,000 FE buffer** (`new EnergyComponent(this, 3200)`, insertable on LV cables only —
+  `buildInsertable((tier) -> tier == CableTier.LV)`), so any face fills it and nothing drains it;
+- **one 32,000 mB tank**, `ConfigurableFluidStack.lockedOutputSlot(32 * BUCKET_VOLUME, honey)`:
+  output only, no fill, and **no item slots at all** (`MIInventory` over empty item stacks);
+- **the rule**: a `BeehiveBlockEntity` in the block the machine faces (`orientation`'s facing
+  direction) makes `canOperate` true; then each tick consumes `euCost` = **4 EU** (the behaviour's
+  `consumeEu`), and every **100** paid ticks `operate()` runs: a `honey_level` above 0 is dropped
+  by one and `min(multiplier 2 × 1000 / 5, remaining space)` = **400 mB** of honey goes into the
+  tank. `pumpingTicks` is saved upstream; so is it here. A level-0 hive is pumped for the full
+  100 ticks and gives nothing (`canOperate` asks only for a hive), and pumping ticks are kept
+  while unpowered.
+- the **redstone control** upstream wraps the tick (`RedstoneControlComponent`, default ignore)
+  is not ported, as for the panels: the extractor runs whenever powered. Its fluid auto-extract
+  is likewise left to the fluid capability, which is the automation path.
+
+Every input the rule names is carryable at `11cd443` (checked before writing code): the honey
+fluid is this package's own declared tank-only fluid (slice 5); the neighbour test is a block
+read (`level.block` + `level.block_property(host, pos, "honey_level")`) and the write is
+`host.set_block_property(pos, "honey_level", …)`, whose contract keeps the block entity; the
+facing is the block's own `facing` property, which the `minecraft:furnace` template supplies
+(the canning machine's `iron_block` template has none, so the extractor's block data rides the
+furnace template at the jar's hardness 4.0 / resistance 6.0). No `blocked(<symbol>)` was needed.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -233,6 +276,9 @@ the next slice's first candidate (below).
 | `block_use_item_on` (`use_item_on`, v1) | `BoilerBlock::use_item_on` | A boiler's axe right-click: resets its calcification and consumes the click. |
 | `block_entity_fluids` (54) | `declare_boiler` | The boiler's two tier-sized tanks (slice 3). |
 | `FluidsRegistrar::declare_fluid` (registration, not a hook) | `declare` | `extended_industrialization:steam` (the boilers' output), `…:distilled_water` (slice 4) and `…:honey` (slice 5), the tank-only fluids in this namespace. |
+| `block_entity_fluids` (54) | `declare_extractor` | The extractor's one 32,000 mB honey tank, output only (slice 6). |
+| `block_entity_energy` (142) | `declare_extractor` | The extractor's 32,000 FE insert-only buffer (slice 6). |
+| `block_entity_tick` (17) | `ExtractorPart::block_entity_tick` | One pumping tick: pay 4 EU with a hive in front, harvest at 100 (slice 6). |
 
 **11 hooks/registration calls, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -303,6 +349,16 @@ Slice 2 adds `data/extended_industrialization/horizon/item/{lv,mv,hv}_photovolta
 `c:plates/silver`, none of which this campaign's MI port registers, so a carried recipe would drop
 at load. Blocks and cells are obtainable from the creative tab.
 
+Slice 6 adds the extractor: its block data on the `minecraft:furnace` template (hardness 4.0,
+resistance 6.0, right tool — the template is what carries the `facing` property the rule reads),
+blockstate, a port-authored block model (the LV casing cube with the jar's `honey_extractor`
+front/side overlays as thin outer quads; the jar's own `overlay_front{,_active}` and
+`overlay_side{,_active}` textures, **1,083 B, byte-identical** — MIT), item model and definition,
+the 26.3-shaped self-drop loot table, creative-tab entry, lang keys, and the block's entry in the
+`mineable/pickaxe` and `needs_stone_tool` tags. Its craft/assembler recipes are **not carried**:
+they name `modern_industrialization:analog_circuit`, `basic_machine_hull`, `pump`, `tin_rotor`,
+`tin_cable` and `c:glass_blocks`, none of which this campaign's MI port registers.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -336,7 +392,12 @@ at load. Blocks and cells are obtainable from the creative tab.
 | **the boilers' three recipes** (bronze craft, steel craft, steel upgrade) | **not carried** — they name `modern_industrialization:fire_clay_bricks`, `bronze_boiler`, `steel_boiler`, `steel_upgrade`, `c:plates/silver` and `c:glass_blocks`, none of which this campaign's MI port registers; the creative tab is the entry point, as for slices 1–2 |
 | **the solar panel's auto-output and redstone control** | **not ported** — upstream pushes FE to neighbours (`EnergyHelper.autoOutput`) and reads a redstone control component; this slice publishes the extract capability instead (the automation path) and runs regardless of a signal (upstream's default is ignore) |
 | bending machine, alloy smelter (data recipes) | **not ported** — their recipes need MI plates/ingots the campaign's MI port does not register |
-| composter, brewery, honey extractor (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence, honey) and its own recipe type; the boilers moved out of this row in slice 3 and the canning machine's honey moved out in slice 5 (the honey extractor's operation recipes are runtime-generated, not files in the jar) |
+| **the electric honey extractor** (the block) | **tested** (slice 6, `0.1.5` at `11cd443`) — placed facing east beside a `minecraft:beehive[honey_level=3]`; the readout sees `hive 3`; breaking it with a stone pickaxe drops its own item (26.3 loot, `drops:{…electric_honey_extractor:1}`), and an unmodded game answers `Unknown block` for it |
+| **the extractor's generated rule** (100 ticks × 4 EU → one level → 400 mB) | **tested** (slice 6) — with exactly 4,000 FE in the buffer the run ends at `honey 400/32000 mB`, `0/32000 FE`, the hive block itself reading `honey_level=2`; the 400 mB then leaves tank 0 through the fluid capability (`Extracted 400 mB of extended_industrialization:honey from tank 0.`). Unit-tested (`the_extractor_pumps_100_ticks_then_takes_one_honey_level`, `the_extractor_spends_nothing_without_a_hive_in_front`, `the_extractor_pumps_a_dry_hive_but_takes_nothing_from_it`, `a_full_tank_keeps_the_honey_level`, `the_extractor_holds_its_pumping_ticks_while_unpowered`, `the_hive_sits_in_the_facing_direction_only`) |
+| **the extractor's hive-less control** | **tested** — a fully powered extractor facing plain stone reads `hive none`, banks 0 pumping ticks, holds 32,000 FE and harvests 0 mB after 40 ticks |
+| **the extractor's tank and buffer** | **tested** — the tank is declared output-only (32,000 mB; `the_extractors_tank_is_32_buckets_of_honey_and_only_gives`), the buffer insert-only at 32,000 FE; `energy 4000` sets it through the command and the harvest spends exactly that |
+| the steel honey extractor | **not ported** — the steam twin of slice 6 (2 EU of steam a tick, 200 mB a harvest, a steam input tank beside the honey output); see Next slice |
+| composter, brewery (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence) and its own recipe type, on the fluid-harvesting framework slice 6 now proves for honey; the boilers moved out of this row in slice 3, the canning machine's honey in slice 5 and the electric honey extractor in slice 6 |
 | farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
@@ -372,6 +433,14 @@ pickaxe, asserting its own item in `drops`.
 e2e breaks both and asserts each drops its own item. `ports/tools/check_261_dialect.py` reports
 **6** recipe/loot files, every one in the 26.3 dialect, and every `requires_tool` block has a
 mineable tag.
+
+**The extractor eats a honey level a full tank never pays for.** `HoneyExtractorBehavior.operate()`
+drops the hive's `honey_level` by one **before** measuring the tank's remaining space
+(`min(multiplier × 1000 / 5, fluidStack.getRemainingSpace())`), so a full (or nearly full) tank
+collects little or nothing while the level is already gone. The port fixes it minimally: the
+level is taken only when the whole 400 mB fits, so a full tank costs the pumping ticks upstream
+charges anyway but never the hive's honey (`a_full_tank_keeps_the_honey_level`). A user notices
+only in the case upstream loses honey. Worth an upstream report at the next pack bump.
 
 ## Deviations and gaps (slices 1–3)
 
@@ -412,10 +481,29 @@ mineable tag.
 16. **No GUI, no `active` model state, no orientation** on the boilers: the readout and the tanks are
     the interface.
 
+17. **The extractor has no redstone control and no fluid auto-extract** (upstream's
+    `RedstoneControlComponent`, default ignore, and `autoExtractFluids` in the facing direction):
+    it runs whenever a hive is in front and powered, and a pipe drains its tank through the fluid
+    capability instead.
+18. **The extractor's model is not directional**: the port-authored cube carries the front overlay
+    on its north face and the side overlay on its east face, while the machine's working direction
+    is its `facing` state. The behaviour follows `facing`; only the picture does not rotate.
+19. **No crafting recipes** for the extractor (see Content): the creative tab is the entry point.
+20. **The steel honey extractor is not ported** (the steam twin); neither is the waste collector
+    that shares its machine class.
+
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.5 (slice 6, pin `11cd443`)**: `extended_industrialization:electric_honey_extractor` — a
+  32,000 FE insert-only buffer, one 32,000 mB honey tank (output only), no item slots, on the
+  `minecraft:furnace` template so its `facing` state names the hive it works. The runtime rule
+  (upstream's generated one): 4 EU a tick with a beehive in front, and every 100 paid ticks one
+  `honey_level` for 400 mB of honey — the level taken only when the whole amount fits (the
+  full-tank defect above). Proved in game: level 3 → 2 read off the hive block, 400 mB in the
+  tank for exactly 400 EU spent, the honey out through the fluid capability; a hive-less powered
+  control spends and harvests nothing. `SELFTEST=extractor` inverts the harvest (`EXIT:1`).
 - **0.1.4 (slice 5, pin `11cd443`)**: `extended_industrialization:honey` declared (`declare_fluid`)
   alongside steam and distilled water; the jar's two honey canning rows join the pure runtime
   table (glass bottle + 250 mB honey → honey bottle; honey bottle → glass bottle + 250 mB, both
@@ -446,6 +534,39 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.5 (the electric honey extractor, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` with the seven extractor rule tests and the tank/buffer declaration test, no implementation | compile failed, `E0425`/`E0405` ×25 (`EXTRACTOR_*`/`hive_pos`/`extractor_tanks` not found), exit 101 (`extractor-0.1.5/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **92 passed** (was 84), 0 failed, exit 0 (`extractor-0.1.5/sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`extractor-0.1.5/sdk-clippy.log`) |
+| format | `cargo fmt --check` | exit 0 (`extractor-0.1.5/sdk-fmt.log`) |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` | **97,378 B**, SHA-256 `8b0c882862044e7caace9938ba5b1613f9ae7419a63f8bf7b0c7c2d412434fc2` (91 entries, no packed `Cargo.lock`; rebuilt after the tag fix below and again for the manifest's slice-6 sentence) (`extractor-0.1.5/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.5 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `97378 bytes, SHA-256 8b0c8828…` (`extractor-0.1.5/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`extractor-0.1.5/sdk-fits.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | `native-11cd443-22c96e0b54d7` (`extractor-0.1.5/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3/0.1.4) | **PASS** + `EXIT:0` (`extractor-0.1.5/e2e-0.1.5-default.log`); the honey-canning pair and both distilled phases run green in the same leg |
+| counterfactual | `SELFTEST=extractor tools/e2e.sh` | `FAIL: SELFTEST: the extractor harvested 400 mB of honey and dropped the hive to level 2, so the assertion is alive` + `EXIT:1` (`extractor-0.1.5/e2e-0.1.5-selftest-extractor.log`) |
+
+Extractor lines quoted from `e2e-0.1.5-default.log`:
+
+```
+  control extractor after 40 powered ticks facing stone: … honey 0/32000 mB of extended_industrialization:honey, 32000/32000 FE (3200 EU), pumping 0/100, hive none, facing east, active no, t=669
+  hive state: minecraft:beehive[facing=west,honey_level=3]
+  fresh extractor: … honey 0/32000 mB …, hive 3, facing east, active no, t=688
+  after the pumping run: … honey 400/32000 mB of extended_industrialization:honey, 0/32000 FE (0 EU), pumping 0/100, hive 2, facing east, active no, t=798
+  hive honey_level after the harvest: 2
+  fluiddrain: Extracted 400 mB of extended_industrialization:honey from tank 0.
+  break electric_honey_extractor at 2,100,0: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_honey_extractor":1},…,"ticks":35}
+```
+
+One harness defect only the first game leg found, fixed in the port's tags (not the harness): the
+extractor was missing from `mineable/pickaxe` and `needs_stone_tool`, so a stone pickaxe mined it
+in 406 ticks as the wrong tool and `requires_tool` dropped nothing (`drops:{}`); with both tag
+entries the same break takes 35 ticks and drops the block. The first leg's log is overwritten by
+the green rerun on the rebuilt package; the failure and its cause are recorded here.
 
 ### Ladder — 0.1.4 (honey canning, pin `11cd443`)
 
@@ -664,16 +785,18 @@ port's own counter.
 
 ## Next slice
 
-**The electric honey extractor** is the next candidate, from the coverage row "composter, brewery,
-honey extractor (data recipes) — `blocked(mod-fluid-tank)`": slice 5 declared
-`extended_industrialization:honey` and proved a mod fluid can be filled into, moved by and drained
-from a real tank, which is the extractor's fluid half. The jar carries only the extractor's
-craft/assembler recipes (its operation recipes are runtime-generated, like the canning machine's
-generated families), so the slice starts with upstream source analysis of the generated rule and
-stops `blocked(<symbol>)` if it names a fluid or item this pin cannot carry. Why it fits the
-`machines` tier: it is the same single-block-electric shape as the canning machine (buffer, slots,
-tanks, capability readouts), with the extractor's own tick rules in the pure runtime. The in-game
-assertion that would prove it, in one leg: place the extractor, fill its input through the
-container/fluid capabilities per the generated rule, run it to completion and assert the parsed
-output tank/slot counts before and after with the input consumed; a run with no input/FE makes
-nothing. `SELFTEST=extractor` would invert the output assertion to `FAIL`/`EXIT:1`.
+**The steel honey extractor** (`extended_industrialization:steel_honey_extractor`), from the
+coverage row above and the same upstream files slice 6 read: it is the steam twin of the machine
+just ported — `SteamFluidHarvestingMachineBlockEntity` with the **steel** tier, `euCost` **2 EU of
+steam a tick** (not FE), `HoneyExtractorBehavior.STEEL` (multiplier **1**, so **200 mB** a honey
+level per 100 pumping ticks), one 16,000 mB **steam input** tank locked to
+`extended_industrialization:steam` (already declared) beside the 16,000 mB honey output. Every
+input is carryable at `11cd443` for the reasons slice 6 recorded, plus the steam declaration
+slice 3 proved. Why it fits the `machines` tier: it is slices 3 + 6 composed — a second tank and
+a steam draw on the extractor's own tick — and the composter and brewery behind it share the same
+fluid-harvesting framework. The in-game assertion, in one leg: place the steel extractor facing
+a beehive at `honey_level=3`, fill its steam tank through the fluid capability, and assert parsed
+readouts — after 100 ticks the steam tank is down exactly 200 mB (2 EU/t × 100, at 1 mB = 1 EU),
+the honey tank holds 200 mB, and the hive block reads `honey_level=2`; a steam-less control
+harvests nothing. `SELFTEST=extractor` (extended to the steel machine) inverts the honey
+assertion to `FAIL`/`EXIT:1`.

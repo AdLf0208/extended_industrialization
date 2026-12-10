@@ -19,10 +19,12 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, CAPACITY_FE, Calcification, Canning,
-    CellInSlot, CellSpec, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID,
+    BEEHIVE_IDS, BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, CAPACITY_FE, Calcification,
+    Canning, CellInSlot, CellSpec, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB,
+    Extractor, ExtractorPorts, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID,
     OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE,
-    STEAM, Saved, Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, panel, recipe,
+    STEAM, Saved, Sky, Status, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, hive_pos,
+    panel, recipe,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -76,6 +78,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     for spec in BOILERS {
         declare_boiler(r, spec);
     }
+    declare_extractor(r);
 }
 
 /// The tank-only fluids this package declares, as the paths `declare_fluid` takes (the registrar
@@ -847,6 +850,223 @@ fn boiler_line(
 }
 
 // ---------------------------------------------------------------------------
+// The electric honey extractor (slice 6)
+// ---------------------------------------------------------------------------
+
+/// The extractor's block entity type name; like the machine's, it must not equal the block's
+/// path or the host skips the entity it should create.
+const EXTRACTOR_ENTITY_TYPE: &str = "electric_honey_extractor_block_entity";
+/// The extractor block's path (`electric_honey_extractor`).
+const EXTRACTOR_PATH: &str = "electric_honey_extractor";
+
+/// One electric honey extractor (`EIMachines.java`'s `electric_honey_extractor` builder): a block
+/// entity type of its own, one locked honey output tank of 32 buckets and the LV insert-only
+/// buffer. It has no item slots upstream, so it declares no container.
+fn declare_extractor(r: &mut dyn Registrar) {
+    let block = r.block_key(EXTRACTOR_ID);
+    let kind = r
+        .block_entity_type(EXTRACTOR_ENTITY_TYPE)
+        .blocks(&[EXTRACTOR_PATH])
+        .build();
+    let _ = r.block_entity_part(&kind, ExtractorPart);
+    r.block_fluids(&block, extractor_tanks());
+    r.block_energy(&block, extractor_battery());
+}
+
+/// The extractor's one tank: `ConfigurableFluidStack.lockedOutputSlot(32 buckets, honey)`, an
+/// output only, on every face.
+fn extractor_tanks() -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = vec![EXTRACTOR_TANK_MB];
+    tanks.faces = array::from_fn(|_| vec![0]);
+    tanks.inputs = Vec::new();
+    tanks.outputs = vec![0];
+    tanks
+}
+
+/// The extractor's buffer: `new EnergyComponent(this, 3200)` behind `buildInsertable` for LV
+/// cables, so 32,000 FE that any face fills and nothing drains.
+fn extractor_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: EXTRACTOR_CAPACITY_FE,
+        max_insert: EXTRACTOR_CAPACITY_FE,
+        max_extract: 0,
+        insert_faces: [true; 6],
+        extract_faces: [false; 6],
+    }
+}
+
+/// The tank and the hive as [`ExtractorPorts`] sees them: the tank is updated in memory, and a
+/// harvested level is recorded here and written to the hive's block state once, after the tick.
+struct ExtractorView {
+    tank: Tank,
+    hive_level: Option<i32>,
+    harvested_level: Option<i32>,
+}
+
+impl ExtractorPorts for ExtractorView {
+    fn hive_level(&self) -> Option<i32> {
+        self.hive_level
+    }
+
+    fn set_hive_level(&mut self, level: i32) -> bool {
+        if self.hive_level.is_some() {
+            self.harvested_level = Some(level);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn honey_room(&self) -> i32 {
+        match self.tank.fluid.as_deref() {
+            Some(fluid) if fluid != HONEY => 0,
+            _ => (EXTRACTOR_TANK_MB - self.tank.amount).max(0),
+        }
+    }
+
+    fn put_honey(&mut self, amount: i32) -> i32 {
+        add_to_tank(&mut self.tank, HONEY, amount, EXTRACTOR_TANK_MB)
+    }
+}
+
+/// The extractor's facing and the honey level of the hive it touches, when the block in front
+/// of it is a beehive or bee nest (`getHive`'s `BeehiveBlockEntity` test, read off the block
+/// state the pin exposes).
+fn hive_at(
+    host: &dyn Host,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+) -> (Option<String>, Option<i32>) {
+    let facing = level.block_property(host, pos, "facing");
+    let level_at = facing
+        .as_deref()
+        .and_then(|facing| hive_pos(pos, facing))
+        .and_then(|hive| {
+            let id = level.block(host, hive)?.id(host);
+            BEEHIVE_IDS
+                .contains(&id.as_str())
+                .then(|| level.block_property(host, hive, "honey_level"))
+                .flatten()
+        })
+        .and_then(|text| text.parse::<i32>().ok());
+    (facing, level_at)
+}
+
+/// An electric honey extractor's block-entity Part: upstream's `FluidHarvestingMachineBlockEntity`
+/// tick with `HoneyExtractorBehavior.ELECTRIC`.
+struct ExtractorPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for ExtractorPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ExtractorPart {
+    /// A fresh extractor starts with an empty buffer and no pumping ticks banked.
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    /// An extractor ticks on the server (`EntityBlock.getTicker`).
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    /// One tick: with a hive in front (in the facing direction), pay 4 EU; at 100 paid ticks
+    /// take one honey level off the hive and put 400 mB of honey in the tank.
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let before = Extractor::from_saved(
+            be_int(&fields.nbt, "energy"),
+            be_int(&fields.nbt, "pumpingTicks"),
+        );
+        let before_tank = read_panel_tank(&fields.nbt);
+        let facing = level.block_property(base, pos, "facing");
+        let (_, hive_level) = hive_at(base, level, pos);
+        let hive = facing.as_deref().and_then(|facing| hive_pos(pos, facing));
+        let mut after = before;
+        let mut view = ExtractorView {
+            tank: before_tank.clone(),
+            hive_level,
+            harvested_level: None,
+        };
+        let _tick = after.tick(&mut view);
+        if let (Some(hive), Some(new_level)) = (hive, view.harvested_level) {
+            // `operate()`'s `setBlock(hive, HONEY_LEVEL, level - 1)`; the block entity stays.
+            host.set_block_property(hive, "honey_level", &new_level.to_string());
+        }
+        if after != before || view.tank != before_tank {
+            set_be_int(&mut fields.nbt, "energy", after.energy);
+            set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
+            write_panel_tank(&mut fields.nbt, &view.tank);
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The extractor at `pos`, when the block there is the electric honey extractor, and the block
+/// entity behind it.
+fn extractor_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<BlockEntityRef> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    if id != EXTRACTOR_ID {
+        return None;
+    }
+    host.block_entity(level, pos)
+}
+
+/// An extractor's info line: its honey, its buffer, the pumping ticks banked, the hive in
+/// front and its level, and its facing.
+fn extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let tank = read_panel_tank(&nbt);
+    let extractor = Extractor::from_saved(be_int(&nbt, "energy"), be_int(&nbt, "pumpingTicks"));
+    let level = entity.level(host);
+    let (facing, hive_level) =
+        level.map_or_else(|| (None, None), |level| hive_at(host, level, pos));
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let honey_mb = match tank.fluid.as_deref() {
+        Some(HONEY) => tank.amount,
+        _ => 0,
+    };
+    let status = extractor.status(honey_mb, hive_level);
+    let hive = match status.hive_level {
+        Some(level) => level.to_string(),
+        None => "none".to_owned(),
+    };
+    Some(format!(
+        "{EXTRACTOR_ID} at {},{},{}: honey {}/{} mB of {HONEY}, {}/{} FE ({} EU), pumping {}/100, hive {hive}, facing {}, active {}, t={now}",
+        pos[0],
+        pos[1],
+        pos[2],
+        status.honey_mb,
+        EXTRACTOR_TANK_MB,
+        status.energy,
+        status.capacity_fe,
+        status.eu,
+        status.pumping_ticks,
+        facing.as_deref().unwrap_or("unknown"),
+        yes_no(status.active),
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -1368,9 +1588,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = extractor_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match extractor_line(base, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel or a solar boiler).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler or an electric honey extractor).",
     );
 }
 
@@ -1384,21 +1612,30 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     };
-    let Some(entity) = machine_at(host, command, pos) else {
+    let base: &dyn Host = host;
+    let (entity, after) = if let Some(entity) = machine_at(base, command, pos) {
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut machine = state(&nbt);
+        machine.energy = 0;
+        (entity, machine.insert_fe(amount.max(0)))
+    } else if let Some(entity) = extractor_at(base, command, pos) {
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut extractor = Extractor::from_saved(be_int(&nbt, "energy"), 0);
+        extractor.energy = 0;
+        (entity, extractor.insert_fe(amount.max(0)))
+    } else {
         say(
             host,
-            "That block entity is not an electric canning machine; nothing was changed.",
+            "That block entity is not an electric canning machine or an electric honey extractor; nothing was changed.",
         );
         return;
     };
-    let base: &dyn Host = host;
-    let Some(nbt) = entity.data(base) else {
-        say(host, "No block entity there.");
-        return;
-    };
-    let mut machine = state(&nbt);
-    machine.energy = 0;
-    let after = machine.insert_fe(amount.max(0));
     let mut patch = Compound::new();
     set_be_int(&mut patch, "energy", after);
     if entity.merge_data(host, patch).is_err() {
@@ -1690,6 +1927,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
     if machine_at(base, command, pos).is_none()
         && panel_at(base, command, pos).is_none()
         && boiler_at(base, command, pos).is_none()
+        && extractor_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -1746,11 +1984,17 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     };
-    let ours = {
+    let (ours, tank_index) = {
         let base: &dyn Host = host;
-        machine_at(base, command, pos).is_some()
-            || panel_at(base, command, pos).is_some()
-            || boiler_at(base, command, pos).is_some()
+        let extractor = extractor_at(base, command, pos).is_some();
+        (
+            machine_at(base, command, pos).is_some()
+                || panel_at(base, command, pos).is_some()
+                || boiler_at(base, command, pos).is_some()
+                || extractor,
+            // The extractor's honey tank is its only tank; every other machine drains tank 1.
+            if extractor { 0 } else { OUTPUT_TANK },
+        )
     };
     if !ours {
         say(
@@ -1770,22 +2014,22 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     };
-    let Some(resource) = tanks.resource(host, OUTPUT_TANK) else {
+    let Some(resource) = tanks.resource(host, tank_index) else {
         say(host, "The output tank is empty; nothing was extracted.");
         return;
     };
     let name = fluid_name(&*host, &resource);
     let want = u32::try_from(amount.max(0)).unwrap_or(0);
-    let available = tanks.amount(host, OUTPUT_TANK);
+    let available = tanks.amount(host, tank_index);
     let asked = want.min(available);
     let got = host
         .transaction(|host, tx| {
-            Ok::<u32, ()>(tanks.extract(host, tx, OUTPUT_TANK, &resource, asked))
+            Ok::<u32, ()>(tanks.extract(host, tx, tank_index, &resource, asked))
         })
         .unwrap_or(0);
     say(
         host,
-        format!("Extracted {got} mB of {name} from tank {OUTPUT_TANK}."),
+        format!("Extracted {got} mB of {name} from tank {tank_index}."),
     );
 }
 
@@ -2227,6 +2471,22 @@ mod tests {
         assert_eq!(face_of("north"), Some(Direction::North));
         assert_eq!(face_of("east"), Some(Direction::East));
         assert_eq!(face_of("sideways"), None);
+    }
+
+    #[test]
+    fn the_extractors_tank_is_32_buckets_of_honey_and_only_gives() {
+        let tanks = extractor_tanks();
+        assert_eq!(tanks.tanks, vec![32_000], "32 * FluidType.BUCKET_VOLUME");
+        assert!(tanks.inputs.is_empty(), "a locked output takes no fill");
+        assert_eq!(tanks.outputs, vec![0]);
+        assert_eq!(tanks.faces.len(), 6);
+        for face in &tanks.faces {
+            assert_eq!(face, &vec![0]);
+        }
+        let battery = extractor_battery();
+        assert_eq!(battery.capacity, 32_000, "3200 EU behind buildInsertable");
+        assert_eq!(battery.max_insert, 32_000);
+        assert_eq!(battery.max_extract, 0);
     }
 
     #[test]

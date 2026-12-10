@@ -62,7 +62,7 @@ ports/tools/launcher-game.sh run extended_industrialization
 
 The GUIs, the canning machine's runtime-generated recipes (canned food and every bucket), the
 bending machine and alloy smelter (their recipes need Modern Industrialization items), the
-composter, brewery and honey extractor, the multiblocks, the tesla network, the tools and armour,
+composter, brewery and steel honey extractor, the multiblocks, the tesla network, the tools and armour,
 and every crafting recipe. See [`notes.md`](notes.md) for the full coverage table and the reasons.
 
 ## Licence

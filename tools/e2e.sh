@@ -75,6 +75,13 @@
 # electric tier for exactly 400 EU and on steel for exactly 400 mB of steam, where a
 # steam-less control runs nothing. SELFTEST=brewery flips the awkward-potion assertion.
 #
+# Waste collectors (slice 10): an animal standing over the collector is its source (one
+# counted, however many stand there); 300 paid ticks — the electric tier's 4 EU/t for exactly
+# 12,000 FE, steel's 2 mB of steam a tick for exactly 600 mB, bronze's 1 mB a tick for exactly
+# 300 mB — harvest 2,000 / 1,000 / 500 mB of manure into the output tank, out through the
+# fluid capability. A powered source-less electric collector and a steam-less steel collector
+# with an animal over it spend and harvest nothing. SELFTEST=waste flips the electric harvest.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -235,6 +242,12 @@ essence_in_of() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:bla
 panel_distilled_of() { sed -nE 's/.*water distilled water ([0-9]+) mB.*/\1/p' <<<"$1"; }
 # distilled_water_of LINE: the millibuckets of distilled water in a boiler's input tank.
 distilled_water_of() { sed -nE 's/.*water ([0-9]+) mB of extended_industrialization:distilled_water.*/\1/p' <<<"$1"; }
+# waste_manure_of LINE: the millibuckets of manure in a waste collector's output tank.
+waste_manure_of() { sed -nE 's/.*manure ([0-9]+)\/[0-9]+ mB of extended_industrialization:manure.*/\1/p' <<<"$1"; }
+# waste_pumping_of LINE: a waste collector's banked pumping ticks.
+waste_pumping_of() { sed -nE 's/.*pumping ([0-9]+)\/[0-9]+, animals.*/\1/p' <<<"$1"; }
+# animals_of LINE: the animals counted over a waste collector.
+animals_of() { sed -nE 's/.*animals ([0-9]+),.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -330,7 +343,10 @@ control() {
               extended_industrialization:steel_composter \
               extended_industrialization:electric_composter \
               extended_industrialization:steel_brewery \
-              extended_industrialization:electric_brewery; do
+              extended_industrialization:electric_brewery \
+              extended_industrialization:bronze_waste_collector \
+              extended_industrialization:steel_waste_collector \
+              extended_industrialization:electric_waste_collector; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -1553,6 +1569,193 @@ echo "  after the steel brewing run: $line"
     || fail "the steel run did not spend exactly 400 mB of steam: $line"
 echo "  400 mB of steam + 1 mB of essence brewed 4 awkward potions on steel, parsed steam 400 -> 0"
 
+echo "== the waste collectors: an animal over the collector is harvested for manure =="
+# WasteCollectorBehavior counts Animal entities in the column over the machine (y+1..y+4,
+# capped at one); 300 paid ticks at the tier's euCost harvest multiplier * 500 mB of manure.
+# A NoAI cow standing on the collector is that animal.
+ELW=0; STW=1; BRW=2; WZ=6
+ctl command "setblock $ELW 100 $WZ extended_industrialization:electric_waste_collector" >/dev/null
+ctl wait 6
+got=$(ctl block "$ELW" 100 "$WZ" | jq -r '.name // .block // empty')
+echo "  block($ELW,100,$WZ) = $got"
+[ "$got" = "extended_industrialization:electric_waste_collector" ] \
+    || fail "expected extended_industrialization:electric_waste_collector at $ELW,100,$WZ, got '$got'"
+line=$(info "$ELW" 100 "$WZ")
+echo "  fresh electric waste collector: $line"
+[ "$(waste_manure_of "$line")" = 0 ] || fail "a fresh electric waste collector holds manure: $line"
+[ "$(extractor_fe_of "$line")" = 0 ] || fail "a fresh electric waste collector holds FE: $line"
+[ "$(animals_of "$line")" = 0 ] || fail "air over a fresh collector counted as an animal: $line"
+# The source-less control: exactly one cycle's FE (4 EU x 300) and no animal over it.
+say "extended_industrialization energy 12000 $ELW 100 $WZ"
+REPLY=$(wait_chat "Energy set to 12000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 12000 FE." ] \
+    || fail "the electric waste collector's buffer did not take 12,000 FE: $REPLY"
+say "extended_industrialization fluid 100 $ELW 100 $WZ manure"
+REPLY=$(wait_chat "has no fluid input")
+echo "  fluid manure on the electric waste collector: $REPLY"
+[ -n "$REPLY" ] || fail "the electric waste collector accepted a fluid fill"
+ctl wait 40
+line=$(info "$ELW" 100 "$WZ")
+echo "  source-less electric waste collector after 40 powered ticks: $line"
+[ "$(extractor_fe_of "$line")" = 12000 ] || fail "the source-less collector spent FE: $line"
+[ "$(waste_manure_of "$line")" = 0 ] || fail "the source-less collector harvested manure: $line"
+[ "$(waste_pumping_of "$line")" = 0 ] || fail "the source-less collector banked pumping ticks: $line"
+echo "  the source-less control harvested nothing and spent nothing"
+REPLY=$(ctl command "summon minecraft:cow $ELW.5 101 $WZ.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon cow over the electric collector: $REPLY"
+ctl wait 6
+line=$(info "$ELW" 100 "$WZ")
+echo "  electric waste collector with a cow over it: $line"
+[ "$(animals_of "$line")" = 1 ] || fail "the cow over the collector was not counted as one animal: $line"
+WASTE_HARVESTED=0
+for _ in $(seq 1 60); do
+    line=$(info "$ELW" 100 "$WZ")
+    if [ "$(waste_manure_of "$line")" = 2000 ]; then
+        WASTE_HARVESTED=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the electric pumping run: $line"
+if [ "$SELFTEST" = waste ]; then
+    # The flipped assertion: it says the collector harvested nothing, which the run disproves.
+    [ "$WASTE_HARVESTED" = 0 ] \
+        || fail "SELFTEST: the electric waste collector harvested 2000 mB of manure for exactly 12000 FE spent, so the assertion is alive"
+fi
+[ "$WASTE_HARVESTED" = 1 ] || fail "the electric waste collector harvested no manure in 300 pumping ticks: $line"
+[ "$(extractor_fe_of "$line")" = 0 ] \
+    || fail "the electric harvest did not spend exactly 12000 FE (4 EU x 300): $line"
+[ "$(waste_pumping_of "$line")" = 0 ] || fail "the electric pump did not restart: $line"
+echo "  one animal over the electric collector gave 2000 mB of manure for exactly 12000 FE spent (parsed FE 12000 -> 0)"
+say "extended_industrialization fluiddrain 2000 $ELW 100 $WZ up"
+REPLY=$(wait_chat "Extracted 2000 mB of extended_industrialization:manure from tank 0.")
+echo "  fluiddrain: $REPLY"
+[ "$REPLY" = "Extracted 2000 mB of extended_industrialization:manure from tank 0." ] \
+    || fail "the harvested manure did not leave through the fluid capability: $REPLY"
+line=$(info "$ELW" 100 "$WZ")
+echo "  electric waste collector after the drain: $line"
+[ "$(waste_manure_of "$line")" = 0 ] || fail "the electric collector's tank still holds manure: $line"
+echo "  the harvested manure left tank 0 through the fluid capability"
+
+echo "== the waste collectors: the steel tier pays steam and runs nothing without it =="
+ctl command "setblock $STW 100 $WZ extended_industrialization:steel_waste_collector" >/dev/null
+ctl wait 6
+got=$(ctl block "$STW" 100 "$WZ" | jq -r '.name // .block // empty')
+echo "  block($STW,100,$WZ) = $got"
+[ "$got" = "extended_industrialization:steel_waste_collector" ] \
+    || fail "expected extended_industrialization:steel_waste_collector at $STW,100,$WZ, got '$got'"
+line=$(info "$STW" 100 "$WZ")
+echo "  fresh steel waste collector: $line"
+[ "$(steam_capacity_of "$line")" = 16000 ] \
+    || fail "the steel waste collector's steam tank is not 16,000 mB: $line"
+REPLY=$(ctl command "summon minecraft:cow $STW.5 101 $WZ.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon cow over the steel collector: $REPLY"
+ctl wait 40
+line=$(info "$STW" 100 "$WZ")
+echo "  steam-less steel waste collector after 40 ticks with a cow over it: $line"
+[ "$(animals_of "$line")" = 1 ] || fail "the cow over the steel collector was not counted: $line"
+[ "$(steam_of "$line")" = 0 ] || fail "the steam-less steel collector invented steam: $line"
+[ "$(waste_manure_of "$line")" = 0 ] || fail "the steam-less steel collector harvested manure: $line"
+[ "$(waste_pumping_of "$line")" = 0 ] || fail "the steam-less steel collector banked pumping ticks: $line"
+echo "  the steam-less control harvested nothing and spent nothing"
+# Take the cow away, fill exactly one cycle's steam (2 mB x 300), then put the animal back:
+# the tank reads the exact cycle cost and stops dead on the harvest tick. The kill is not
+# instant at this pin (a dying cow still counted as an animal for the first ticks after a
+# fixed wait 6, banking 8 pumping ticks once the steam landed), so poll the readout until
+# no animal stands over the collector before filling.
+ctl command "kill @e[type=minecraft:cow]" >/dev/null
+for _ in $(seq 1 60); do
+    line=$(info "$STW" 100 "$WZ")
+    [ "$(animals_of "$line")" = 0 ] && break
+    ctl wait 10 >/dev/null
+done
+echo "  steel waste collector with the control cow removed: $line"
+[ "$(animals_of "$line")" = 0 ] \
+    || fail "the control cow over the steel collector was never removed: $line"
+say "extended_industrialization fluid 600 $STW 100 $WZ steam"
+REPLY=$(wait_chat "Inserted 600 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 600 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the declared steam fluid did not fill the steel waste collector: $REPLY"
+line=$(info "$STW" 100 "$WZ")
+echo "  steel waste collector after the steam fill: $line"
+STEAM_BEFORE=$(steam_of "$line")
+[ "$STEAM_BEFORE" = 600 ] || fail "the steel collector's steam tank does not hold 600 mB: $line"
+[ "$(animals_of "$line")" = 0 ] || fail "a cow still stands over the steel collector: $line"
+REPLY=$(ctl command "summon minecraft:cow $STW.5 101 $WZ.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon cow over the steel collector: $REPLY"
+ctl wait 6
+STEEL_HARVESTED=0
+for _ in $(seq 1 60); do
+    line=$(info "$STW" 100 "$WZ")
+    if [ "$(waste_manure_of "$line")" = 1000 ]; then
+        STEEL_HARVESTED=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the steel pumping run: $line"
+[ "$STEEL_HARVESTED" = 1 ] || fail "the steel waste collector harvested no manure in 300 pumping ticks: $line"
+STEAM_AFTER=$(steam_of "$line")
+echo "  steam tank: $STEAM_BEFORE -> $STEAM_AFTER mB"
+[ "$STEAM_AFTER" = 0 ] \
+    || fail "the steel harvest did not spend exactly 600 mB of steam (2 mB/t x 300): $line"
+[ $(( STEAM_BEFORE - STEAM_AFTER )) = 600 ] \
+    || fail "the parsed steam delta is not 600 mB ($STEAM_BEFORE -> $STEAM_AFTER): $line"
+[ "$(waste_pumping_of "$line")" = 0 ] || fail "the steel pump did not restart: $line"
+echo "  one animal over the steel collector gave 1000 mB of manure for exactly 600 mB of steam spent (parsed steam 600 -> 0)"
+say "extended_industrialization fluiddrain 1000 $STW 100 $WZ up"
+REPLY=$(wait_chat "Extracted 1000 mB of extended_industrialization:manure from tank 1.")
+echo "  fluiddrain: $REPLY"
+[ "$REPLY" = "Extracted 1000 mB of extended_industrialization:manure from tank 1." ] \
+    || fail "the steel-harvested manure did not leave through the fluid capability: $REPLY"
+
+echo "== the waste collectors: the bronze tier pays 1 mB a tick for 500 mB =="
+ctl command "setblock $BRW 100 $WZ extended_industrialization:bronze_waste_collector" >/dev/null
+ctl wait 6
+got=$(ctl block "$BRW" 100 "$WZ" | jq -r '.name // .block // empty')
+echo "  block($BRW,100,$WZ) = $got"
+[ "$got" = "extended_industrialization:bronze_waste_collector" ] \
+    || fail "expected extended_industrialization:bronze_waste_collector at $BRW,100,$WZ, got '$got'"
+line=$(info "$BRW" 100 "$WZ")
+echo "  fresh bronze waste collector: $line"
+[ "$(steam_capacity_of "$line")" = 8000 ] \
+    || fail "the bronze waste collector's steam tank is not 8,000 mB: $line"
+say "extended_industrialization fluid 300 $BRW 100 $WZ steam"
+REPLY=$(wait_chat "Inserted 300 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 300 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the declared steam fluid did not fill the bronze waste collector: $REPLY"
+line=$(info "$BRW" 100 "$WZ")
+echo "  bronze waste collector after the steam fill: $line"
+[ "$(steam_of "$line")" = 300 ] || fail "the bronze collector's steam tank does not hold 300 mB: $line"
+[ "$(animals_of "$line")" = 0 ] || fail "an animal already stands over the bronze collector: $line"
+REPLY=$(ctl command "summon minecraft:cow $BRW.5 101 $WZ.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon cow over the bronze collector: $REPLY"
+ctl wait 6
+BRONZE_HARVESTED=0
+for _ in $(seq 1 60); do
+    line=$(info "$BRW" 100 "$WZ")
+    if [ "$(waste_manure_of "$line")" = 500 ]; then
+        BRONZE_HARVESTED=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the bronze pumping run: $line"
+[ "$BRONZE_HARVESTED" = 1 ] || fail "the bronze waste collector harvested no manure in 300 pumping ticks: $line"
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the bronze harvest did not spend exactly 300 mB of steam (1 mB/t x 300): $line"
+echo "  one animal over the bronze collector gave 500 mB of manure for exactly 300 mB of steam spent (parsed steam 300 -> 0)"
+say "extended_industrialization fluiddrain 500 $BRW 100 $WZ up"
+REPLY=$(wait_chat "Extracted 500 mB of extended_industrialization:manure from tank 1.")
+echo "  fluiddrain: $REPLY"
+[ "$REPLY" = "Extracted 500 mB of extended_industrialization:manure from tank 1." ] \
+    || fail "the bronze-harvested manure did not leave through the fluid capability: $REPLY"
+ctl command "kill @e[type=minecraft:cow]" >/dev/null
+ctl wait 4
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
@@ -1652,6 +1855,19 @@ for pair in "$ELB:electric" "$STB:steel"; do
         || fail "the broken ${tier}_brewery did not drop its own item: $BROKE"
 done
 echo "  each brewery's loot table dropped one of its own item"
+for pair in "$ELW:electric" "$STW:steel" "$BRW:bronze"; do
+    x=${pair%%:*}; tier=${pair##*:}
+    ctl tp "$x.5" 100 5.5 >/dev/null
+    ctl wait 4
+    ctl look-at-block "$x" 100 "$WZ" up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$x" 100 "$WZ" 2>&1 || true)
+    echo "  break ${tier}_waste_collector at $x,100,$WZ: $BROKE"
+    jq -e --arg id "extended_industrialization:${tier}_waste_collector" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken ${tier}_waste_collector did not drop its own item: $BROKE"
+done
+echo "  each waste collector's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -1659,4 +1875,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

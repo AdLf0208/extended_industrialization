@@ -205,3 +205,28 @@ rejects a snapshot holding `count > max_stack_size` (`CountExceeded`, whole snap
 rejected — the finishing tick froze at 392/400 EU). The port's recipe slots therefore hold a
 full stack (64), and a stack put above its item's limit carries a
 `minecraft:max_stack_size` patch widening it to the slot's 64, which both validations read.
+
+## Slice 10 — the waste collectors (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the three
+blockstates/models/loot tables, the `waste_collector` top overlays, the craft/assembler/
+packer/unpacker recipe sets) and the tag source (`EIMachines.java:335-365`,
+`WasteCollectorBehavior.java`, `SteamFluidHarvestingMachineBlockEntity.java`,
+`ElectricFluidHarvestingMachineBlockEntity.java`, `FluidHarvestingMachineBlockEntity.java`):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("bronze_waste_collector", …, new SteamFluidHarvestingMachineBlockEntity(…, true, 1, WasteCollectorBehavior.BRONZE, 8 * BUCKET_VOLUME, MANURE))`, steel twin `(false, 2, STEEL, 16 * BUCKET_VOLUME, …)`, electric `(new ElectricFluidHarvestingMachineBlockEntity(…, 4, ELECTRIC, 32 * BUCKET_VOLUME, …))`; model: top overlay, active | `EIMachines.java:335-370` |
+| tanks | steam tiers: `lockedInputSlot(capacity, MIFluids.STEAM)` then `lockedOutputSlot(capacity, manure)`; electric: the one `lockedOutputSlot(capacity, manure)`, plus `new EnergyComponent(this, 3200)` insertable on LV cables; **no item slots** | the two BE classes |
+| behaviour | `WasteCollectorBehavior(m, e, 15 * 20, multiplier, range)`: BRONZE `(300, 1, 0)`, STEEL `(300, 2, 0)`, ELECTRIC `(300, 4, 0)`; `MAX_ANIMALS = 1`, `MANURE_PER_ANIMAL = 500` | `WasteCollectorBehavior.java:15-20` |
+| source rule | `canOperate()`: `animalsFound = min(countAnimalsInArea(), 1) > 0`; the area is the machine's column (`range` 0: `minY + 1` to `maxY + 3`), counting `Animal` entities — **not** a faced block (no facing read anywhere in the class) | `WasteCollectorBehavior.java:33-67` |
+| harvest | every `totalPumpingTicks` (300) paid ticks: `min((long) multiplier * MANURE_PER_ANIMAL * animalsFound, remainingSpace)` of manure — **500 / 1,000 / 2,000 mB** by tier, capped by the tank room (the operator keeps upstream's cap; unlike the extractor, no level is consumed, so slice 6's defect shape does not arise) | `WasteCollectorBehavior.java:40-53`; `FluidHarvestingMachineBlockEntity.tick:105-116` |
+| EU source | steam tiers pay `euCost` mB of steam a tick out of the input tank (1 mB = 1 EU; cycle costs **300 / 600 mB**); electric pays `euCost` EU of FE a tick out of the 3,200 EU buffer (cycle cost **1,200 EU = 12,000 FE**); an unpaid tick banks nothing, banked ticks are saved (`pumpingTicks`) | `SteamFluidHarvestingMachineBlockEntity:38-41`, `ElectricFluidHarvestingMachineBlockEntity:45-62`, base `tick:105-116` |
+| recipes | craft/assembler/packer/unpacker rows only (`recipe/machines/waste_collector/…`), naming MI components (`fluid_pipes`, `copper_rotor`, `bronze_machine_casing`, `pump`, `tin_rotor`, `basic_machine_hull`, `tin_cable`, `steel_upgrade`) — not carried, as for slices 1–9 | jar data |
+
+The operation rule above is runtime-generated behaviour, not a data file. At the pin every
+input is carryable: `manure` is this package's own declared tank-only fluid (slice 8), the
+animal count is a level entity query over the column box filtered to the pin's animal kind,
+and the tick is slices 6–7's framework at the waste parameters. The electric twin's
+`RedstoneControlComponent` and both twins' fluid auto-extract are not ported (deviation 26);
+the manure leaves through the fluid capability instead.

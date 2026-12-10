@@ -1407,6 +1407,372 @@ impl SteamExtractor {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The waste collectors (slice 10)
+// ---------------------------------------------------------------------------
+
+/// The electric waste collector's energy buffer: `new EnergyComponent(this, 3200)` EU for LV,
+/// in FE (the harvesting machines' shared buffer, slices 6–7).
+pub const WASTE_BUFFER_FE: i32 = 32_000;
+/// Ticks of pumping between harvests (`WasteCollectorBehavior`: `15 * 20`, every tier).
+pub const WASTE_PUMPING_TICKS: i32 = 300;
+/// Millibuckets of manure one animal gives a harvest (`MANURE_PER_ANIMAL`), before the tier's
+/// output multiplier.
+pub const WASTE_MANURE_PER_ANIMAL_MB: i32 = 500;
+/// The most animals one harvest counts (`MAX_ANIMALS`): a herd pays like a single animal.
+pub const WASTE_MAX_ANIMALS: i32 = 1;
+
+/// The waste collectors' three tiers (`EIMachines.java:335-365`): the bronze and steel steam
+/// machines (`SteamFluidHarvestingMachineBlockEntity`, euCost 1 and 2, both tanks 8 and 16
+/// buckets) and the electric LV twin (euCost 4 EU, one 32-bucket manure tank behind the LV
+/// buffer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WasteTier {
+    /// `bronze_waste_collector`: steam at 1 EU a tick, multiplier 1.
+    Bronze,
+    /// `steel_waste_collector`: steam at 2 EU a tick, multiplier 2.
+    Steel,
+    /// `electric_waste_collector`: 4 EU of FE a tick, multiplier 4.
+    Electric,
+}
+
+impl WasteTier {
+    /// Every tier, in registration order.
+    pub const ALL: [Self; 3] = [Self::Bronze, Self::Steel, Self::Electric];
+
+    /// The tier with this block id, if one of the three collectors carries it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+
+    /// The block id (`EIMachines.java`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Bronze => "extended_industrialization:bronze_waste_collector",
+            Self::Steel => "extended_industrialization:steel_waste_collector",
+            Self::Electric => "extended_industrialization:electric_waste_collector",
+        }
+    }
+
+    /// Whether the tier pays in steam millibuckets out of its input tank (`bronze`/`steel`)
+    /// rather than FE out of a buffer (`electric`).
+    pub const fn is_steam(self) -> bool {
+        matches!(self, Self::Bronze | Self::Steel)
+    }
+
+    /// EU the collector consumes a pumping tick: the machine's `euCost` (1, 2 and 4). On a
+    /// steam tier 1 EU is 1 mB of steam; on the electric tier it is 10 FE.
+    pub const fn eu_per_tick(self) -> i32 {
+        match self {
+            Self::Bronze => 1,
+            Self::Steel => 2,
+            Self::Electric => 4,
+        }
+    }
+
+    /// The behaviour's output multiplier (`WasteCollectorBehavior.BRONZE/STEEL/ELECTRIC`).
+    const fn multiplier(self) -> i32 {
+        match self {
+            Self::Bronze => 1,
+            Self::Steel => 2,
+            Self::Electric => 4,
+        }
+    }
+
+    /// Paid pumping ticks between harvests: `15 * 20` on every tier.
+    pub const fn pumping_ticks(self) -> i32 {
+        WASTE_PUMPING_TICKS
+    }
+
+    /// Millibuckets of manure one harvest puts in the tank with one animal counted:
+    /// `multiplier * MANURE_PER_ANIMAL * 1`, so 500, 1,000 and 2,000 mB.
+    pub const fn output_mb(self) -> i32 {
+        self.multiplier() * WASTE_MANURE_PER_ANIMAL_MB * WASTE_MAX_ANIMALS
+    }
+
+    /// One tank's size: the builder's `capacity` (8, 16 and 32 buckets), which a steam tier
+    /// builds both of its locked slots with and the electric tier its one manure slot.
+    pub const fn tank_capacity_mb(self) -> i32 {
+        match self {
+            Self::Bronze => 8_000,
+            Self::Steel => 16_000,
+            Self::Electric => 32_000,
+        }
+    }
+
+    /// The tier's tank capacities in slot order: steam input then manure output on a steam
+    /// tier, the manure output alone on the electric tier.
+    pub const fn tank_capacities(self) -> &'static [i32] {
+        match self {
+            Self::Bronze => &[8_000, 8_000],
+            Self::Steel => &[16_000, 16_000],
+            Self::Electric => &[32_000],
+        }
+    }
+
+    /// The locked steam input slot, ahead of the manure tank on a steam tier
+    /// (`lockedInputSlot(capacity, steam)` first, as MI orders its fluid inputs).
+    pub const fn steam_tank(self) -> Option<usize> {
+        match self {
+            Self::Bronze | Self::Steel => Some(0),
+            Self::Electric => None,
+        }
+    }
+
+    /// The manure output slot: behind the steam slot on a steam tier, the only tank on the
+    /// electric tier.
+    pub const fn out_tank(self) -> usize {
+        match self {
+            Self::Bronze | Self::Steel => 1,
+            Self::Electric => 0,
+        }
+    }
+}
+
+/// The area a collector at `pos` counts animals in, as `(min, max)` for an entity query:
+/// `WasteCollectorBehavior.countAnimalsInArea` builds the box over the machine's own column
+/// (`range` 0 on every tier) from one above the machine to three above its top — `minY + 1`
+/// to `maxY + 3`, where the block box's `maxY` is `pos.y + 1`. An animal standing on the
+/// collector is the one it works.
+pub fn waste_area(pos: [i32; 3]) -> ([f64; 3], [f64; 3]) {
+    (
+        [f64::from(pos[0]), f64::from(pos[1] + 1), f64::from(pos[2])],
+        [
+            f64::from(pos[0] + 1),
+            f64::from(pos[1] + 4),
+            f64::from(pos[2] + 1),
+        ],
+    )
+}
+
+/// What the electric collector's tick reads and writes outside its own state: the animals
+/// over it and the manure tank.
+pub trait WastePorts {
+    /// Animals in the area (`countAnimalsInArea`); the tick caps the count at
+    /// [`WASTE_MAX_ANIMALS`], as upstream's `canOperate` does.
+    fn animals_found(&self) -> i32;
+    /// How much more manure the output tank can take, without changing it.
+    fn manure_room(&self) -> i32;
+    /// Puts up to `amount` millibuckets of manure in the tank, answering how many went in.
+    fn put_manure(&mut self, amount: i32) -> i32;
+}
+
+/// What one electric waste-collector tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WasteTick {
+    /// EU the tick consumed from the buffer.
+    pub energy_used_eu: i64,
+    /// Whether the collector paid for this tick.
+    pub active: bool,
+    /// Whether this tick harvested manure.
+    pub harvested: bool,
+    /// Manure the harvest put in the tank.
+    pub collected_mb: i32,
+}
+
+/// What `/extended_industrialization info` prints for an electric waste collector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WasteStatus {
+    /// Stored FE.
+    pub energy: i32,
+    /// Stored FE in EU.
+    pub eu: i32,
+    /// The buffer's capacity in FE.
+    pub capacity_fe: i32,
+    /// Pumping ticks banked toward the next harvest.
+    pub pumping_ticks: i32,
+    /// Paid pumping ticks between harvests.
+    pub pumping_total: i32,
+    /// Manure in the output tank.
+    pub manure_mb: i32,
+    /// Animals counted, capped at [`WASTE_MAX_ANIMALS`] as upstream's `canOperate` caps it.
+    pub animals_found: i32,
+    /// Whether an animal is over it and the buffer can pay a tick.
+    pub active: bool,
+}
+
+/// The electric waste collector's state: its buffer and the pumping ticks banked toward the
+/// next harvest (`pumpingTicks`, saved upstream). The tank and the animals belong to the
+/// world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WasteCollector {
+    /// Stored FE (the block entity's saved `energy`).
+    pub energy: i32,
+    /// Ticks paid toward the next harvest.
+    pub pumping_ticks: i32,
+}
+
+impl WasteCollector {
+    /// The collector a saved compound describes, clamped to what upstream can reach.
+    pub fn from_saved(energy: i32, pumping_ticks: i32) -> Self {
+        Self {
+            energy: energy.clamp(0, WASTE_BUFFER_FE),
+            pumping_ticks: pumping_ticks.clamp(0, WASTE_PUMPING_TICKS - 1),
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took.
+    pub fn insert_fe(&mut self, amount: i32) -> i32 {
+        let taken = amount.clamp(0, WASTE_BUFFER_FE - self.energy);
+        self.energy += taken;
+        taken
+    }
+
+    /// What the readout says now.
+    pub fn status(&self, manure_mb: i32, animals_found: i32) -> WasteStatus {
+        let animals_found = animals_found.clamp(0, WASTE_MAX_ANIMALS);
+        WasteStatus {
+            energy: self.energy,
+            eu: self.energy / FE_PER_EU,
+            capacity_fe: WASTE_BUFFER_FE,
+            pumping_ticks: self.pumping_ticks,
+            pumping_total: WASTE_PUMPING_TICKS,
+            manure_mb: manure_mb.max(0),
+            animals_found,
+            active: animals_found > 0 && self.energy >= FE_PER_EU,
+        }
+    }
+
+    /// `FluidHarvestingMachineBlockEntity.tick` with `WasteCollectorBehavior.ELECTRIC`: with
+    /// an animal over it, pay 4 EU a tick; every 300 paid ticks put
+    /// `min(4 * 500 * animals, remaining space)` of manure in the tank — one animal counted,
+    /// as upstream's `canOperate` caps the count at `MAX_ANIMALS`.
+    pub fn tick(&mut self, ports: &mut dyn WastePorts) -> WasteTick {
+        let mut tick = WasteTick::default();
+        if ports.animals_found().min(WASTE_MAX_ANIMALS) <= 0 {
+            return tick;
+        }
+        let moved_eu = i64::from(WasteTier::Electric.eu_per_tick())
+            .min(i64::from(self.energy / FE_PER_EU))
+            .max(0);
+        if moved_eu == 0 {
+            return tick;
+        }
+        self.energy -= i32::try_from(moved_eu * i64::from(FE_PER_EU)).unwrap_or(0);
+        tick.energy_used_eu = moved_eu;
+        tick.active = true;
+        self.pumping_ticks += 1;
+        if self.pumping_ticks >= WASTE_PUMPING_TICKS {
+            self.pumping_ticks = 0;
+            let collected = ports.put_manure(WasteTier::Electric.output_mb());
+            tick.collected_mb = collected;
+            tick.harvested = collected > 0;
+        }
+        tick
+    }
+}
+
+/// What a steam waste collector's tick reads and writes outside its own state: the animals
+/// over it, the steam input tank and the manure tank.
+pub trait SteamWastePorts {
+    /// Animals in the area (`countAnimalsInArea`), capped by the tick at
+    /// [`WASTE_MAX_ANIMALS`].
+    fn animals_found(&self) -> i32;
+    /// How much steam the input tank holds.
+    fn steam_amount(&self) -> i32;
+    /// Takes up to `amount` millibuckets of steam out of the input tank, answering how much.
+    fn take_steam(&mut self, amount: i32) -> i32;
+    /// How much more manure the output tank can take, without changing it.
+    fn manure_room(&self) -> i32;
+    /// Puts up to `amount` millibuckets of manure in the output tank, answering how many went
+    /// in.
+    fn put_manure(&mut self, amount: i32) -> i32;
+}
+
+/// What one steam waste-collector tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteamWasteTick {
+    /// Millibuckets of steam the tick consumed from the input tank.
+    pub steam_used_mb: i32,
+    /// Whether the collector paid for this tick.
+    pub active: bool,
+    /// Whether this tick harvested manure.
+    pub harvested: bool,
+    /// Manure the harvest put in the tank.
+    pub collected_mb: i32,
+}
+
+/// What `/extended_industrialization info` prints for a steam waste collector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteamWasteStatus {
+    /// Steam in the input tank.
+    pub steam_mb: i32,
+    /// The steam tank's capacity.
+    pub steam_capacity_mb: i32,
+    /// Manure in the output tank.
+    pub manure_mb: i32,
+    /// The manure tank's capacity.
+    pub manure_capacity_mb: i32,
+    /// Pumping ticks banked toward the next harvest.
+    pub pumping_ticks: i32,
+    /// Paid pumping ticks between harvests.
+    pub pumping_total: i32,
+    /// Animals counted, capped at [`WASTE_MAX_ANIMALS`].
+    pub animals_found: i32,
+    /// Whether an animal is over it and the input tank can pay a tick.
+    pub active: bool,
+}
+
+/// A steam waste collector's state: its tier and the pumping ticks banked toward the next
+/// harvest (`pumpingTicks`, saved upstream). The tanks and the animals belong to the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteamWasteCollector {
+    /// The machine's tier: its euCost, yield and tank sizes.
+    pub tier: WasteTier,
+    /// Ticks paid toward the next harvest.
+    pub pumping_ticks: i32,
+}
+
+impl SteamWasteCollector {
+    /// The collector a saved compound describes, clamped to what upstream can reach.
+    pub fn from_saved(tier: WasteTier, pumping_ticks: i32) -> Self {
+        Self {
+            tier,
+            pumping_ticks: pumping_ticks.clamp(0, WASTE_PUMPING_TICKS - 1),
+        }
+    }
+
+    /// What the readout says now.
+    pub fn status(&self, steam_mb: i32, manure_mb: i32, animals_found: i32) -> SteamWasteStatus {
+        let animals_found = animals_found.clamp(0, WASTE_MAX_ANIMALS);
+        SteamWasteStatus {
+            steam_mb: steam_mb.max(0),
+            steam_capacity_mb: self.tier.tank_capacity_mb(),
+            manure_mb: manure_mb.max(0),
+            manure_capacity_mb: self.tier.tank_capacity_mb(),
+            pumping_ticks: self.pumping_ticks,
+            pumping_total: WASTE_PUMPING_TICKS,
+            animals_found,
+            active: animals_found > 0 && steam_mb > 0,
+        }
+    }
+
+    /// `FluidHarvestingMachineBlockEntity.tick` with `WasteCollectorBehavior` and the steam
+    /// consumer: with an animal over it, pay the tier's `euCost` millibuckets of steam a
+    /// tick; every 300 paid ticks put the tier's yield of manure in the output tank, capped
+    /// by the room left, one animal counted.
+    pub fn tick(&mut self, ports: &mut dyn SteamWastePorts) -> SteamWasteTick {
+        let mut tick = SteamWasteTick::default();
+        if ports.animals_found().min(WASTE_MAX_ANIMALS) <= 0 {
+            return tick;
+        }
+        let moved = ports.take_steam(self.tier.eu_per_tick()).max(0);
+        if moved == 0 {
+            return tick;
+        }
+        tick.steam_used_mb = moved;
+        tick.active = true;
+        self.pumping_ticks += 1;
+        if self.pumping_ticks >= WASTE_PUMPING_TICKS {
+            self.pumping_ticks = 0;
+            let collected = ports.put_manure(self.tier.output_mb());
+            tick.collected_mb = collected;
+            tick.harvested = collected > 0;
+        }
+        tick
+    }
+}
+
 /// The recipe with this id, if the table holds it.
 pub fn recipe(id: &str) -> Option<&'static CanningRecipe> {
     RECIPES.iter().find(|recipe| recipe.id == id)
@@ -6692,6 +7058,277 @@ mod tests {
         assert_eq!(bench.level, Some(5), "no room, no level taken");
         assert_eq!(bench.honey_mb, STEEL_EXTRACTOR_TANK_MB - 199);
         assert_eq!(bench.steam_mb, 998, "the pumping tick was still paid for");
+    }
+
+    // --- Slice 10: the waste collectors -------------------------------------
+
+    /// A bench with animals over the machine and a manure tank, for the electric collector.
+    #[derive(Debug)]
+    struct WasteBench {
+        animals: i32,
+        manure_mb: i32,
+        capacity_mb: i32,
+    }
+
+    impl WasteBench {
+        fn new(animals: i32, capacity_mb: i32) -> Self {
+            Self {
+                animals,
+                manure_mb: 0,
+                capacity_mb,
+            }
+        }
+    }
+
+    impl WastePorts for WasteBench {
+        fn animals_found(&self) -> i32 {
+            self.animals
+        }
+
+        fn manure_room(&self) -> i32 {
+            (self.capacity_mb - self.manure_mb).max(0)
+        }
+
+        fn put_manure(&mut self, amount: i32) -> i32 {
+            let fits = self.manure_room().min(amount.max(0));
+            self.manure_mb += fits;
+            fits
+        }
+    }
+
+    /// A bench for a steam waste collector: animals over it, a steam input tank and a manure tank.
+    #[derive(Debug)]
+    struct SteamWasteBench {
+        animals: i32,
+        steam_mb: i32,
+        manure_mb: i32,
+        capacity_mb: i32,
+    }
+
+    impl SteamWasteBench {
+        fn new(animals: i32, steam_mb: i32, capacity_mb: i32) -> Self {
+            Self {
+                animals,
+                steam_mb,
+                manure_mb: 0,
+                capacity_mb,
+            }
+        }
+    }
+
+    impl SteamWastePorts for SteamWasteBench {
+        fn animals_found(&self) -> i32 {
+            self.animals
+        }
+
+        fn steam_amount(&self) -> i32 {
+            self.steam_mb
+        }
+
+        fn take_steam(&mut self, amount: i32) -> i32 {
+            let taken = self.steam_mb.min(amount.max(0));
+            self.steam_mb -= taken;
+            taken
+        }
+
+        fn manure_room(&self) -> i32 {
+            (self.capacity_mb - self.manure_mb).max(0)
+        }
+
+        fn put_manure(&mut self, amount: i32) -> i32 {
+            let fits = self.manure_room().min(amount.max(0));
+            self.manure_mb += fits;
+            fits
+        }
+    }
+
+    #[test]
+    fn the_waste_tiers_are_the_jars_three_with_their_numbers() {
+        // EIMachines.java:335-365: bronze euCost 1 into 8 buckets, steel 2 into 16,
+        // electric 4 into 32; WasteCollectorBehavior: 300 pumping ticks, multipliers
+        // 1/2/4, 500 mB of manure per animal, at most one animal counted.
+        let bronze = WasteTier::Bronze;
+        assert_eq!(
+            bronze.id(),
+            "extended_industrialization:bronze_waste_collector"
+        );
+        assert!(bronze.is_steam());
+        assert_eq!(bronze.eu_per_tick(), 1);
+        assert_eq!(
+            bronze.output_mb(),
+            500,
+            "multiplier 1 * 500 mB for one animal"
+        );
+        assert_eq!(bronze.tank_capacity_mb(), 8_000, "8 buckets, both tanks");
+        assert_eq!(bronze.tank_capacities(), &[8_000, 8_000][..]);
+        assert_eq!(bronze.steam_tank(), Some(0));
+        assert_eq!(bronze.out_tank(), 1);
+        let steel = WasteTier::Steel;
+        assert_eq!(
+            steel.id(),
+            "extended_industrialization:steel_waste_collector"
+        );
+        assert!(steel.is_steam());
+        assert_eq!(steel.eu_per_tick(), 2);
+        assert_eq!(steel.output_mb(), 1_000, "multiplier 2 * 500 mB");
+        assert_eq!(steel.tank_capacity_mb(), 16_000, "16 buckets, both tanks");
+        assert_eq!(steel.tank_capacities(), &[16_000, 16_000][..]);
+        assert_eq!(steel.steam_tank(), Some(0));
+        assert_eq!(steel.out_tank(), 1);
+        let electric = WasteTier::Electric;
+        assert_eq!(
+            electric.id(),
+            "extended_industrialization:electric_waste_collector"
+        );
+        assert!(!electric.is_steam());
+        assert_eq!(electric.eu_per_tick(), 4);
+        assert_eq!(electric.output_mb(), 2_000, "multiplier 4 * 500 mB");
+        assert_eq!(
+            electric.tank_capacity_mb(),
+            32_000,
+            "32 buckets, manure only"
+        );
+        assert_eq!(electric.tank_capacities(), &[32_000][..]);
+        assert_eq!(electric.steam_tank(), None);
+        assert_eq!(electric.out_tank(), 0);
+        for tier in WasteTier::ALL {
+            assert_eq!(tier.pumping_ticks(), 300, "15 * 20, every tier");
+            assert_eq!(WasteTier::from_id(tier.id()), Some(tier));
+        }
+        assert_eq!(
+            WasteTier::from_id("extended_industrialization:brewery"),
+            None
+        );
+        assert_eq!(WASTE_PUMPING_TICKS, 300);
+        assert_eq!(WASTE_MANURE_PER_ANIMAL_MB, 500);
+        assert_eq!(WASTE_MAX_ANIMALS, 1);
+        assert_eq!(WASTE_BUFFER_FE, 32_000, "3200 EU at 1 EU = 10 FE");
+    }
+
+    #[test]
+    fn the_waste_area_is_the_column_above_the_machine() {
+        // WasteCollectorBehavior.countAnimalsInArea: range 0, so the box over the machine's
+        // own column from one above it to four above its base (maxY = y + 1, plus 3).
+        assert_eq!(
+            waste_area([2, 100, 3]),
+            ([2.0, 101.0, 3.0], [3.0, 104.0, 4.0])
+        );
+    }
+
+    #[test]
+    fn the_electric_waste_collector_pumps_300_ticks_then_gives_2000_mb() {
+        let mut bench = WasteBench::new(3, 32_000);
+        let mut collector = WasteCollector::from_saved(32_000, 0);
+        for _ in 0..299 {
+            let tick = collector.tick(&mut bench);
+            assert!(tick.active);
+            assert!(!tick.harvested);
+        }
+        assert_eq!(collector.pumping_ticks, 299);
+        assert_eq!(bench.manure_mb, 0, "nothing before the 300th paid tick");
+        let tick = collector.tick(&mut bench);
+        assert!(tick.harvested);
+        assert_eq!(
+            tick.collected_mb, 2_000,
+            "multiplier 4 * 500 mB, one animal"
+        );
+        assert_eq!(bench.manure_mb, 2_000);
+        assert_eq!(collector.pumping_ticks, 0, "the pump starts over");
+        assert_eq!(
+            collector.energy,
+            32_000 - 4 * 300 * FE_PER_EU,
+            "4 EU a tick for 300 ticks is one cycle's FE"
+        );
+    }
+
+    #[test]
+    fn the_electric_waste_collector_spends_nothing_without_an_animal() {
+        let mut bench = WasteBench::new(0, 32_000);
+        let mut collector = WasteCollector::from_saved(32_000, 7);
+        for _ in 0..320 {
+            let tick = collector.tick(&mut bench);
+            assert!(!tick.active);
+            assert!(!tick.harvested);
+        }
+        assert_eq!(collector.energy, 32_000);
+        assert_eq!(collector.pumping_ticks, 7, "banked ticks are kept");
+        assert_eq!(bench.manure_mb, 0);
+    }
+
+    #[test]
+    fn the_electric_waste_collector_harvests_nothing_without_fe() {
+        let mut bench = WasteBench::new(2, 32_000);
+        let mut collector = WasteCollector::from_saved(0, 40);
+        let tick = collector.tick(&mut bench);
+        assert!(!tick.active);
+        assert_eq!(
+            collector.pumping_ticks, 40,
+            "an unpaid tick does not advance"
+        );
+        assert_eq!(bench.manure_mb, 0);
+    }
+
+    #[test]
+    fn the_steel_waste_collector_pumps_300_ticks_paying_steam() {
+        let mut bench = SteamWasteBench::new(1, 10_000, 16_000);
+        let mut collector = SteamWasteCollector::from_saved(WasteTier::Steel, 0);
+        for _ in 0..299 {
+            let tick = collector.tick(&mut bench);
+            assert!(tick.active);
+            assert!(!tick.harvested);
+            assert_eq!(tick.steam_used_mb, 2);
+        }
+        let tick = collector.tick(&mut bench);
+        assert!(tick.harvested);
+        assert_eq!(tick.collected_mb, 1_000, "multiplier 2 * 500 mB");
+        assert_eq!(bench.manure_mb, 1_000);
+        assert_eq!(bench.steam_mb, 10_000 - 600, "2 mB a tick for 300 ticks");
+        assert_eq!(collector.pumping_ticks, 0);
+    }
+
+    #[test]
+    fn the_bronze_waste_collector_pays_1_mb_a_tick_for_500_mb() {
+        let mut bench = SteamWasteBench::new(4, 1_000, 8_000);
+        let mut collector = SteamWasteCollector::from_saved(WasteTier::Bronze, 0);
+        for _ in 0..300 {
+            collector.tick(&mut bench);
+        }
+        assert_eq!(
+            bench.manure_mb, 500,
+            "multiplier 1 * 500 mB, one animal of four"
+        );
+        assert_eq!(bench.steam_mb, 700, "1 mB a tick for 300 ticks");
+    }
+
+    #[test]
+    fn the_steam_waste_collectors_spend_nothing_without_steam_or_an_animal() {
+        let mut steamless = SteamWasteBench::new(2, 0, 16_000);
+        let mut steel = SteamWasteCollector::from_saved(WasteTier::Steel, 11);
+        let tick = steel.tick(&mut steamless);
+        assert!(!tick.active);
+        assert_eq!(
+            steel.pumping_ticks, 11,
+            "banked ticks are kept while steam-less"
+        );
+        assert_eq!(steamless.manure_mb, 0);
+        let mut animal_less = SteamWasteBench::new(0, 1_000, 8_000);
+        let mut bronze = SteamWasteCollector::from_saved(WasteTier::Bronze, 0);
+        for _ in 0..320 {
+            bronze.tick(&mut animal_less);
+        }
+        assert_eq!(animal_less.steam_mb, 1_000, "no animal, no steam spent");
+        assert_eq!(animal_less.manure_mb, 0);
+    }
+
+    #[test]
+    fn the_waste_harvest_is_capped_by_the_tank_room() {
+        // Upstream's operate(): min(multiplier * 500 * animals, remaining space).
+        let mut bench = WasteBench::new(1, 32_000);
+        bench.manure_mb = 32_000 - 1_000;
+        let mut collector = WasteCollector::from_saved(32_000, 299);
+        let tick = collector.tick(&mut bench);
+        assert_eq!(tick.collected_mb, 1_000, "only the room left is taken");
+        assert_eq!(bench.manure_mb, 32_000);
     }
 
     // --- Slice 8: the composter -------------------------------------------------

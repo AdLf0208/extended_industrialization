@@ -25,8 +25,9 @@ use crate::runtime::{
     EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK,
     ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec,
     PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved,
-    Sky, Status, SteamExtractor, SteamExtractorPorts, Sun, TANK_CAPACITY_MB, WATER, Water, Weather,
-    boiler, brewery_recipe_id, composter_recipe_id, hive_pos, panel, recipe,
+    Sky, Status, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
+    TANK_CAPACITY_MB, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather, boiler,
+    brewery_recipe_id, composter_recipe_id, hive_pos, panel, recipe, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -94,6 +95,9 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     for tier in BreweryTier::ALL {
         declare_brewery(r, tier);
+    }
+    for tier in WasteTier::ALL {
+        declare_waste_collector(r, tier);
     }
 }
 
@@ -1952,6 +1956,305 @@ fn brewery_line(
 }
 
 // ---------------------------------------------------------------------------
+// The waste collectors (slice 10)
+// ---------------------------------------------------------------------------
+
+/// One waste collector (`EIMachines.java:335-365`): a block entity type of its own and its
+/// tier's tanks — a locked steam input ahead of the manure output on the bronze/steel steam
+/// tiers, the manure tank alone on the electric tier, which also declares the LV insert-only
+/// buffer. It has no item slots upstream, so it declares no container: it works the animals
+/// standing over it (its top overlay is the working face), not a block in front.
+fn declare_waste_collector(r: &mut dyn Registrar, tier: WasteTier) {
+    let path = tier.id().rsplit(':').next().unwrap_or(tier.id());
+    let block = r.block_key(tier.id());
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    let _ = r.block_entity_part(&kind, WastePart { tier });
+    r.block_fluids(&block, waste_tanks(tier));
+    if !tier.is_steam() {
+        r.block_energy(&block, waste_battery());
+    }
+}
+
+/// A waste collector tier's tanks: the steam slot (steam tiers) is an input ahead of the
+/// manure output; the electric tier's one tank only gives. Every face reaches every tank,
+/// as `MachineInventoryComponent` orders its fluid inputs before its fluid outputs.
+pub(crate) fn waste_tanks(tier: WasteTier) -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = tier.tank_capacities().to_vec();
+    let all: Vec<usize> = (0..tanks.tanks.len()).collect();
+    tanks.faces = array::from_fn(|_| all.clone());
+    tanks.inputs = tier.steam_tank().into_iter().collect();
+    tanks.outputs = vec![tier.out_tank()];
+    tanks
+}
+
+/// The electric waste collector's buffer: `new EnergyComponent(this, 3200)` behind
+/// `buildInsertable` for LV cables, so 32,000 FE that any face fills and nothing drains.
+pub(crate) fn waste_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: crate::runtime::WASTE_BUFFER_FE,
+        max_insert: crate::runtime::WASTE_BUFFER_FE,
+        max_extract: 0,
+        insert_faces: [true; 6],
+        extract_faces: [false; 6],
+    }
+}
+
+/// The animals over a collector — `countAnimalsInArea`'s `Animal` entities in [`waste_area`]:
+/// the level's entities in the box whose type is an `Animal` (`instanceof Animal`, the
+/// pin's `entity_type_is_animal`), counted whole; the runtime caps the count at one.
+fn animals_at(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> i32 {
+    let (min, max) = waste_area(pos);
+    let Some(entities) = level.entities_in(host, min, max) else {
+        return 0;
+    };
+    entities
+        .iter()
+        .filter(|entity| {
+            entity
+                .kind(host)
+                .is_some_and(|kind| host.entity_type_is_animal(&kind.id(host)))
+        })
+        .count() as i32
+}
+
+/// A waste collector's tanks and the animal count as its tick sees them: the tanks are
+/// updated in memory and written back once.
+struct WasteView {
+    tier: WasteTier,
+    tanks: Vec<Tank>,
+    animals_found: i32,
+}
+
+impl WasteView {
+    fn manure_tank(&mut self) -> Option<&mut Tank> {
+        self.tanks.get_mut(self.tier.out_tank())
+    }
+
+    fn manure_capacity(&self) -> i32 {
+        self.tier.tank_capacity_mb()
+    }
+}
+
+impl WastePorts for WasteView {
+    fn animals_found(&self) -> i32 {
+        self.animals_found
+    }
+
+    fn manure_room(&self) -> i32 {
+        match self.tanks.get(self.tier.out_tank()) {
+            Some(tank) if tank.fluid.is_none() || tank.fluid.as_deref() == Some(MANURE) => {
+                (self.manure_capacity() - tank.amount).max(0)
+            }
+            _ => 0,
+        }
+    }
+
+    fn put_manure(&mut self, amount: i32) -> i32 {
+        let capacity = self.manure_capacity();
+        match self.manure_tank() {
+            Some(tank) => add_to_tank(tank, MANURE, amount, capacity),
+            None => 0,
+        }
+    }
+}
+
+impl SteamWastePorts for WasteView {
+    fn animals_found(&self) -> i32 {
+        self.animals_found
+    }
+
+    fn steam_amount(&self) -> i32 {
+        match self.tier.steam_tank() {
+            Some(index) => match self.tanks.get(index).map(|tank| tank.fluid.as_deref()) {
+                Some(Some(STEAM)) => self.tanks[index].amount.max(0),
+                _ => 0,
+            },
+            None => 0,
+        }
+    }
+
+    fn take_steam(&mut self, amount: i32) -> i32 {
+        let Some(index) = self.tier.steam_tank() else {
+            return 0;
+        };
+        let Some(tank) = self.tanks.get_mut(index) else {
+            return 0;
+        };
+        if tank.fluid.as_deref() != Some(STEAM) {
+            return 0;
+        }
+        let taken = amount.max(0).min(tank.amount);
+        tank.amount -= taken;
+        if tank.amount == 0 {
+            tank.fluid = None;
+        }
+        taken
+    }
+
+    fn manure_room(&self) -> i32 {
+        WastePorts::manure_room(self)
+    }
+
+    fn put_manure(&mut self, amount: i32) -> i32 {
+        WastePorts::put_manure(self, amount)
+    }
+}
+
+/// A waste collector's block-entity Part: upstream's `FluidHarvestingMachineBlockEntity`
+/// tick with `WasteCollectorBehavior`, paid from the FE buffer (electric) or the steam
+/// slot (bronze/steel), harvesting the animals over it.
+struct WastePart {
+    tier: WasteTier,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for WastePart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for WastePart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let tier = self.tier;
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
+        let animals_found = animals_at(base, level, pos);
+        let mut view = WasteView {
+            tier,
+            tanks: before_tanks.clone(),
+            animals_found,
+        };
+        if tier.is_steam() {
+            let before = SteamWasteCollector::from_saved(tier, be_int(&fields.nbt, "pumpingTicks"));
+            let mut after = before;
+            let _tick = after.tick(&mut view);
+            if after != before || view.tanks != before_tanks {
+                set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
+                write_tanks_n(&mut fields.nbt, &view.tanks, tier.tank_capacities());
+            } else {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+        } else {
+            let before = WasteCollector::from_saved(
+                be_int(&fields.nbt, "energy"),
+                be_int(&fields.nbt, "pumpingTicks"),
+            );
+            let mut after = before;
+            let ports: &mut dyn WastePorts = &mut view;
+            let _tick = after.tick(ports);
+            if after != before || view.tanks != before_tanks {
+                set_be_int(&mut fields.nbt, "energy", after.energy);
+                set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
+                write_tanks_n(&mut fields.nbt, &view.tanks, tier.tank_capacities());
+            } else {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+        }
+    }
+}
+
+/// The waste collector at `pos`, when the block there is one of the three, and the block
+/// entity behind it.
+fn waste_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(WasteTier, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let tier = WasteTier::from_id(&id)?;
+    let entity = host.block_entity(level, pos)?;
+    Some((tier, entity))
+}
+
+/// A waste collector's info line: its store (steam or FE), its manure, the pumping ticks
+/// banked and the animals over it.
+fn waste_line(
+    host: &dyn Host,
+    tier: WasteTier,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let tanks = read_tanks_n(&nbt, tier.tank_capacities());
+    let level = entity.level(host);
+    let animals_found = level.map_or(0, |level| animals_at(host, level, pos));
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let manure_mb = match tanks[tier.out_tank()].fluid.as_deref() {
+        Some(MANURE) => tanks[tier.out_tank()].amount.max(0),
+        _ => 0,
+    };
+    let capacity = tier.tank_capacity_mb();
+    if tier.is_steam() {
+        let steam_mb = match tanks[0].fluid.as_deref() {
+            Some(STEAM) => tanks[0].amount.max(0),
+            _ => 0,
+        };
+        let status = SteamWasteCollector::from_saved(tier, be_int(&nbt, "pumpingTicks")).status(
+            steam_mb,
+            manure_mb,
+            animals_found,
+        );
+        Some(format!(
+            "{} at {},{},{}: steam {}/{} mB of {STEAM}, manure {}/{} mB of {MANURE}, pumping {}/{}, animals {}, active {}, t={now}",
+            tier.id(),
+            pos[0],
+            pos[1],
+            pos[2],
+            status.steam_mb,
+            status.steam_capacity_mb,
+            status.manure_mb,
+            status.manure_capacity_mb,
+            status.pumping_ticks,
+            status.pumping_total,
+            status.animals_found,
+            yes_no(status.active),
+        ))
+    } else {
+        let status =
+            WasteCollector::from_saved(be_int(&nbt, "energy"), be_int(&nbt, "pumpingTicks"))
+                .status(manure_mb, animals_found);
+        Some(format!(
+            "{} at {},{},{}: manure {}/{} mB of {MANURE}, {}/{} FE ({} EU), pumping {}/{}, animals {}, active {}, t={now}",
+            tier.id(),
+            pos[0],
+            pos[1],
+            pos[2],
+            status.manure_mb,
+            capacity,
+            status.energy,
+            status.capacity_fe,
+            status.eu,
+            status.pumping_ticks,
+            status.pumping_total,
+            status.animals_found,
+            yes_no(status.active),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -2519,9 +2822,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some((tier, entity)) = waste_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match waste_line(base, tier, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter or a brewery).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery or a waste collector).",
     );
 }
 
@@ -2582,10 +2893,25 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let mut machine = brewery_state(&nbt, tier);
         machine.energy = 0;
         (entity, machine.insert_fe(amount.max(0)))
+    } else if let Some((tier, entity)) = waste_at(base, command, pos) {
+        if tier.is_steam() {
+            say(
+                host,
+                "That block entity is not an electric waste collector; nothing was changed.",
+            );
+            return;
+        }
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut collector = WasteCollector::from_saved(be_int(&nbt, "energy"), 0);
+        collector.energy = 0;
+        (entity, collector.insert_fe(amount.max(0)))
     } else {
         say(
             host,
-            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter or an electric brewery; nothing was changed.",
+            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery or an electric waste collector; nothing was changed.",
         );
         return;
     };
@@ -2635,12 +2961,14 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let steel_extractor = steel_extractor_at(base, command, pos);
     let composter = composter_at(base, command, pos);
     let brewery = brewery_at(base, command, pos);
+    let waste = waste_at(base, command, pos);
     if machine.is_none()
         && panel.is_none()
         && boiler.is_none()
         && steel_extractor.is_none()
         && composter.is_none()
         && brewery.is_none()
+        && waste.is_none()
     {
         say(
             host,
@@ -2722,6 +3050,28 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
             );
             return;
         }
+    }
+    if let Some((tier, _)) = waste {
+        // A steam waste collector takes steam in its locked slot (tank 0) and gives manure
+        // out of tank 1; the electric collector takes no fluid in at all.
+        if !(tier.is_steam() && fluid == STEAM) {
+            say(
+                host,
+                match tier.steam_tank() {
+                    Some(steam_tank) => format!(
+                        "The {}'s input tank holds {STEAM} only (tank {steam_tank}); nothing was inserted.",
+                        tier.id()
+                    ),
+                    None => format!(
+                        "The {} has no fluid input; manure is harvested out of tank {}, nothing was inserted.",
+                        tier.id(),
+                        tier.out_tank()
+                    ),
+                },
+            );
+            return;
+        }
+        target_tank = tier.steam_tank().unwrap_or(INPUT_TANK);
     }
     if machine.is_some() && fluid != WATER && fluid != HONEY {
         say(
@@ -2806,6 +3156,15 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 want_i32,
             )
         } else if let Some((tier, entity)) = brewery {
+            fill_recipe_tank(
+                host,
+                entity,
+                tier.tank_capacities(),
+                target_tank,
+                fluid,
+                want_i32,
+            )
+        } else if let Some((tier, entity)) = waste {
             fill_recipe_tank(
                 host,
                 entity,
@@ -3031,6 +3390,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && steel_extractor_at(base, command, pos).is_none()
         && composter_at(base, command, pos).is_none()
         && brewery_at(base, command, pos).is_none()
+        && waste_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -3091,20 +3451,25 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let base: &dyn Host = host;
         let extractor = extractor_at(base, command, pos).is_some();
         let composter = composter_at(base, command, pos);
+        let waste = waste_at(base, command, pos);
         (
             machine_at(base, command, pos).is_some()
                 || panel_at(base, command, pos).is_some()
                 || boiler_at(base, command, pos).is_some()
                 || extractor
                 || steel_extractor_at(base, command, pos).is_some()
-                || composter.is_some(),
+                || composter.is_some()
+                || waste.is_some(),
             // The electric extractor's honey tank is its only tank (0); the steel extractor's
             // is tank 1 behind its steam input, as every other machine's output is. A steam
-            // composter's output sits behind its steam slot and manure input (tank 2).
-            match composter {
-                Some((tier, _)) => tier.out_tank(),
-                None if extractor => 0,
-                None => OUTPUT_TANK,
+            // composter's output sits behind its steam slot and manure input (tank 2). A waste
+            // collector's manure tank is its only tank on electric, behind the steam slot on
+            // bronze/steel (`WasteTier::out_tank`).
+            match (composter, waste) {
+                (Some((tier, _)), _) => tier.out_tank(),
+                (_, Some((tier, _))) => tier.out_tank(),
+                (None, None) if extractor => 0,
+                _ => OUTPUT_TANK,
             },
         )
     };
@@ -3739,5 +4104,36 @@ mod tests {
             add_to_tank(&mut Tank::default(), DISTILLED_WATER, -3, 4_000),
             0
         );
+    }
+
+    #[test]
+    fn the_waste_collectors_declare_their_tanks() {
+        let bronze = waste_tanks(WasteTier::Bronze);
+        assert_eq!(
+            bronze.tanks,
+            vec![8_000, 8_000],
+            "8 buckets: steam in, manure out"
+        );
+        assert_eq!(bronze.inputs, vec![0], "tank 0 takes the steam input");
+        assert_eq!(bronze.outputs, vec![1], "tank 1 gives the manure output");
+        assert_eq!(bronze.faces.len(), 6);
+        for face in &bronze.faces {
+            assert_eq!(face, &vec![0, 1]);
+        }
+        let steel = waste_tanks(WasteTier::Steel);
+        assert_eq!(steel.tanks, vec![16_000, 16_000]);
+        assert_eq!(steel.inputs, vec![0]);
+        assert_eq!(steel.outputs, vec![1]);
+        let electric = waste_tanks(WasteTier::Electric);
+        assert_eq!(electric.tanks, vec![32_000], "32 buckets of manure output");
+        assert!(
+            electric.inputs.is_empty(),
+            "the electric collector takes no fluid in"
+        );
+        assert_eq!(electric.outputs, vec![0]);
+        let battery = waste_battery();
+        assert_eq!(battery.capacity, 32_000, "3200 EU behind buildInsertable");
+        assert_eq!(battery.max_insert, 32_000);
+        assert_eq!(battery.max_extract, 0);
     }
 }

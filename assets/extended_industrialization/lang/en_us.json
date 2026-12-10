@@ -30,5 +30,11 @@
   "item.extended_industrialization.steel_brewery": "Steel Brewery",
   "block.extended_industrialization.electric_brewery": "Electric Brewery",
   "item.extended_industrialization.electric_brewery": "Electric Brewery",
+  "block.extended_industrialization.bronze_waste_collector": "Bronze Waste Collector",
+  "item.extended_industrialization.bronze_waste_collector": "Bronze Waste Collector",
+  "block.extended_industrialization.steel_waste_collector": "Steel Waste Collector",
+  "item.extended_industrialization.steel_waste_collector": "Steel Waste Collector",
+  "block.extended_industrialization.electric_waste_collector": "Electric Waste Collector",
+  "item.extended_industrialization.electric_waste_collector": "Electric Waste Collector",
   "item.extended_industrialization.mulch": "Mulch"
 }

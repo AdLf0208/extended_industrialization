@@ -12,6 +12,9 @@
     "extended_industrialization:steel_composter",
     "extended_industrialization:electric_composter",
     "extended_industrialization:steel_brewery",
-    "extended_industrialization:electric_brewery"
+    "extended_industrialization:electric_brewery",
+    "extended_industrialization:bronze_waste_collector",
+    "extended_industrialization:steel_waste_collector",
+    "extended_industrialization:electric_waste_collector"
   ]
 }

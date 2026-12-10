@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–9 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery)
+# Extended Industrialization → Horizon, slices 1–10 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,22 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–9 implemented and verified in game**.
+Status: **slices 1–10 implemented and verified in game**.
+
+- **Slice 10 — the waste collectors** (`0.1.9`, pin `11cd443`): three blocks,
+  `extended_industrialization:{bronze,steel,electric}_waste_collector` (the jar's three tiers,
+  `EIMachines.java:335-365`, on slice 6–7's fluid-harvesting framework): a steam input tank and a
+  manure output tank on bronze (8 buckets) and steel (16), the manure tank alone (32 buckets)
+  behind slice 6's LV buffer on electric, no item slots, and `extended_industrialization:manure`
+  (already declared tank-only in slice 8) as the only output. The source is not a faced block:
+  `WasteCollectorBehavior` counts `Animal` entities in the column over the machine (`range` 0,
+  capped at one), and every 300 paid ticks — bronze 1 mB of steam a tick, steel 2, electric
+  4 EU — harvests that tier's multiplier × 500 mB of manure (500 / 1,000 / 2,000 mB). Proved in
+  game on all three tiers: exactly one cycle's store spent to 0 (12,000 FE / 600 mB / 300 mB
+  parsed) for the exact manure out through the fluid capability; a source-less powered electric
+  control and a steam-less steel control with an animal over it spend and harvest nothing.
+  `SELFTEST=waste` inverts the electric harvest (`EXIT:1`); the composter/brewery/honey/
+  distilled/extractor legs stay green in the same run.
 
 - **Slice 9 — the brewery** (`0.1.8`, pin `11cd443`): two blocks,
   `extended_industrialization:{steel,electric}_brewery` (the jar's two tiers,
@@ -421,6 +436,43 @@ saved-`fluids` fallback where the capability refuses a mod fluid, now per target
 tick is slice 8's at the steel/electric numbers with the energy source abstracted. No
 `blocked(<symbol>)` was needed.
 
+## What slice 10 is (the waste collectors)
+
+`extended_industrialization:{bronze,steel,electric}_waste_collector`, upstream tag
+`1.16.5-1.21.1` (`EIMachines.java:335-365`, `WasteCollectorBehavior.java`,
+`SteamFluidHarvestingMachineBlockEntity` / `ElectricFluidHarvestingMachineBlockEntity` +
+`FluidHarvestingMachineBlockEntity.tick`; verified against the tag source at commit
+`f028c60c` and the jar's own blockstates/models/loot/recipes — see `FINDINGS.md` slice 10):
+
+- **three tiers on the slice 6–7 framework**: bronze steam (`euCost` 1, both tanks 8 buckets),
+  steel steam (`euCost` 2, both tanks 16 buckets) and electric LV (`euCost` 4 EU of FE behind
+  slice 6's 32,000 FE insert-only buffer, one 32-bucket manure tank). The steam tiers build
+  `lockedInputSlot(capacity, steam)` ahead of `lockedOutputSlot(capacity, manure)`; the electric
+  tier's one locked slot gives manure only. No item slots on any tier.
+- **the source is an animal over the machine, not a faced block** (the brief's "facing the
+  source" pointer corrected by the artefact): `canOperate()` counts `Animal` entities in
+  `countAnimalsInArea`'s box — `range` 0 on every tier, so the machine's own column from
+  `y+1` to the top of `maxY + 3` — capped at `MAX_ANIMALS` **1**, however many animals stand
+  there. Each tick with an animal counted consumes the tier's `euCost` (steam mB out of tank 0
+  on bronze/steel, FE out of the buffer on electric), `pumpingTicks` banks, and every **300**
+  paid ticks (`15 * 20`, every tier) `operate()` puts `min(multiplier × MANURE_PER_ANIMAL
+  (500) × animals, remaining space)` of manure in the output tank: **500 / 1,000 / 2,000 mB**
+  for bronze / steel / electric (multipliers 1 / 2 / 4). An animal-less machine banks nothing;
+  pumping ticks already banked are kept while unpowered, as upstream saves them.
+- **the manure feeds slice 8**: `extended_industrialization:manure` was already declared
+  tank-only there, so no new fluid declaration was needed; the collectors' output is the
+  composter's input through the same capability.
+
+Every input is carryable at `11cd443` (checked before writing code): the animal count is a
+level entity query filtered to the pin's animal kind (`entity_type_is_animal`, `instanceof
+Animal` upstream), the tanks and buffer are slice 6–7's declarations, and the tick is the
+framework's with the waste behaviour's parameters. No `blocked(<symbol>)` was needed. Two
+glue defects the game legs found are recorded under the 0.1.9 ladder: `fluiddrain` did not
+recognise a waste collector at all (its machine list omitted the new blocks), and the steel
+leg's fixed `wait 6` after killing the control cow raced the dying animal still counting for
+a few ticks (8 banked pumping ticks once the steam landed — a harness defect, fixed by
+polling the readout until `animals 0`).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -452,6 +504,9 @@ tick is slice 8's at the steel/electric numbers with the energy source abstracte
 | `block_entity_container` (16) | `declare_brewery` | The brewery's three input and three output slots (slice 9). |
 | `block_entity_energy` (142) | `declare_brewery` | The electric brewery's 32,000 FE insert-only buffer; the steel tier declares none (slice 9). |
 | `block_entity_tick` (17) | `BreweryPart::block_entity_tick` | One `CrafterComponent` tick at the tier's rate: FE on electric, mB of steam out of tank 0 on steel (slice 9). |
+| `block_entity_fluids` (54) | `declare_waste_collector` | The waste tiers' tanks: locked steam input + manure output (8 buckets bronze, 16 steel); the 32-bucket manure tank alone on electric. No fluid declaration needed — `manure` is slice 8's (slice 10). |
+| `block_entity_energy` (142) | `declare_waste_collector` | The electric collector's 32,000 FE insert-only buffer; the steam tiers declare none (slice 10). |
+| `block_entity_tick` (17) | `WastePart::block_entity_tick` | One pumping tick: pay the tier's euCost with an animal over the machine, harvest at 300 (slice 10). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -565,6 +620,15 @@ port registers. The blast-furnace blazing-essence recipe (1 blaze powder → 20 
 likewise not carried: it is an MI blast-furnace recipe, and the essence enters here through
 the tank capability like every other declared fluid.
 
+Slice 10 adds the three waste collectors the same way: iron-block-template block data,
+blockstates, port-authored block models (tier casing cubes with the jar's `waste_collector`
+top overlay as a thin outer quad on the up face; the jar's two overlay files, **604 B,
+byte-identical** — MIT), item models and definitions, the 26.3-shaped self-drop loot tables,
+creative-tab entries, lang keys, and both tag entries. The collectors' craft/assembler/
+packer/unpacker recipes are **not carried**: they name `modern_industrialization:fluid_pipes`,
+`copper_rotor`, `bronze_machine_casing`, `pump`, `tin_rotor`, `basic_machine_hull`, `tin_cable`
+and `steel_upgrade`, none of which this campaign's MI port registers.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -612,6 +676,10 @@ the tank capability like every other declared fluid.
 | **the brewery's generated recipes** (upstream's whole set: 4 base potions + 1 reagent + 1 mB blazing essence → 4 brewed potions, 4 EU × 100) | **tested** (slice 9, `0.1.8` at `11cd443`) — `blazing_essence` declared tank-only; the 279 vanilla brewing rows at 26.3 are carried as a regenerable table (`tools/gen_brewery_recipes.py --check`). In game, on electric: 4 water bottles + 1 nether wart spend exactly 400 EU and exactly 1 mB of essence (parsed 10 → 9) for 4 awkward potions in slot 3; on steel a steam-less control runs nothing and 400 mB of steam (parsed 400 → 0) buys the same brew. Unit-tested (`the_generated_brewery_table_holds_the_vanilla_brewing_graph`, `the_electric_brewery_brews_four_awkward_potions_for_400_eu`, `the_steel_brewery_brews_paying_steam`, `a_steam_less_steel_brewery_runs_nothing`, `a_brewery_without_essence_or_the_right_potion_runs_nothing`). Modded brewing recipes are **not carried** (deviation 24) |
 | **the brewery blocks (steel/electric)** | **tested** (slice 9) — both placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for both. The steel steam slot reads 4,000 mB and the essence tanks 32,000 mB (unit-tested `the_brewery_tiers_are_the_jars_two_with_their_rates`, `the_brewery_tiers_declare_their_tanks`) |
 | the brewery's own craft/assembler recipes and the blast-furnace essence recipe | **not carried** — they name MI components (`pump`, `analog_circuit`, `tin_rotor`, `basic_machine_hull`, `steel_machine_casing`, `steel_tank`, `bronze_rotor`, `fluid_pipes`) and the MI blast furnace, none of which this campaign's MI port registers; the creative tab is the entry point |
+| **the waste collectors' generated rule** (300 paid ticks with an animal over the machine → multiplier × 500 mB of manure) | **tested** (slice 10, `0.1.9` at `11cd443`) — all three tiers in game: electric spends exactly 12,000 FE for 2,000 mB, steel exactly 600 mB of steam for 1,000 mB (parsed 600 → 0), bronze exactly 300 mB of steam for 500 mB; each tier's manure leaves through the fluid capability (`Extracted … from tank 0/1`). Unit-tested (`the_waste_tiers_are_the_jars_three_with_their_numbers`, `the_waste_area_is_the_column_above_the_machine`, `the_electric_waste_collector_pumps_300_ticks_then_gives_2000_mb`, `the_steel_waste_collector_pumps_300_ticks_paying_steam`, `the_bronze_waste_collector_pays_1_mb_a_tick_for_500_mb`, `the_waste_harvest_is_capped_by_the_tank_room`) |
+| **the waste collectors' source-less / steam-less controls** | **tested** (slice 10) — a powered electric collector with no animal over it holds 12,000 FE, banks 0 pumping ticks and harvests 0 mB after 40 ticks; a steam-less steel collector with a cow over it reads `steam 0/16000`, `pumping 0/300`, `animals 1` and harvests nothing. Unit-tested (`the_electric_waste_collector_spends_nothing_without_an_animal`, `the_electric_waste_collector_harvests_nothing_without_fe`, `the_steam_waste_collectors_spend_nothing_without_steam_or_an_animal`) |
+| **the waste collector blocks (bronze/steel/electric)** | **tested** (slice 10) — all three placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for all three. Tank sizes read 8,000 / 16,000 / 32,000 mB (unit-tested `the_waste_collectors_declare_their_tanks`) |
+| the waste collectors' own craft/assembler/packer/unpacker recipes | **not carried** — they name MI components (`fluid_pipes`, `copper_rotor`, `bronze_machine_casing`, `pump`, `tin_rotor`, `basic_machine_hull`, `tin_cable`, `steel_upgrade`), none of which this campaign's MI port registers; the creative tab is the entry point |
 | farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
@@ -703,9 +771,9 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     on its north face and the side overlay on its east face, while the machine's working direction
     is its `facing` state. The behaviour follows `facing`; only the picture does not rotate.
 19. **No crafting recipes** for the extractor (see Content): the creative tab is the entry point.
-20. **The waste collectors are not ported** — the bronze/steel/electric twins that share the
-    steel extractor's machine class (`SteamFluidHarvestingMachineBlockEntity`, manure out);
-    they are the fluid-harvesting framework's next direct reuse (see slice 7's framework note).
+20. **The waste collectors are ported** (slice 10, `0.1.9`): the bronze/steel/electric twins
+    sharing the steel extractor's machine class (`SteamFluidHarvestingMachineBlockEntity`,
+    manure out) on slice 6–7's fluid-harvesting framework — see deviation 26 for what is left.
 21. **The composter's generated family covers vanilla compostables only** (the 122 items whose
     26.3 `minecraft:compostable` component the generator reads). Upstream generates from the
     whole item registry, so an item another mod makes compostable composts in upstream's
@@ -730,11 +798,33 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     a 4-stack of potions by hand still needs a data/command path at this pin, because
     `/item replace … 4` refuses ("can only stack up to 1") and container inserts cap at the
     item's limit — the tick itself reads any count.
+26. **The waste collectors have no redstone control, no fluid auto-extract and no `active`
+    model state** (deviation 17's shape for the harvesting framework): upstream's electric
+    twin wraps its consumer in a `RedstoneControlComponent` (default ignore) and both twins
+    auto-extract fluids in the facing direction; the port runs whenever an animal stands over
+    a powered collector, and a pipe drains the manure tank through the fluid capability
+    instead. The model is a plain tier casing cube with the jar's top overlay; upstream's
+    `active` top variant is carried as a texture but not shown. No crafting recipes (see
+    Content); the creative tab is the entry point.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.9 (slice 10, pin `11cd443`)**: the waste collectors in their three tiers
+  (`extended_industrialization:{bronze,steel,electric}_waste_collector`) on slice 6–7's
+  fluid-harvesting framework — a locked steam input ahead of the manure output on bronze
+  (8 buckets, 1 mB a tick) and steel (16 buckets, 2 mB a tick), the 32-bucket manure tank
+  alone behind the LV buffer on electric (4 EU a tick = 40 FE a tick, 12,000 FE a 300-tick
+  cycle), no item slots. The source is an animal standing over the machine (one counted,
+  however many stand there); every 300 paid ticks harvests 500 / 1,000 / 2,000 mB of
+  `extended_industrialization:manure` (slice 8's declared fluid, the composter's input).
+  Proved in game on all three tiers: exactly one cycle's store spent to 0 (parsed FE
+  12,000 → 0, steam 600 → 0, steam 300 → 0) for the exact manure out through the fluid
+  capability; a source-less powered electric control and a steam-less steel control with an
+  animal over it spend and harvest nothing. `SELFTEST=waste` inverts the electric harvest
+  (`EXIT:1`); the composter, brewery, extractor, honey and distilled legs stay green in the
+  same run.
 - **0.1.8 (slice 9, pin `11cd443`)**: the brewery in its two tiers
   (`extended_industrialization:{steel,electric}_brewery`) — three item inputs, three item
   outputs, a 32-bucket blazing-essence input tank, the steel tier paying EU out of a locked
@@ -810,6 +900,58 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.9 (the waste collectors, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the waste runtime tests, the waste declaration test and no implementation | compile failed, exit 101, 32 errors (`WasteTier`/`waste_tanks` not found) (`waste-0.1.9/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **125 passed** (was 115), 0 failed, exit 0 (`waste-0.1.9/sdk-test-final.log`; the first green run after the glue fix is `sdk-test.log`, same count) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`waste-0.1.9/sdk-clippy-final.log`) |
+| format | `cargo fmt --check` (forwarded; the fmt fixes were applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.8 — the remote runner does not sync formatted sources back) | exit 0 (`waste-0.1.9/sdk-fmt-final.log`, `sdk-fmt-apply.log`) |
+| generated tables | `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (279 brewery rows; 122 compost rows; seven casing plates) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset) | **158,611 B**, SHA-256 `60065c403924a9c17a24cc7b2c3d8e830d37ab13f859dfca14ae82d66d90077e`, no packed `Cargo.lock` (`waste-0.1.9/sdk-build-final.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `158611 bytes, SHA-256 60065c40…` (`waste-0.1.9/sdk-check-fits-final.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **16** recipe/loot files, every one in the 26.3 dialect, exit 0 |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-737b34383d3e` (`waste-0.1.9/launcher-build-final.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.8; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`waste-0.1.9/e2e-0.1.9-default.log`); the composter, brewery, extractor, honey-canning and distilled legs stay green in the same run |
+| counterfactual | `SELFTEST=waste tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the electric waste collector harvested 2000 mB of manure for exactly 12000 FE spent, so the assertion is alive` + `EXIT:1` (`waste-0.1.9/e2e-0.1.9-selftest-waste.log`) |
+
+Waste lines quoted from `e2e-0.1.9-default.log`:
+
+```
+  source-less electric waste collector after 40 powered ticks: … manure 0/32000 mB …, 12000/32000 FE (1200 EU), pumping 0/300, animals 0, active no, …
+  after the electric pumping run: … manure 2000/32000 mB of extended_industrialization:manure, 0/32000 FE (0 EU), pumping 0/300, animals 1, …
+  one animal over the electric collector gave 2000 mB of manure for exactly 12000 FE spent (parsed FE 12000 -> 0)
+  fluiddrain: Extracted 2000 mB of extended_industrialization:manure from tank 0.
+  steam-less steel waste collector after 40 ticks with a cow over it: … steam 0/16000 mB …, pumping 0/300, animals 1, …
+  after the steel pumping run: … steam 0/16000 mB …, manure 1000/16000 mB …, pumping 0/300, animals 1, …
+  steam tank: 600 -> 0 mB
+  fluiddrain: Extracted 1000 mB of extended_industrialization:manure from tank 1.
+  after the bronze pumping run: … steam 0/8000 mB …, manure 500/8000 mB …, pumping 0/300, animals 1, …
+  one animal over the bronze collector gave 500 mB of manure for exactly 300 mB of steam spent (parsed steam 300 -> 0)
+  fluiddrain: Extracted 500 mB of extended_industrialization:manure from tank 1.
+  each waste collector's loot table dropped one of its own item
+```
+
+Two defects only the game legs found, both fixed here:
+
+1. **`fluiddrain` did not recognise a waste collector** (a port glue defect, first leg
+   `waste-0.1.9/e2e-0.1.9-default-red-fluiddrain.log`, `FAIL` + `EXIT:1` at 00:24: the
+   harvested 2,000 mB sat in the tank, the store spent to 0, and `fluiddrain` answered "That
+   block entity is not one of this mod's machines"). The drain commands' machine lists named
+   every earlier machine but not the collectors; both `fluiddrain` (with the tier's manure
+   tank index) and `drain` now recognise all three. This is the class-of-mistake lesson of
+   the campaign applied in miniature: a new machine must join every command's list, and the
+   e2e's capability drain is what proves it.
+2. **The steel leg raced the dying control cow** (a harness defect, second leg
+   `waste-0.1.9/e2e-0.1.9-default-red2-steelrace.log`): after `kill @e[type=minecraft:cow]`
+   and a fixed `wait 6`, the cow still counted as an animal for a few ticks, banked 8 pumping
+   ticks once the 600 mB of steam landed (`steam 584/16000, pumping 8/300, animals 1`), and
+   the exact-cycle assertion failed. The leg now polls the readout until `animals 0` before
+   filling; the port was never at fault. The leg is `--headless`; no screenshot oracle exists
+   for this port, and every claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.8 (the brewery, pin `11cd443`)
 
@@ -1168,17 +1310,18 @@ port's own counter.
 
 ## Next slice
 
-**The waste collectors** (`extended_industrialization:{bronze,steel,electric}_waste_collector`),
-from deviation 20 and the coverage table — the fluid-harvesting framework's next direct reuse:
-they share the steel extractor's machine class (`SteamFluidHarvestingMachineBlockEntity`
-bronze/steel and the electric twin, `EIMachines.java:335-365`), harvesting manure into a tank
-that feeds the composter's manure input. Why it fits the `machines` tier: slices 6–7 proved
-every piece (facing read, neighbour test, `set_block_property` write, capability tanks, the
-pure pumping-ticks rule at both EU sources) and slice 8 declared the manure fluid. The first
-step is the jar inventory of the collectors' generated behaviour (eu cost, pumping ticks, mB
-per cycle, tank sizes per tier, read from tag `1.16.5-1.21.1`). The in-game assertion, in the
-same e2e leg: place a collector facing its source block with exactly one cycle's worth of
-steam/FE, run it to completion, assert parsed readouts — the store spent to 0 and the manure
-in the output tank leaving through the fluid capability; a source-less or steam-less control
-harvests nothing; `SELFTEST=waste` inverts the harvest assertion to `FAIL`/`EXIT:1`. Behind
-it: the farmer/steam farmer and the remaining multiblock families.
+**The farmers** (`extended_industrialization:{steam,electric}_farmer`, `EIMachines.java:130-137`),
+from the coverage table's multiblock families ("farmer / steam farmer … not ported — multiblocks
+and the machine frameworks are later families") — the first multiblock family, and the one its
+own framework was built for (`FarmerShapeMatcher`, `FarmerComponent`, bronze-plated-bricks /
+steel casings). Why it fits the `machines` tier's later half: slices 1–10 proved the single-block
+pieces (tier tick at both EU sources, tanks behind a locked slot, capability readouts); the
+farmer adds formation detection and area work on top. First step: jar inventory from tag
+`1.16.5-1.21.1` (the shape matcher's block map and dimensions, the component's tick/eu/planting
+rules, controller and casing block ids, tank sizes), confirming each surface at the pin and
+naming any absent part `blocked(<symbol>)` before writing code. The in-game assertion, in the
+same e2e leg: build the documented shape from the mod's own blocks, assert it forms (controller
+readout), plant/harvest one cycle with exactly one cycle's steam/FE, assert parsed store spent
+and product out through the capability; a mis-shaped control harvests nothing; `SELFTEST=farmer`
+inverts the harvest assertion to `FAIL`/`EXIT:1`. Behind it: the large furnace/macerator, the
+processing array, the beacon, the chainer and the tesla family.

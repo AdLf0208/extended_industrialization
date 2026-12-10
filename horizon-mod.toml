@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.6"
+version = "0.1.7"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -26,7 +26,11 @@ and every 100 paid ticks takes one honey level off the hive for 400 mB of honey,
 32,000 mB honey tank behind a 32,000 FE buffer. Slice 7 is the steel honey extractor, its steam
 twin: facing a beehive it pays 2 mB of steam a tick and every 100 paid ticks takes one honey
 level off the hive for 200 mB of honey, into a 16,000 mB honey tank behind a 16,000 mB steam
-input. The machine's own state
+input. Slice 8 is the composter in its three tiers (bronze, steel and electric): two item
+inputs and outputs and 16-bucket manure-in and composted-manure-out tanks, the steam tiers
+paying their EU out of a locked steam slot ahead of the recipe tanks, over the jar's one
+manager recipe (bone meal and mulch with 150 mB of manure for 200 mB of composted manure) and
+its generated family (every compostable item at upstream's amount for two bone meal). The machine's own state
 is exposed through /extended_industrialization. The rest of the canning machine's
 generated recipes, the multiblocks, the tesla network, the farmer and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]

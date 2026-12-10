@@ -64,6 +64,12 @@
 # nothing; with exactly 200 mB of steam, 100 pumping ticks at 2 mB/t take one level (3 -> 2)
 # for 200 mB of honey (multiplier 1), and the honey leaves tank 1 through the fluid capability.
 #
+# Composter (slice 8): the jar's manager recipe (bone meal + mulch + 150 mB manure -> 200 mB
+# composted manure) on the electric tier for exactly 400 EU and on steel for exactly 400 mB of
+# steam; a generated recipe (4 pumpkin pies -> 2 bone meal) on electric and, paid in steam, on bronze,
+# where a steam-less control runs nothing. SELFTEST=composter flips the composted-manure
+# assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -214,6 +220,10 @@ calcification_of() { sed -nE 's/.*calcification ([0-9]+)%.*/\1/p' <<<"$1"; }
 drained_of() { sed -nE 's/.*Extracted ([0-9]+) mB of .*/\1/p' <<<"$1"; }
 # cell_left_of LINE: the ticks a panel's cell has left, from "<n>/12000 left".
 cell_left_of() { sed -nE 's/.*cell .* ([0-9]+)\/[0-9]+ left.*/\1/p' <<<"$1"; }
+# manure_in_of LINE: the millibuckets of manure in a composter's input tank.
+manure_in_of() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:manure.*/\1/p' <<<"$1"; }
+# composted_out_of LINE: the millibuckets of composted manure in a composter's output tank.
+composted_out_of() { sed -nE 's/.*out: ([0-9]+) mB of extended_industrialization:composted_manure.*/\1/p' <<<"$1"; }
 # panel_distilled_of LINE: the millibuckets of distilled water in a panel's tank.
 panel_distilled_of() { sed -nE 's/.*water distilled water ([0-9]+) mB.*/\1/p' <<<"$1"; }
 # distilled_water_of LINE: the millibuckets of distilled water in a boiler's input tank.
@@ -292,7 +302,10 @@ control() {
               extended_industrialization:bronze_solar_boiler \
               extended_industrialization:steel_solar_boiler \
               extended_industrialization:electric_honey_extractor \
-              extended_industrialization:steel_honey_extractor; do
+              extended_industrialization:steel_honey_extractor \
+              extended_industrialization:bronze_composter \
+              extended_industrialization:steel_composter \
+              extended_industrialization:electric_composter; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -1266,6 +1279,153 @@ case "$REFUSED" in
     *) fail "an unknown cell id was accepted: $REFUSED" ;;
 esac
 
+# Composter (slice 8): three tiers on the canning machine's CrafterComponent tick. The jar
+# carries one manager recipe (1 bone meal + 1 mulch + 150 mB manure -> 200 mB composted
+# manure, 4 EU x 100, no item output) and a generated family (a compostable item at upstream's
+# amount -> 2 bone meal, 2 EU x 100, no fluids); the electric tier proves the manager row and
+# the generated row, the bronze tier proves the generated row paid in steam (and that without
+# steam it runs nothing), the steel tier proves the manager row paid in steam.
+echo "== the composter: the jar's manager recipe on the electric tier =="
+ELC=0; BZC=1; STC=2; CPZ=4
+for pair in "$ELC:electric" "$BZC:bronze" "$STC:steel"; do
+    x=${pair%%:*}; tier=${pair##*:}
+    ctl command "setblock $x 100 $CPZ extended_industrialization:${tier}_composter" >/dev/null
+    ctl wait 4
+    got=$(ctl block "$x" 100 "$CPZ" | jq -r '.name // .block // empty')
+    echo "  block($x,100,$CPZ) = $got"
+    [ "$got" = "extended_industrialization:${tier}_composter" ] \
+        || fail "expected extended_industrialization:${tier}_composter at $x,100,$CPZ, got '$got'"
+done
+line=$(info "$BZC" 100 "$CPZ")
+echo "  fresh bronze composter: $line"
+[ "$(steam_capacity_of "$line")" = 2000 ] \
+    || fail "the bronze composter's steam slot is not 2,000 mB: $line"
+say "extended_industrialization fluid 150 $ELC 100 $CPZ manure"
+REPLY=$(wait_chat "Inserted 150 mB of extended_industrialization:manure into tank 0.")
+echo "  fluid manure: $REPLY"
+[ "$REPLY" = "Inserted 150 mB of extended_industrialization:manure into tank 0." ] \
+    || fail "the declared manure fluid did not fill the electric composter: $REPLY"
+put_slot "$ELC" 100 "$CPZ" 0 minecraft:bone_meal
+put_slot "$ELC" 100 "$CPZ" 1 extended_industrialization:mulch
+say "extended_industrialization energy 4000 $ELC 100 $CPZ"
+REPLY=$(wait_chat "Energy set to 4000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 4000 FE." ] \
+    || fail "the electric composter's buffer did not take 4,000 FE: $REPLY"
+ctl wait 6
+line=$(info "$ELC" 100 "$CPZ")
+echo "  composter started: $line"
+case "$line" in
+    *"active extended_industrialization:composter/fertilizer/composted_manure"*) ;;
+    *) fail "the composted manure recipe did not start: $line" ;;
+esac
+case "$line" in
+    *"in: empty"*) ;;
+    *) fail "the run did not take 150 mB of manure at the start: $line" ;;
+esac
+ctl wait 80
+line=$(info "$ELC" 100 "$CPZ")
+echo "  after the composting run: $line"
+COMPOSTED=$(composted_out_of "$line")
+echo "  composted manure out: $COMPOSTED mB"
+if [ "$SELFTEST" = composter ]; then
+    [ "$COMPOSTED" = 0 ] \
+        || fail "SELFTEST: the composter gave $COMPOSTED mB of composted manure, so the assertion is alive"
+fi
+[ "$COMPOSTED" = 200 ] \
+    || fail "expected 200 mB of composted manure in the output tank, got '$COMPOSTED' ($line)"
+case "$line" in
+    *"in: empty"*) ;;
+    *) fail "the manure was not consumed: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] || fail "the bone meal was not consumed: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the mulch was not consumed: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "the run did not spend exactly 400 EU: $line"
+echo "  one bone meal + one mulch + 150 mB of manure -> 200 mB of composted manure, all consumed"
+say "extended_industrialization fluiddrain 1000 $ELC 100 $CPZ down"
+REPLY=$(wait_chat "Extracted 200 mB of extended_industrialization:composted_manure from tank 1.")
+echo "  fluiddrain: $REPLY"
+[ "$REPLY" = "Extracted 200 mB of extended_industrialization:composted_manure from tank 1." ] \
+    || fail "the composted manure did not leave through the fluid capability: $REPLY"
+
+echo "== the composter: a generated recipe (pumpkin pie x4 -> bone meal x2) on the electric tier =="
+put_slot "$ELC" 100 "$CPZ" 0 minecraft:pumpkin_pie 4
+say "extended_industrialization energy 32000 $ELC 100 $CPZ"
+REPLY=$(wait_chat "Energy set to 32000 FE.")
+echo "  energy: $REPLY"
+ctl wait 60
+line=$(info "$ELC" 100 "$CPZ")
+echo "  after the generated run: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the 4 pumpkin pies were not consumed: $line"
+[ "$(slot_of "$line" 2)" = "minecraft:bone_meal x2" ] \
+    || fail "expected bone_meal x2 in output slot 2, got '$(slot_of "$line" 2)' ($line)"
+echo "  4 pumpkin pies -> 2 bone meal in slot 2"
+
+echo "== the composter: the bronze tier pays steam and runs nothing without it =="
+put_slot "$BZC" 100 "$CPZ" 0 minecraft:pumpkin_pie 4
+ctl wait 40
+line=$(info "$BZC" 100 "$CPZ")
+echo "  steam-less bronze composter after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "a steam-less bronze composter started a run: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = "minecraft:pumpkin_pie x4" ] \
+    || fail "a steam-less bronze composter took the pumpkin pies: $line"
+[ "$(steam_of "$line")" = 0 ] || fail "a steam-less bronze composter invented steam: $line"
+say "extended_industrialization fluid 200 $BZC 100 $CPZ steam"
+REPLY=$(wait_chat "Inserted 200 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 200 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "steam did not fill the bronze composter's slot: $REPLY"
+ctl wait 180
+line=$(info "$BZC" 100 "$CPZ")
+echo "  after the bronze steam run: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the bronze run did not consume the 4 pumpkin pies: $line"
+[ "$(slot_of "$line" 2)" = "minecraft:bone_meal x2" ] \
+    || fail "expected bone_meal x2 in the bronze output slot 2, got '$(slot_of "$line" 2)' ($line)"
+[ "$(steam_of "$line")" = 0 ] || fail "the bronze run did not spend exactly 200 mB of steam: $line"
+echo "  200 mB of steam paid for the generated run, parsed 200 -> 0"
+
+echo "== the composter: the manager recipe on the steel tier, paid in steam =="
+say "extended_industrialization fluid 400 $STC 100 $CPZ steam"
+REPLY=$(wait_chat "Inserted 400 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 400 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "steam did not fill the steel composter's slot: $REPLY"
+say "extended_industrialization fluid 150 $STC 100 $CPZ manure"
+REPLY=$(wait_chat "Inserted 150 mB of extended_industrialization:manure into tank 1.")
+echo "  fluid manure: $REPLY"
+[ "$REPLY" = "Inserted 150 mB of extended_industrialization:manure into tank 1." ] \
+    || fail "manure did not fill the steel composter's recipe tank: $REPLY"
+put_slot "$STC" 100 "$CPZ" 0 minecraft:bone_meal
+put_slot "$STC" 100 "$CPZ" 1 extended_industrialization:mulch
+ctl wait 6
+line=$(info "$STC" 100 "$CPZ")
+echo "  steel composter started: $line"
+case "$line" in
+    *"active extended_industrialization:composter/fertilizer/composted_manure"*) ;;
+    *) fail "the composted manure recipe did not start on steel: $line" ;;
+esac
+ctl wait 180
+line=$(info "$STC" 100 "$CPZ")
+echo "  after the steel composting run: $line"
+[ "$(steam_of "$line")" = 0 ] || fail "the steel run did not spend exactly 400 mB of steam: $line"
+case "$line" in
+    *"in: empty"*) ;;
+    *) fail "the steel run did not consume the manure: $line" ;;
+esac
+[ "$(composted_out_of "$line")" = 200 ] \
+    || fail "expected 200 mB of composted manure from the steel tier, got '$(composted_out_of "$line")' ($line)"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the steel run did not consume the bone meal: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the steel run did not consume the mulch: $line"
+echo "  400 mB of steam + 150 mB of manure -> 200 mB of composted manure on steel"
+say "extended_industrialization fluiddrain 1000 $STC 100 $CPZ down"
+REPLY=$(wait_chat "Extracted 200 mB of extended_industrialization:composted_manure from tank 2.")
+echo "  fluiddrain: $REPLY"
+[ "$REPLY" = "Extracted 200 mB of extended_industrialization:composted_manure from tank 2." ] \
+    || fail "the steel tier's composted manure did not leave tank 2: $REPLY"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
@@ -1339,6 +1499,19 @@ jq -e --arg id "extended_industrialization:steel_honey_extractor" \
     '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
     || fail "the broken steel_honey_extractor did not drop its own item: $BROKE"
 echo "  the steel extractor's loot table dropped one of its own item"
+for pair in "$ELC:electric" "$BZC:bronze" "$STC:steel"; do
+    x=${pair%%:*}; tier=${pair##*:}
+    ctl tp "$x.5" 100 3.5 >/dev/null
+    ctl wait 4
+    ctl look-at-block "$x" 100 "$CPZ" up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$x" 100 "$CPZ" 2>&1 || true)
+    echo "  break ${tier}_composter at $x,100,$CPZ: $BROKE"
+    jq -e --arg id "extended_industrialization:${tier}_composter" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken ${tier}_composter did not drop its own item: $BROKE"
+done
+echo "  each composter's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -1346,4 +1519,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

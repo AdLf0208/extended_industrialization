@@ -19,5 +19,12 @@
   "item.extended_industrialization.electric_honey_extractor": "Electric Honey Extractor",
   "block.extended_industrialization.steel_honey_extractor": "Steel Honey Extractor",
   "item.extended_industrialization.steel_honey_extractor": "Steel Honey Extractor",
-  "text.extended_industrialization.solar_boiler_calcification": "Will calcify and lose efficiency over time to a minimum of 33% efficiency when not using distilled water. Using an axe on the boiler will reset its calcification."
+  "text.extended_industrialization.solar_boiler_calcification": "Will calcify and lose efficiency over time to a minimum of 33% efficiency when not using distilled water. Using an axe on the boiler will reset its calcification.",
+  "block.extended_industrialization.bronze_composter": "Bronze Composter",
+  "item.extended_industrialization.bronze_composter": "Bronze Composter",
+  "block.extended_industrialization.steel_composter": "Steel Composter",
+  "item.extended_industrialization.steel_composter": "Steel Composter",
+  "block.extended_industrialization.electric_composter": "Electric Composter",
+  "item.extended_industrialization.electric_composter": "Electric Composter",
+  "item.extended_industrialization.mulch": "Mulch"
 }

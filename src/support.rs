@@ -19,13 +19,14 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    BEEHIVE_IDS, BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, CAPACITY_FE, Calcification,
-    Canning, CellInSlot, CellSpec, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB,
-    Extractor, ExtractorPorts, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID,
+    BEEHIVE_IDS, BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, CAPACITY_FE,
+    COMPOSTED_MANURE, Calcification, Canning, CellInSlot, CellSpec, Composter, ComposterSaved,
+    ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor,
+    ExtractorPorts, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE,
     OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE,
     STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor,
-    SteamExtractorPorts, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, hive_pos, panel,
-    recipe,
+    SteamExtractorPorts, Sun, TANK_CAPACITY_MB, WATER, Water, Weather, boiler, composter_recipe_id,
+    hive_pos, panel, recipe,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -44,6 +45,11 @@ const SOLAR_TICKS: &str = "extended_industrialization:solar_ticks";
 /// The fluid the panel's tank is locked to (`EIFluids.DISTILLED_WATER`), declared as a tank-only
 /// fluid exactly as the boiler's steam is (see [`declared_fluids`]).
 const DISTILLED_WATER: &str = "extended_industrialization:distilled_water";
+/// The manure fluid the composter takes (`EIFluids.MANURE`), declared tank-only here exactly
+/// as the boiler's steam is (see [`declared_fluids`]).
+const MANURE_FLUID: &str = MANURE;
+/// The composted manure fluid the composter gives (`EIFluids.COMPOSTED_MANURE`), likewise.
+const COMPOSTED_MANURE_FLUID: &str = COMPOSTED_MANURE;
 /// One panel tank: `32 * FluidType.BUCKET_VOLUME`.
 const PANEL_TANK_MB: i32 = 32_000;
 
@@ -81,6 +87,9 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     declare_extractor(r);
     declare_steel_extractor(r);
+    for tier in ComposterTier::ALL {
+        declare_composter(r, tier);
+    }
 }
 
 /// The tank-only fluids this package declares, as the paths `declare_fluid` takes (the registrar
@@ -89,7 +98,13 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
 /// `MIFluids.STEAM`, `EIFluids.DISTILLED_WATER` and `EIFluids.HONEY`; a package may only
 /// declare a fluid in its own namespace, so all three are EI's own keys.
 pub(crate) fn declared_fluids() -> &'static [&'static str] {
-    &["steam", "distilled_water", "honey"]
+    &[
+        "steam",
+        "distilled_water",
+        "honey",
+        "manure",
+        "composted_manure",
+    ]
 }
 
 /// The fluid a `/extended_industrialization fluid … <fluid>` argument names: the two water types
@@ -102,6 +117,8 @@ fn fluid_arg_of(word: &str) -> Option<&'static str> {
         "distilled" | "distilled_water" | DISTILLED_WATER => Some(DISTILLED_WATER),
         "honey" | HONEY => Some(HONEY),
         "steam" | STEAM => Some(STEAM),
+        "manure" | MANURE_FLUID => Some(MANURE_FLUID),
+        "composted_manure" | COMPOSTED_MANURE_FLUID => Some(COMPOSTED_MANURE_FLUID),
         _ => None,
     }
 }
@@ -1278,6 +1295,404 @@ fn steel_extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) 
 }
 
 // ---------------------------------------------------------------------------
+// The composter (slice 8)
+// ---------------------------------------------------------------------------
+
+/// One composter (`EIMachines.java:268-280`): a block entity type of its own, the canning
+/// machine's two input and two output slots, and its tier's tanks — a locked steam slot ahead
+/// of the 16-bucket manure input and composted-manure output on a steam tier, the two recipe
+/// tanks alone on the electric tier, which also declares the LV insert-only buffer.
+fn declare_composter(r: &mut dyn Registrar, tier: ComposterTier) {
+    let path = tier.id().rsplit(':').next().unwrap_or(tier.id());
+    let block = r.block_key(tier.id());
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    let _ = r.block_entity_part(&kind, ComposterPart { tier });
+    r.block_container(&block, container());
+    r.block_fluids(&block, composter_tanks(tier));
+    if !tier.is_steam() {
+        r.block_energy(&block, battery());
+    }
+}
+
+/// A composter tier's tanks: the steam slot (steam tiers) is an input ahead of the recipe
+/// manure input; the composted-manure tank is the only output. Every face reaches every tank,
+/// as `MachineInventoryComponent` orders its fluid inputs before its fluid outputs.
+pub(crate) fn composter_tanks(tier: ComposterTier) -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = tier.tank_capacities().to_vec();
+    let all: Vec<usize> = (0..tanks.tanks.len()).collect();
+    tanks.faces = array::from_fn(|_| all.clone());
+    tanks.inputs = (0..=tier.in_tank()).collect();
+    tanks.outputs = vec![tier.out_tank()];
+    tanks
+}
+
+/// The saved `fluids` list at a tier's tank count, amounts clamped per tank.
+fn read_tanks_n(nbt: &Compound, capacities: &[i32]) -> Vec<Tank> {
+    let mut tanks: Vec<Tank> = capacities.iter().map(|_| Tank::default()).collect();
+    let Some(Tag::List(entries)) = nbt.get(&"fluids".into()) else {
+        return tanks;
+    };
+    for ((tank, capacity), entry) in tanks.iter_mut().zip(capacities).zip(entries) {
+        let Tag::Compound(entry) = entry else {
+            continue;
+        };
+        if let Some(Tag::String(fluid)) = entry.get(&"Fluid".into())
+            && fluid.to_string_lossy() != "minecraft:empty"
+        {
+            tank.fluid = Some(fluid.to_string_lossy());
+        }
+        if let Some(Tag::Int(amount)) = entry.get(&"Amount".into()) {
+            tank.amount = (*amount).clamp(0, *capacity);
+        }
+    }
+    tanks
+}
+
+/// Writes a tier's tanks back in the engine's saved shape, an empty tank as
+/// `minecraft:empty` so the tank numbers stay in place.
+fn write_tanks_n(nbt: &mut Compound, tanks: &[Tank], capacities: &[i32]) {
+    let list = tanks
+        .iter()
+        .zip(capacities)
+        .map(|(tank, capacity)| {
+            let mut entry = Compound::new();
+            entry.insert(
+                "Fluid".into(),
+                Tag::String(tank.fluid.as_deref().unwrap_or("minecraft:empty").into()),
+            );
+            entry.insert("Amount".into(), Tag::Int(tank.amount.clamp(0, *capacity)));
+            Tag::Compound(entry)
+        })
+        .collect();
+    nbt.insert("fluids".into(), Tag::List(list));
+}
+
+/// The composter's slots and tanks seen through [`Ports`], at its tier's tank sizes.
+struct ComposterView<'a> {
+    host: &'a dyn Host,
+    items: &'a mut Vec<Option<ItemStack>>,
+    tanks: Vec<Tank>,
+    capacities: &'static [i32],
+}
+
+impl ComposterView<'_> {
+    fn slot(&self, index: usize) -> Option<&ItemStack> {
+        self.items.get(index).and_then(Option::as_ref)
+    }
+}
+
+impl Ports for ComposterView<'_> {
+    fn count(&self, item: &ItemSpec) -> u32 {
+        (0..INPUT_SLOTS)
+            .filter_map(|index| self.slot(index))
+            .filter(|stack| is_item(self.host, stack, item))
+            .map(ItemStack::count)
+            .sum()
+    }
+
+    fn take(&mut self, item: &ItemSpec, amount: u32) -> u32 {
+        let host = self.host;
+        let mut left = amount;
+        let mut taken = 0;
+        for index in 0..INPUT_SLOTS {
+            if left == 0 {
+                break;
+            }
+            let Some(stack) = self.items.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            if !is_item(host, stack, item) {
+                continue;
+            }
+            let held = stack.count();
+            let moved = held.min(left);
+            left -= moved;
+            taken += moved;
+            self.items[index] = ItemStack::new(stack.item(), held - moved);
+        }
+        taken
+    }
+
+    fn room(&self, item: &ItemSpec, amount: u32) -> u32 {
+        let mut room = 0;
+        for index in INPUT_SLOTS..SLOTS {
+            match self.slot(index) {
+                Some(stack) if is_item(self.host, stack, item) => {
+                    room += stack_size(self.host, item.id).saturating_sub(stack.count());
+                }
+                Some(_) => {}
+                None => room += stack_size(self.host, item.id),
+            }
+        }
+        room.min(amount)
+    }
+
+    fn put(&mut self, item: &ItemSpec, amount: u32) -> u32 {
+        let host = self.host;
+        let Some(unit) = stack_of(host, item, 1) else {
+            return amount;
+        };
+        let limit = stack_size(host, item.id);
+        let mut left = amount;
+        for index in INPUT_SLOTS..SLOTS {
+            if left == 0 {
+                break;
+            }
+            match self.items.get_mut(index).and_then(Option::as_mut) {
+                Some(stack) if is_item(host, stack, item) => {
+                    let held = stack.count();
+                    let fits = limit.saturating_sub(held).min(left);
+                    if fits > 0
+                        && let Ok(()) = stack.grow(fits)
+                    {
+                        left -= fits;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let fits = limit.min(left);
+                    let mut stack = unit.clone();
+                    if stack.set_count(fits).is_ok() {
+                        self.items[index] = Some(stack);
+                        left -= fits;
+                    }
+                }
+            }
+        }
+        left
+    }
+
+    fn fluid(&self, tank: usize, fluid: &str) -> i32 {
+        match self.tanks.get(tank) {
+            Some(held) if held.fluid.as_deref() == Some(fluid) => held.amount,
+            _ => 0,
+        }
+    }
+
+    fn take_fluid(&mut self, tank: usize, fluid: &str, amount: i32) -> i32 {
+        let Some(held) = self.tanks.get_mut(tank) else {
+            return 0;
+        };
+        if held.fluid.as_deref() != Some(fluid) {
+            return 0;
+        }
+        let taken = held.amount.min(amount);
+        held.amount -= taken;
+        if held.amount == 0 {
+            held.fluid = None;
+        }
+        taken
+    }
+
+    fn fluid_room(&self, tank: usize, fluid: &str, amount: i32) -> i32 {
+        match (self.tanks.get(tank), self.capacities.get(tank)) {
+            (Some(held), Some(capacity))
+                if held.fluid.is_none() || held.fluid.as_deref() == Some(fluid) =>
+            {
+                (capacity - held.amount).min(amount)
+            }
+            _ => 0,
+        }
+    }
+
+    fn put_fluid(&mut self, tank: usize, fluid: &str, amount: i32) -> i32 {
+        let Some(capacity) = self.capacities.get(tank).copied() else {
+            return amount;
+        };
+        let Some(held) = self.tanks.get_mut(tank) else {
+            return amount;
+        };
+        if held.fluid.is_some() && held.fluid.as_deref() != Some(fluid) {
+            return amount;
+        }
+        let fits = (capacity - held.amount).min(amount);
+        if fits > 0 {
+            held.amount += fits;
+            held.fluid = Some(fluid.to_owned());
+        }
+        amount - fits
+    }
+}
+
+/// The saved active composter recipe id, if the tables still hold it.
+fn be_composter_recipe(nbt: &Compound) -> Option<&'static str> {
+    match nbt.get(&"activeRecipe".into()) {
+        Some(Tag::String(value)) => {
+            let id = value.to_string_lossy();
+            composter_recipe_id(&id)
+        }
+        _ => None,
+    }
+}
+
+fn composter_state(nbt: &Compound, tier: ComposterTier) -> Composter {
+    Composter::from_saved(
+        tier,
+        &ComposterSaved {
+            energy: be_int(nbt, "energy"),
+            used_eu: be_long(nbt, "usedEnergy"),
+            recipe_energy: be_long(nbt, "recipeEnergy"),
+            recipe_max_eu: be_long(nbt, "recipeMaxEu"),
+            efficiency: be_int(nbt, "efficiencyTicks"),
+            max_efficiency: be_int(nbt, "maxEfficiencyTicks"),
+            active: be_composter_recipe(nbt),
+        },
+    )
+}
+
+fn store_composter(nbt: &mut Compound, machine: &Composter) {
+    let saved = machine.saved();
+    set_be_int(nbt, "energy", saved.energy);
+    set_be_long(nbt, "usedEnergy", saved.used_eu);
+    set_be_long(nbt, "recipeEnergy", saved.recipe_energy);
+    set_be_long(nbt, "recipeMaxEu", saved.recipe_max_eu);
+    set_be_int(nbt, "efficiencyTicks", saved.efficiency);
+    set_be_int(nbt, "maxEfficiencyTicks", saved.max_efficiency);
+    set_be_recipe(nbt, saved.active);
+}
+
+/// A composter's block-entity Part: upstream's `CrafterComponent` tick at the tier's rate,
+/// paid from the FE buffer (electric) or the steam slot (bronze/steel).
+struct ComposterPart {
+    tier: ComposterTier,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for ComposterPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ComposterPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let tier = self.tier;
+        let fields = &mut *event.entity;
+        if fields.items.len() < SLOTS {
+            fields.items.resize(SLOTS, None);
+        }
+        // As the canning machine's Part: the engine sizes the slots only on a `Changed`
+        // reply, so the first tick of a fresh or reloaded entity has to write back.
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let before = composter_state(&fields.nbt, tier);
+        let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
+        let mut after = before;
+        let tanks = {
+            let base: &dyn Host = host;
+            let mut view = ComposterView {
+                host: base,
+                items: &mut fields.items,
+                tanks: before_tanks.clone(),
+                capacities: tier.tank_capacities(),
+            };
+            after.tick(&mut view);
+            view.tanks
+        };
+        if after != before || tanks != before_tanks {
+            store_composter(&mut fields.nbt, &after);
+            write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
+        } else if slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The composter at `pos`, when the block there is one of the three, and the block entity
+/// behind it.
+fn composter_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(ComposterTier, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let tier = ComposterTier::from_id(&id)?;
+    let entity = host.block_entity(level, pos)?;
+    Some((tier, entity))
+}
+
+/// A composter's info line: its store (steam or FE), its tanks, its four slots, its run.
+fn composter_line(
+    host: &dyn Host,
+    tier: ComposterTier,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let status = composter_state(&nbt, tier).status();
+    let tanks = read_tanks_n(&nbt, tier.tank_capacities());
+    let now = entity
+        .level(host)
+        .and_then(|level| level.game_time(host))
+        .unwrap_or(0);
+    let active = status.active.unwrap_or("none");
+    let tank = |index: usize| match (
+        tanks.get(index).and_then(|held| held.fluid.as_deref()),
+        tanks.get(index).map_or(0, |held| held.amount),
+    ) {
+        (Some(fluid), amount) => format!("{amount} mB of {fluid}"),
+        (None, _) => "empty".to_owned(),
+    };
+    let slots: Vec<String> = (0..SLOTS)
+        .map(
+            |index| match entity.item_slot(host, index as u32).ok().flatten() {
+                Some(stack) => format!("{index}={}", slot_text(host, &stack)),
+                None => format!("{index}=empty"),
+            },
+        )
+        .collect();
+    let store = match tier.steam_tank() {
+        Some(steam_tank) => {
+            let mb = match tanks[steam_tank].fluid.as_deref() {
+                Some(STEAM) => tanks[steam_tank].amount,
+                _ => 0,
+            };
+            format!("steam {mb}/{} mB of {STEAM}", tier.steam_capacity_mb())
+        }
+        None => format!(
+            "{}/{} FE ({} EU)",
+            status.energy,
+            CAPACITY_FE,
+            status.energy / FE_PER_EU
+        ),
+    };
+    let rate = match tier.steam_tank() {
+        Some(_) => format!("{} EU/t", status.recipe_max_eu),
+        None => format!("{} FE/t", status.recipe_max_eu * i64::from(FE_PER_EU)),
+    };
+    Some(format!(
+        "{} at {},{},{}: {store}, in: {}, out: {}, slots [{}], progress {}/1000, {rate}, efficiency {}/{}, active {active}, t={now}",
+        tier.id(),
+        pos[0],
+        pos[1],
+        pos[2],
+        tank(tier.in_tank()),
+        tank(tier.out_tank()),
+        slots.join(", "),
+        status.progress_permille,
+        status.efficiency,
+        status.max_efficiency,
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -1815,9 +2230,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some((tier, entity)) = composter_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match composter_line(base, tier, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric honey extractor or a steel honey extractor).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, or a composter).",
     );
 }
 
@@ -1848,10 +2271,25 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let mut extractor = Extractor::from_saved(be_int(&nbt, "energy"), 0);
         extractor.energy = 0;
         (entity, extractor.insert_fe(amount.max(0)))
+    } else if let Some((tier, entity)) = composter_at(base, command, pos) {
+        if tier.is_steam() {
+            say(
+                host,
+                "That block entity is not an electric canning machine, an electric honey extractor or an electric composter; nothing was changed.",
+            );
+            return;
+        }
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut machine = composter_state(&nbt, tier);
+        machine.energy = 0;
+        (entity, machine.insert_fe(amount.max(0)))
     } else {
         say(
             host,
-            "That block entity is not an electric canning machine or an electric honey extractor; nothing was changed.",
+            "That block entity is not an electric canning machine, an electric honey extractor or an electric composter; nothing was changed.",
         );
         return;
     };
@@ -1873,7 +2311,7 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
 /// the canning machine plain water or honey, a panel distilled water, a boiler either water,
 /// the steel honey extractor steam.
 fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
-    let usage = "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey|steam>";
+    let usage = "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey|steam|manure|composted_manure>";
     let (Some(pos), Some(amount), Some(named)) = (
         block_pos(command, "pos"),
         integer(command, "amount"),
@@ -1885,7 +2323,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let Some(fluid) = fluid_arg_of(named) else {
         say(
             host,
-            format!("Unknown fluid '{named}': water, distilled_water, honey or steam."),
+            format!("Unknown fluid '{named}': water, distilled_water, honey, steam or manure."),
         );
         return;
     };
@@ -1899,12 +2337,56 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let panel = panel_at(base, command, pos);
     let boiler = boiler_at(base, command, pos);
     let steel_extractor = steel_extractor_at(base, command, pos);
-    if machine.is_none() && panel.is_none() && boiler.is_none() && steel_extractor.is_none() {
+    let composter = composter_at(base, command, pos);
+    if machine.is_none()
+        && panel.is_none()
+        && boiler.is_none()
+        && steel_extractor.is_none()
+        && composter.is_none()
+    {
         say(
             host,
             "That block entity is not one of this mod's water machines; nothing was changed.",
         );
         return;
+    }
+    // A composter's target tank depends on the tier and fluid: the electric machine takes
+    // manure in tank 0; a steam tier takes steam in its locked slot (tank 0) and manure in
+    // the recipe input behind it (tank 1).
+    let mut target_tank = INPUT_TANK;
+    if let Some((tier, _)) = composter {
+        let accepted = match tier.steam_tank() {
+            Some(steam_tank) => {
+                if fluid == STEAM {
+                    target_tank = steam_tank;
+                    true
+                } else if fluid == MANURE_FLUID {
+                    target_tank = tier.in_tank();
+                    true
+                } else {
+                    false
+                }
+            }
+            None => fluid == MANURE_FLUID,
+        };
+        if !accepted {
+            say(
+                host,
+                match tier.steam_tank() {
+                    Some(_) => format!(
+                        "The {}'s tanks hold {STEAM} (tank {}) or {MANURE_FLUID} (tank {}) only; nothing was inserted.",
+                        tier.id(),
+                        tier.steam_tank().unwrap_or(0),
+                        tier.in_tank()
+                    ),
+                    None => format!(
+                        "The {}'s input tank holds {MANURE_FLUID} only; nothing was inserted.",
+                        tier.id()
+                    ),
+                },
+            );
+            return;
+        }
     }
     if machine.is_some() && fluid != WATER && fluid != HONEY {
         say(
@@ -1922,7 +2404,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     }
-    if boiler.is_some() && (fluid == HONEY || fluid == STEAM) {
+    if boiler.is_some() && fluid != WATER && fluid != DISTILLED_WATER {
         say(
             host,
             format!(
@@ -1952,7 +2434,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         Some(tanks) => {
             let resource = FluidResource::of(&FluidStack::new(key, 1));
             host.transaction(|host, tx| {
-                Ok::<u32, ()>(tanks.insert(host, tx, INPUT_TANK, &resource, want))
+                Ok::<u32, ()>(tanks.insert(host, tx, target_tank, &resource, want))
             })
             .unwrap_or(0)
         }
@@ -1979,6 +2461,8 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
             fill_tank_compound(host, entity, fluid, want_i32, TANK_CAPACITY_MB, true)
         } else if let Some(entity) = steel_extractor {
             fill_tank_compound(host, entity, fluid, want_i32, STEEL_EXTRACTOR_TANK_MB, true)
+        } else if let Some((tier, entity)) = composter {
+            fill_composter_tank(host, entity, tier, target_tank, fluid, want_i32)
         } else {
             0
         }
@@ -1987,8 +2471,42 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     };
     say(
         host,
-        format!("Inserted {inserted} mB of {fluid} into tank {INPUT_TANK}."),
+        format!("Inserted {inserted} mB of {fluid} into tank {target_tank}."),
     );
+}
+
+/// Writes a declared mod fluid into one of a composter's tanks through its saved `fluids`
+/// compound, answering how many went in.
+fn fill_composter_tank(
+    host: &mut dyn ServerHost,
+    entity: BlockEntityRef,
+    tier: ComposterTier,
+    tank_index: usize,
+    fluid: &str,
+    want: i32,
+) -> u32 {
+    let base: &dyn Host = host;
+    let Some(nbt) = entity.data(base) else {
+        return 0;
+    };
+    let capacities = tier.tank_capacities();
+    let Some(&capacity) = capacities.get(tank_index) else {
+        return 0;
+    };
+    let mut tanks = read_tanks_n(&nbt, capacities);
+    let Some(tank) = tanks.get_mut(tank_index) else {
+        return 0;
+    };
+    let taken = add_to_tank(tank, fluid, want, capacity);
+    if taken <= 0 {
+        return 0;
+    }
+    let mut patch = Compound::new();
+    write_tanks_n(&mut patch, &tanks, capacities);
+    if entity.merge_data(host, patch).is_err() {
+        return 0;
+    }
+    u32::try_from(taken).unwrap_or(0)
 }
 
 /// Writes a declared mod fluid into a block entity's input tank through its saved `fluids`
@@ -2161,6 +2679,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && boiler_at(base, command, pos).is_none()
         && extractor_at(base, command, pos).is_none()
         && steel_extractor_at(base, command, pos).is_none()
+        && composter_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -2220,15 +2739,22 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let (ours, tank_index) = {
         let base: &dyn Host = host;
         let extractor = extractor_at(base, command, pos).is_some();
+        let composter = composter_at(base, command, pos);
         (
             machine_at(base, command, pos).is_some()
                 || panel_at(base, command, pos).is_some()
                 || boiler_at(base, command, pos).is_some()
                 || extractor
-                || steel_extractor_at(base, command, pos).is_some(),
+                || steel_extractor_at(base, command, pos).is_some()
+                || composter.is_some(),
             // The electric extractor's honey tank is its only tank (0); the steel extractor's
-            // is tank 1 behind its steam input, as every other machine's output is.
-            if extractor { 0 } else { OUTPUT_TANK },
+            // is tank 1 behind its steam input, as every other machine's output is. A steam
+            // composter's output sits behind its steam slot and manure input (tank 2).
+            match composter {
+                Some((tier, _)) => tier.out_tank(),
+                None if extractor => 0,
+                None => OUTPUT_TANK,
+            },
         )
     };
     if !ours {
@@ -2742,9 +3268,37 @@ mod tests {
     fn honey_is_declared_alongside_steam_and_distilled_water() {
         assert_eq!(
             declared_fluids(),
-            &["steam", "distilled_water", "honey"],
+            &[
+                "steam",
+                "distilled_water",
+                "honey",
+                "manure",
+                "composted_manure"
+            ],
             "every tank-only fluid this package declares must be declared"
         );
+    }
+
+    #[test]
+    fn the_composter_tiers_declare_their_tanks() {
+        let bronze = composter_tanks(ComposterTier::Bronze);
+        assert_eq!(bronze.tanks, vec![2_000, 16_000, 16_000]);
+        assert_eq!(bronze.inputs, vec![0, 1], "steam slot, then manure input");
+        assert_eq!(bronze.outputs, vec![2]);
+        let steel = composter_tanks(ComposterTier::Steel);
+        assert_eq!(steel.tanks, vec![4_000, 16_000, 16_000]);
+        assert_eq!(steel.inputs, vec![0, 1]);
+        assert_eq!(steel.outputs, vec![2]);
+        let electric = composter_tanks(ComposterTier::Electric);
+        assert_eq!(electric.tanks, vec![16_000, 16_000]);
+        assert_eq!(electric.inputs, vec![0]);
+        assert_eq!(electric.outputs, vec![1]);
+        assert_eq!(fluid_arg_of("manure"), Some(MANURE_FLUID));
+        assert_eq!(
+            fluid_arg_of("composted_manure"),
+            Some(COMPOSTED_MANURE_FLUID)
+        );
+        assert_eq!(fluid_arg_of(MANURE_FLUID), Some(MANURE_FLUID));
     }
 
     #[test]

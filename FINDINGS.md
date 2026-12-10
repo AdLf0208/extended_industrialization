@@ -146,3 +146,29 @@ as the tag source (`EIMachines.java:310-320`, `SteamFluidHarvestingMachineBlockE
 
 The port keeps slice 6's full-tank fix (the level is taken only when the whole 200 mB fits).
 The waste collectors (`EIMachines.java:335-365`) are the same machine class with manure output.
+
+## Slice 8 — the composter (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar's data (`recipe/composter/fertilizer/composted_manure.json`, the three
+`machines/composter/{craft,assembler,packer,unpacker}` recipe sets, blockstates/models/loot) and
+the tag source (`EIMachines.java:268-280`, `ComposterMachineRecipeType.java`, `EIFluids.java:49-50`,
+`EIItems.java:100`); the MI tier numbers come from MI's `MachineTier` and
+`SingleBlockCraftingMachines.registerMachineTiers`/`buildComponent` (master, read 2026-12-10):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("composter", …, RecipeTypes.COMPOSTER).bronze().steel().electric()`, GUI `SteamMode.BOTH`: 2 item inputs, 2 item outputs, one 16-bucket fluid input, one 16-bucket fluid output; model overlays front + top | `EIMachines.java:268-280`, jar `models/block/{bronze,steel,electric}_composter.json` |
+| recipe type | item in/out **and** fluid in/out; `fillRecipeList` = manager recipes **plus** generated ones when the runtime-generated-recipes config is on | `EIMachines.java:124`, `ComposterMachineRecipeType.fillRecipeList` |
+| manager recipe (the jar's one data row) | `composter/fertilizer/composted_manure`: **4 EU × 100**, item inputs 1 `minecraft:bone_meal` + 1 `extended_industrialization:mulch`, fluid input **150 mB manure**, fluid output **200 mB composted_manure**, **no item output** | jar data file; `ComposterRecipesServerDatagenProvider` |
+| generated family | per compostable item: `max(1, floor((8 / chance) / 2))` in, **2 bone meal** out, **2 EU × 100**, no fluids; chance is vanilla's `ComposterBlock.getValue(item)` | `ComposterMachineRecipeType.generate` |
+| fluids | `manure` (`0x211404`) and `composted_manure` (`0x301b00`), both lava-like full-opacity tank fluids with buckets and blocks | `EIFluids.java:49-50` |
+| tiers | `MachineTier.BRONZE("bronze", steam, maxEu 2, baseEu 2)`, `STEEL(steam, 4, 4)`, `LV(electric, 32, 8)` with a 3,200 EU buffer; the steam slot is a locked steam input of 2 buckets (bronze) / 4 buckets (steel) **ahead of** the recipe fluid inputs, and `CrafterComponent` never starts a recipe whose `eu` exceeds the tier ceiling | MI `MachineTier.java`, `SingleBlockCraftingMachines.buildComponent` |
+
+Consequences the port keeps: the manager recipe (eu 4) cannot start on bronze (ceiling 2) but
+runs on steel (4 EU/t of steam, 100 ticks) and electric (base 8, 50 ticks); the generated rows
+(eu 2) run on all three. At 26.3 a compostable item's chance is its `minecraft:compostable`
+component (`low` 30%, `low_medium` 50%, `medium` 65%, `medium_high` 85%, `always_add_one` 100%),
+so the generated amounts are 13/8/6/4/4; the port's table (`tools/gen_composter_recipes.py`) is
+regenerated from the prepared resources. The machine's own craft/assembler/packer/unpacker
+recipes name MI components this campaign's MI port does not register, so they are not carried
+(the creative tab is the entry point, as for slices 1–7).

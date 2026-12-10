@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–7 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor)
+# Extended Industrialization → Horizon, slices 1–8 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,26 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–7 implemented and verified in game**.
+Status: **slices 1–8 implemented and verified in game**.
+
+- **Slice 8 — the composter** (`0.1.7`, pin `11cd443`): three blocks,
+  `extended_industrialization:{bronze,steel,electric}_composter` (the jar's three tiers,
+  `EIMachines.java:268-280`): two item input slots, two item output slots, a 16-bucket manure
+  input tank and a 16-bucket composted-manure output tank, with `extended_industrialization:manure`
+  and `…:composted_manure` declared tank-only. The steam tiers pay their EU out of a locked steam
+  slot ahead of the recipe tanks (2,000 mB bronze at a fixed 2 EU/t, 4,000 mB steel at 4 EU/t;
+  1 mB of steam is 1 EU); the electric tier is the LV buffer and tick of slice 1 (base 8, ceiling
+  32). Two recipe families, as the jar holds them: the one manager row (1 bone meal + 1 mulch +
+  150 mB manure → 200 mB composted manure, 4 EU × 100, no item output — eu 4, so bronze, whose
+  ceiling is 2, cannot start it) and the generated family (a compostable item at upstream's
+  `max(1, floor((8/chance)/2))` amount → 2 bone meal, 2 EU × 100), carried for the 122 vanilla
+  compostables at 26.3 by `tools/gen_composter_recipes.py`. Proved in game: on electric the
+  manager row spends exactly 400 EU for 200 mB out (150 mB manure, the bone meal and the mulch
+  consumed, the composted manure leaving tank 1 through the fluid capability) and 4 pumpkin
+  pies give 2 bone meal in slot 2; on bronze a steam-less control runs nothing and 200 mB of
+  steam pays for the generated run (parsed 200 → 0); on steel the manager row spends exactly
+  400 mB of steam for 200 mB out of tank 2. `SELFTEST=composter` inverts the manager-output
+  assertion (`EXIT:1`); the honey/distilled/extractor legs stay green in the same run.
 
 - **Slice 7 — the steel honey extractor** (`0.1.6`, pin `11cd443`): one block,
   `extended_industrialization:steel_honey_extractor` (the jar's `steel` fluid-harvesting
@@ -318,6 +337,39 @@ composter and brewery are recipe machines on the canning machine's `CrafterCompo
 with their own declared fluids (manure/composted manure, blazing essence), behind the
 `blocked(mod-fluid-tank)` coverage row.
 
+## What slice 8 is (the composter)
+
+`extended_industrialization:{bronze,steel,electric}_composter`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java:268-280`, `ComposterMachineRecipeType`, jar data
+`recipe/composter/fertilizer/composted_manure.json`), verified against the jar and the tag
+source (see `FINDINGS.md` slice 8):
+
+- **three tiers on one tick**: the canning machine's `CrafterComponent` tick at each tier's own
+  numbers — bronze steam at a fixed 2 EU/t (ceiling 2, so the eu-4 manager row never starts
+  there), steel steam at a fixed 4 EU/t, electric LV (base 8, ceiling 32, 32,000 FE buffer,
+  overclock ticks as slice 1). The steam is paid from a locked slot **ahead** of the recipe
+  tanks, as MI's `buildComponent` orders it: tank 0 steam (2,000 / 4,000 mB), tank 1 manure in
+  (16,000 mB), tank 2 composted manure out (16,000 mB); the electric machine's tanks 0/1 are the
+  recipe pair and its store is the FE buffer. Two item inputs, two item outputs, every face.
+- **the manager recipe** (the jar's only composter data row): 1 `minecraft:bone_meal` + 1
+  `extended_industrialization:mulch` + 150 mB `…:manure` → 200 mB `…:composted_manure`, 4 EU ×
+  100 ticks, no item output; both fluids declared tank-only here (slice 3/5's route), and the
+  `mulch` item carried (stick template, the jar's texture) so the row can run at all.
+- **the generated family**: upstream generates one recipe per compostable item in the whole
+  registry — `max(1, floor((8 / chance) / 2))` of the item → 2 bone meal, 2 EU × 100, no fluids
+  (`ComposterMachineRecipeType.generate`). At 26.3 the chance is the item's
+  `minecraft:compostable` component (low 30% → 13, low_medium 50% → 8, medium 65% → 6,
+  medium_high 85% → 4, always_add_one 100% → 4), so the port carries the 122 vanilla rows as a
+  regenerable table (`tools/gen_composter_recipes.py`, `--check` green against the prepared
+  resources); items other mods make compostable are the recorded deviation below.
+
+Every input is carryable at `11cd443` (checked before writing code): both fluids are this
+package's own `declare_fluid` tank-only fluids filled through the capability (the saved-`fluids`
+fallback where the capability refuses a mod fluid, now per target tank); the tick is slice 1's
+`CrafterComponent` at a tier's numbers with the energy source abstracted (FE buffer on electric,
+steam mB out of tank 0 on the steam tiers, slice 7's steam consumer generalised). No
+`blocked(<symbol>)` was needed.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -339,8 +391,13 @@ with their own declared fluids (manure/composted manure, blazing essence), behin
 | `block_entity_tick` (17) | `ExtractorPart::block_entity_tick` | One pumping tick: pay 4 EU with a hive in front, harvest at 100 (slice 6). |
 | `block_entity_fluids` (54) | `declare_steel_extractor` | The steel extractor's two 16,000 mB tanks: steam input, honey output (slice 7). |
 | `block_entity_tick` (17) | `SteelExtractorPart::block_entity_tick` | One pumping tick: pay 2 mB of steam with a hive in front, harvest at 100 (slice 7). No energy capability is declared for this block. |
+| `FluidsRegistrar::declare_fluid` (registration, not a hook) | `declare` | `extended_industrialization:manure` and `…:composted_manure` (slice 8), the composter's tank-only fluids, alongside steam, distilled water and honey. |
+| `block_entity_fluids` (54) | `declare_composter` | The composter tiers' tanks: steam slot + 16-bucket manure input + 16-bucket composted-manure output on bronze/steel; the recipe pair on electric (slice 8). |
+| `block_entity_container` (16) | `declare_composter` | The composter's two input and two output slots (slice 8). |
+| `block_entity_energy` (142) | `declare_composter` | The electric composter's 32,000 FE insert-only buffer; the steam tiers declare none (slice 8). |
+| `block_entity_tick` (17) | `ComposterPart::block_entity_tick` | One `CrafterComponent` tick at the tier's rate: FE on electric, mB of steam out of tank 0 on bronze/steel (slice 8). |
 
-**11 hooks/registration calls, all stamped at `0a875da`; no unstamped hook, no guessed API.** Every capability is a
+**Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
 with a command that inserts **through `LEVEL.capability(…, FLUIDS, …)`**, the buffer is what
 `native_energy_insert`/`native_move_energy` fill, and a panel's buffer is **drained through
@@ -427,6 +484,19 @@ creative-tab entry, lang keys, and both tag entries. Its craft/assembler recipes
 carried**: they name `modern_industrialization:steel_machine_casing`, `fluid_pipes`,
 `c:rods/bronze`, `steel_tank` and `bronze_rotor`, none of which this campaign's MI port registers.
 
+Slice 8 adds the three composters the same way: iron-block-template block data, blockstates,
+port-authored block models (tier casing cubes — a new **bronze casing plate**, seventh palette in
+[`tools/gen_casing.py`](tools/gen_casing.py), `--check` reproduces all seven — with the jar's
+`composter` front and top overlays as thin outer quads; the jar's four overlay files and the
+top-active `.mcmeta`, **2,466 B, byte-identical** — MIT), item models and definitions, the
+26.3-shaped self-drop loot tables, creative-tab entries, lang keys, and both tag entries. It also
+adds the `mulch` item (stick template, the jar's item texture byte-identical). The composters'
+craft/assembler/packer/unpacker recipes are **not carried**: they name
+`modern_industrialization:bronze_machine_casing`, `copper_gear`, `bronze_barrel`,
+`modern_industrialization:fluid_pipes`, `analog_circuit`, `basic_machine_hull`, `motor`, `pump`,
+`tin_cable` and `steel_upgrade`, none of which this campaign's MI port registers; the mixer
+recipe for mulch names `modern_industrialization:wood_pulp`, likewise not carried.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -468,7 +538,10 @@ carried**: they name `modern_industrialization:steel_machine_casing`, `fluid_pip
 | **the steel extractor's generated rule** (100 ticks × 2 mB steam → one level → 200 mB) | **tested** (slice 7) — with exactly 200 mB of steam in tank 0 the run ends at `steam 0/16000 mB`, `honey 200/16000 mB`, the hive block itself reading `honey_level=2` (parsed delta 200 → 0 mB); the honey leaves tank 1 through the fluid capability (`Extracted 200 mB of extended_industrialization:honey from tank 1.`). Unit-tested (`the_steel_extractor_pumps_100_ticks_then_takes_one_honey_level`, `the_steel_extractor_spends_nothing_without_steam`, `the_steel_extractor_spends_nothing_without_a_hive_in_front`, `the_steel_extractor_pumps_a_dry_hive_but_takes_nothing_from_it`, `a_full_honey_tank_keeps_the_honey_level`, `the_steel_extractor_uses_the_jars_numbers`) |
 | **the steel extractor's steam-less control** | **tested** — facing a level-3 hive with no steam it reads `steam 0/16000 mB`, `pumping 0/100`, `hive 3` after 40 ticks, harvests 0 mB and the hive block still reads `honey_level=3`; `fluid … water` on it is refused ("holds … steam only") |
 | **the steel extractor's tanks** | **tested** — declared 16,000 mB input + 16,000 mB output (`the_steel_extractors_tanks_are_16_buckets_of_steam_in_and_honey_out`); the steam fills through the fluid capability in tank 0 and the honey drains through it from tank 1; there is no energy buffer to fill |
-| composter, brewery (data recipes) | `blocked(mod-fluid-tank)` — each needs a mod fluid (manure, composted manure, blazing essence) and its own recipe type, on the frameworks slices 6–7 prove (fluid-harvesting tick + capability tanks; slice 7 added the steam-tank consumer the steel machines share); the boilers moved out of this row in slice 3, the canning machine's honey in slice 5 and the electric honey extractor in slice 6 |
+| **the composter's manager recipe** (`recipe/composter/fertilizer/composted_manure`: 1 bone meal + 1 mulch + 150 mB manure → 200 mB composted manure, 4 EU × 100, no item output) | **tested** (slice 8, `0.1.7` at `11cd443`) — `manure`/`composted_manure` declared tank-only; on the electric tier exactly 400 EU buys 200 mB out with the manure, bone meal and mulch consumed and the fluid leaving tank 1 through the capability; on steel exactly 400 mB of steam buys the same 200 mB out of tank 2. Unit-tested (`the_manager_recipe_is_the_jars_composted_manure_row`, `the_electric_composter_makes_composted_manure_for_400_eu`, `the_steel_composter_makes_composted_manure_paying_steam`, `the_bronze_composter_cannot_run_the_eu4_manager_recipe` — bronze's ceiling is 2 EU/t) |
+| **the composter's generated recipes** (per compostable item: upstream's amount → 2 bone meal, 2 EU × 100) | **tested** (slice 8) — the 122 vanilla compostables at 26.3 are carried as a regenerable table (`tools/gen_composter_recipes.py --check`); in game 4 pumpkin pies (100% chance → amount 4) give 2 bone meal in slot 2 on electric, and on bronze the same run paid in steam (200 mB parsed 200 → 0) after a steam-less control ran nothing for 40 ticks. Unit-tested (`the_generated_amount_follows_the_upstream_formula`, `the_generated_recipe_makes_bone_meal_on_the_bronze_composter`, `a_composter_without_energy_or_inputs_runs_nothing`). Items other mods make compostable are **not carried** (deviation 21) |
+| **the composter blocks (bronze/steel/electric)** | **tested** (slice 8) — all three placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for all three. The bronze steam slot reads 2,000 mB, the steel 4,000 mB (unit-tested `the_composter_tiers_are_the_jars_three_with_their_rates`, `the_composter_tiers_declare_their_tanks`) |
+| brewery (data recipes) | `blocked(mod-fluid-tank)` — needs the blazing-essence fluid and its own recipe type, on the frameworks slices 6–8 prove (fluid-harvesting tick + capability tanks; the steam-tank consumer; declared tank-only fluids); the boilers moved out of this row in slice 3, the canning machine's honey in slice 5, the electric honey extractor in slice 6 and the composter in slice 8 |
 | farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
@@ -563,11 +636,35 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
 20. **The waste collectors are not ported** — the bronze/steel/electric twins that share the
     steel extractor's machine class (`SteamFluidHarvestingMachineBlockEntity`, manure out);
     they are the fluid-harvesting framework's next direct reuse (see slice 7's framework note).
+21. **The composter's generated family covers vanilla compostables only** (the 122 items whose
+    26.3 `minecraft:compostable` component the generator reads). Upstream generates from the
+    whole item registry, so an item another mod makes compostable composts in upstream's
+    machine and does nothing in this one; the pure runtime has no item registry to enumerate.
+22. **The composter's model is not directional and has no `active` state** (casing cube, jar
+    front and top overlays as thin quads, as the other machines here); upstream's `active`
+    front/top variants are carried as textures but not shown.
+23. **No crafting recipes for the composters or the mulch** (see Content); the creative tab is
+    the entry point, and the mulch item is a stick-template stand-in without upstream's food
+    component (it exists so the manager recipe can take it).
 
-Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.7 (slice 8, pin `11cd443`)**: the composter in its three tiers
+  (`extended_industrialization:{bronze,steel,electric}_composter`) — two item inputs, two item
+  outputs, 16-bucket manure-in and composted-manure-out tanks, the steam tiers paying EU out of
+  a locked steam slot ahead of the recipe tanks (bronze 2,000 mB at 2 EU/t, steel 4,000 mB at
+  4 EU/t), the electric tier on slice 1's LV buffer and tick. `extended_industrialization:manure`
+  and `…:composted_manure` are declared tank-only; the jar's one manager recipe (bone meal +
+  mulch + 150 mB manure → 200 mB composted manure, 4 EU × 100) and its generated family (every
+  vanilla compostable at upstream's amount → 2 bone meal, 2 EU × 100; 122 rows regenerated from
+  the prepared resources by `tools/gen_composter_recipes.py`) both run. Proved in game: electric
+  manager for exactly 400 EU (200 mB out of tank 1 through the capability), bronze generated for
+  exactly 200 mB of steam after a steam-less control ran nothing, steel manager for exactly
+  400 mB of steam (200 mB out of tank 2); 4 pumpkin pies → 2 bone meal in slot 2.
+  `SELFTEST=composter` inverts the manager-output assertion (`EXIT:1`); the extractor, honey and
+  distilled legs stay green in the same run.
 - **0.1.6 (slice 7, pin `11cd443`)**: `extended_industrialization:steel_honey_extractor` — the
   steam twin of slice 6's electric extractor: a 16,000 mB steam input tank and a 16,000 mB honey
   output tank, no FE buffer, no item slots, on the `minecraft:furnace` template so its `facing`
@@ -617,6 +714,44 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.7 (the composter, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the nine composter tests (eight runtime, one support declaration) and no implementation | compile failed, exit 101, 65 errors (`ComposterTier`/`composter_tanks` not found) (`composter-0.1.7/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **108 passed** (was 99), 0 failed, exit 0 (`composter-0.1.7/sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`composter-0.1.7/sdk-clippy.log`) |
+| format | `cargo fmt --check` | exit 0 (`composter-0.1.7/sdk-fmt.log`; the fmt fixes were applied through a scoped local slot, as in 0.1.3–0.1.6 — the only `BUILD_LOCAL=1` compile-side step this slice, the remote runner not syncing formatted sources back) |
+| generated tables | `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | both exit 0 (122 generated rows; seven casing plates) |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` | **125,488 B**, SHA-256 `430cc041f60086858524963c1d7aaeecb3f4ec02fd364fe8a0dbc5f5a20a7feb`, 126 entries, no packed `Cargo.lock` (`composter-0.1.7/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.7 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `125488 bytes, SHA-256 430cc041…` (`composter-0.1.7/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`composter-0.1.7/sdk-fits.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **11** recipe/loot files, every one in the 26.3 dialect, exit 0 |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0 (`composter-0.1.7/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.6; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`composter-0.1.7/e2e-0.1.7-default.log`); the electric extractor, both honey-canning legs and both distilled phases run green in the same leg |
+| counterfactual | `SELFTEST=composter tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the composter gave 200 mB of composted manure, so the assertion is alive` + `EXIT:1` (`composter-0.1.7/e2e-0.1.7-selftest-composter.log`) |
+
+Composter lines quoted from `e2e-0.1.7-default.log`:
+
+```
+  composter started: … 2800/32000 FE (280 EU), in: empty, out: empty, …, active extended_industrialization:composter/fertilizer/composted_manure, t=2772
+  after the composting run: … 0/32000 FE (0 EU), in: empty, out: 200 mB of extended_industrialization:composted_manure, slots [0=empty, 1=empty, 2=empty, 3=empty], …, t=2861
+  fluiddrain: Extracted 200 mB of extended_industrialization:composted_manure from tank 1.
+  after the generated run: … slots [0=empty, 1=empty, 2=minecraft:bone_meal x2, 3=empty], …, t=2945
+  steam-less bronze composter after 40 ticks: … steam 0/2000 mB …, slots [0=minecraft:pumpkin_pie x4, …], active none, t=2996
+  after the bronze steam run: … steam 0/2000 mB …, slots [0=empty, 1=empty, 2=minecraft:bone_meal x2, 3=empty], …, t=3191
+  steel composter started: … steam 360/4000 mB …, active extended_industrialization:composter/fertilizer/composted_manure, t=3224
+  after the steel composting run: … steam 0/4000 mB …, out: 200 mB of extended_industrialization:composted_manure, …, t=3414
+  fluiddrain: Extracted 200 mB of extended_industrialization:composted_manure from tank 2.
+  break electric_composter at 0,100,4: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_composter":1},…,"ticks":35}
+```
+
+Two harness defects the first game legs found, both in `tools/e2e.sh` (not the port): `in: empty`
+carries no millibucket number for `manure_in_of` to parse, so the consumed assertions now accept
+the empty tank's own text; and a cake stacks to 1 in vanilla, so the generated-recipe proof uses
+pumpkin pies (also 100% chance, amount 4, stacking to 64). The leg is `--headless`; no screenshot
+oracle exists for this port, and every claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.6 (the steel honey extractor, pin `11cd443`)
 
@@ -898,22 +1033,22 @@ port's own counter.
 
 ## Next slice
 
-**The composter** (`extended_industrialization:composter`, bronze/steel/electric tiers), from
-the coverage row above (`composter, brewery (data recipes) | blocked(mod-fluid-tank)`) — the
-first of that row, as ranked there. Upstream it is a recipe machine (`RecipeTypes.COMPOSTER`,
-`EIMachines.java:268-280`: two item inputs, two item outputs, a 16-bucket fluid input and a
-16-bucket fluid output, `SteamMode.BOTH` tiers) on the same `CrafterComponent` tick slice 1
-already ports, over jar recipes that turn organic inputs and water into
-`extended_industrialization:composted_manure` (with `manure` from the waste collectors feeding
-it). Why it fits the `machines` tier: it is the canning machine's shape (slots + two tanks +
-recipe tick) with two more declared tank-only fluids, and slices 5–7 proved every piece —
-declared mod fluids through the capability and the saved-compound fallback, the steam consumer
-for its steam tiers, and the fluid-harvesting tanks. The first step of that slice is the jar
-inventory (its recipe files and EU/duration rows, read from tag `1.16.5-1.21.1`, not from the
-name). The in-game assertion, in the same e2e leg: place the composter, fill its fluid input
-through the fluid capability, insert one jar recipe's item inputs, run it to completion, and
-assert parsed readouts — the inputs and the fluid consumed, the item output in slot 2, and the
-fluid output tank holding the recipe's millibuckets of composted manure; a no-input control
-runs nothing; `SELFTEST=composter` inverts the output assertion to `FAIL`/`EXIT:1`. Behind
-it: the brewery (steel/electric, blazing-essence fluid input), then the waste collectors on
-the fluid-harvesting framework slices 6–7 built.
+**The brewery** (`extended_industrialization:{steel,electric}_brewery`), from the coverage row
+above (`brewery (data recipes) | blocked(mod-fluid-tank)`) — the last row of that family.
+Upstream it is a recipe machine (`RecipeTypes.BREWERY`, `EIMachines.java:282-300`: steel and
+electric tiers, three item inputs, a blazing-essence fluid input, item outputs and no fluid
+output, `SteamMode.BOTH`) on a tick with an extra steam-slot position, over jar recipes that are
+runtime-generated as well as data-carried. Why it fits the `machines` tier: it is the composter's
+shape (slots + recipe tick, now proven at a steam tier as well as electric) with one more
+declared tank-only fluid (`extended_industrialization:blazing_essence`), and slices 5–8 proved
+every piece — declared mod fluids through the capability and the saved-compound fallback, the
+steam consumer for its steel tier, and a recipe table with a generated family. The first step of
+that slice is the jar inventory (its recipe files, the generated-recipe rule in
+`BreweryMachineRecipeType`, and EU/duration rows, read from tag `1.16.5-1.21.1`, not from the
+name). The in-game assertion, in the same e2e leg: place the brewery, fill its blazing-essence
+input through the fluid capability, insert one jar recipe's item inputs, run it to completion,
+and assert parsed readouts — the inputs and the fluid consumed and the recipe's item output in
+its output slot (slot 3, after its three inputs); a no-input control runs nothing (and on steel,
+a steam-less control runs nothing); `SELFTEST=brewery` inverts the output assertion to
+`FAIL`/`EXIT:1`. Behind it: the waste collectors on the fluid-harvesting framework slices 6–7
+built (they feed the composter's manure tank).

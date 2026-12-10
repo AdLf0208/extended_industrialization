@@ -51,6 +51,13 @@ PALETTES = {
         (190, 198, 210, 255),
         (72, 78, 88, 255),
     ),
+    "bronze": (
+        (150, 108, 74, 255),  # the bronze composter's plate (slice 8), plain not bricked
+        (178, 134, 98, 255),  # light
+        (116, 82, 56, 255),  # dark
+        (204, 168, 124, 255),  # rivet
+        (84, 60, 40, 255),  # shadow
+    ),
     "bricked_bronze": (
         (140, 96, 66, 255),
         (164, 118, 84, 255),

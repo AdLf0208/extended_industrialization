@@ -1567,6 +1567,1238 @@ pub const RECIPES: &[CanningRecipe] = &[
     },
 ];
 
+// ---------------------------------------------------------------------------
+// The composter (slice 8)
+// ---------------------------------------------------------------------------
+
+/// The manure fluid a composter takes (`EIFluids.MANURE`, `EIFluids.java:49`). This package
+/// declares it in its own namespace tank-only, exactly as steam and honey are declared.
+pub const MANURE: &str = "extended_industrialization:manure";
+/// The composted manure fluid the composter's manager recipe gives
+/// (`EIFluids.COMPOSTED_MANURE`, `EIFluids.java:50`), likewise declared tank-only here.
+pub const COMPOSTED_MANURE: &str = "extended_industrialization:composted_manure";
+/// The item the manager recipe takes (`EIItems.MULCH`, `EIItems.java:100`).
+pub const MULCH: &str = "extended_industrialization:mulch";
+/// The item the generated recipes give two of, and the manager recipe takes one of.
+pub const BONE_MEAL: &str = "minecraft:bone_meal";
+
+/// A composter tier: the three the jar registers (`EIMachines.java:268-280`, bronze, steel and
+/// electric on `SteamMode.BOTH`). The steam tiers are MI's `MachineTier.BRONZE`/`STEEL`
+/// (base and ceiling both 2 resp. 4 EU a tick, paid in mB of steam at 1 mB = 1 EU from a locked
+/// steam slot of 2 resp. 4 buckets ahead of the recipe tanks); the electric tier is
+/// `MachineTier.LV` (base 8, ceiling 32, a 3,200 EU buffer), as the canning machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComposterTier {
+    /// `bronze_composter`: steam at a fixed 2 EU/t.
+    Bronze,
+    /// `steel_composter`: steam at a fixed 4 EU/t.
+    Steel,
+    /// `electric_composter`: the LV electric tier.
+    #[default]
+    Electric,
+}
+
+impl ComposterTier {
+    /// The jar's tiers, lowest first.
+    pub const ALL: [Self; 3] = [Self::Bronze, Self::Steel, Self::Electric];
+
+    /// The block's id.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Bronze => "extended_industrialization:bronze_composter",
+            Self::Steel => "extended_industrialization:steel_composter",
+            Self::Electric => "extended_industrialization:electric_composter",
+        }
+    }
+
+    /// The tier an id names.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+
+    /// Whether this tier pays its EU from the steam slot rather than an FE buffer.
+    pub const fn is_steam(self) -> bool {
+        matches!(self, Self::Bronze | Self::Steel)
+    }
+
+    /// The tier's base rate (`MachineTier` `baseEu`).
+    pub const fn base_eu(self) -> i32 {
+        match self {
+            Self::Bronze => 2,
+            Self::Steel => 4,
+            Self::Electric => BASE_EU,
+        }
+    }
+
+    /// The tier's ceiling (`MachineTier` `maxEu`); a recipe above it never starts.
+    pub const fn max_eu(self) -> i32 {
+        match self {
+            Self::Bronze => 2,
+            Self::Steel => 4,
+            Self::Electric => MAX_EU,
+        }
+    }
+
+    /// The steam slot's capacity in millibuckets: 2 buckets bronze, 4 steel, none electric.
+    pub const fn steam_capacity_mb(self) -> i32 {
+        match self {
+            Self::Bronze => 2_000,
+            Self::Steel => 4_000,
+            Self::Electric => 0,
+        }
+    }
+
+    /// The FE buffer's capacity: the LV tier's 3,200 EU on the electric machine, none else.
+    pub const fn capacity_fe(self) -> i32 {
+        match self {
+            Self::Electric => CAPACITY_FE,
+            Self::Bronze | Self::Steel => 0,
+        }
+    }
+
+    /// Tank capacities in saved order: the steam slot first on a steam tier (upstream's
+    /// `buildComponent` puts the locked steam input ahead of the recipe fluid inputs), then the
+    /// 16-bucket recipe input and output.
+    pub const fn tank_capacities(self) -> &'static [i32] {
+        match self {
+            Self::Bronze => &[2_000, TANK_CAPACITY_MB, TANK_CAPACITY_MB],
+            Self::Steel => &[4_000, TANK_CAPACITY_MB, TANK_CAPACITY_MB],
+            Self::Electric => &[TANK_CAPACITY_MB, TANK_CAPACITY_MB],
+        }
+    }
+
+    /// The steam tank's index, on a steam tier.
+    pub const fn steam_tank(self) -> Option<usize> {
+        match self {
+            Self::Bronze | Self::Steel => Some(0),
+            Self::Electric => None,
+        }
+    }
+
+    /// The recipe fluid input tank's index.
+    pub const fn in_tank(self) -> usize {
+        match self {
+            Self::Bronze | Self::Steel => 1,
+            Self::Electric => INPUT_TANK,
+        }
+    }
+
+    /// The recipe fluid output tank's index.
+    pub const fn out_tank(self) -> usize {
+        match self {
+            Self::Bronze | Self::Steel => 2,
+            Self::Electric => OUTPUT_TANK,
+        }
+    }
+}
+
+/// One composter recipe, as the jar holds it (the manager family; the generated family is
+/// [`GeneratedCompost`] with its fixed 2 EU × 100 ticks and two bone meal out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposterRecipe {
+    /// The jar's recipe id, saved in the block entity's compound.
+    pub id: &'static str,
+    /// EU a tick before the tier's base rate and the overclock (`eu`).
+    pub eu: i32,
+    /// Ticks at `eu` before the overclock (`duration`).
+    pub duration: i32,
+    /// What one run takes, at the start.
+    pub item_inputs: &'static [ItemInput],
+    /// What it takes from the input tank, at the start.
+    pub fluid_inputs: &'static [FluidInput],
+    /// What one run gives, at the end.
+    pub item_outputs: &'static [ItemOutput],
+    /// What it puts in the output tank, at the end.
+    pub fluid_outputs: &'static [FluidOutput],
+}
+
+impl ComposterRecipe {
+    /// The energy one run costs, `eu * duration`, overclock or not.
+    pub fn total_eu(&self) -> i64 {
+        i64::from(self.eu) * i64::from(self.duration)
+    }
+}
+
+/// The jar's one manager (data-file) composter recipe:
+/// `recipe/composter/fertilizer/composted_manure.json` — 1 bone meal + 1 mulch + 150 mB of
+/// manure in, 200 mB of composted manure out, 4 EU × 100 ticks, no item output.
+pub const COMPOSTED_MANURE_RECIPE: ComposterRecipe = ComposterRecipe {
+    id: "extended_industrialization:composter/fertilizer/composted_manure",
+    eu: 4,
+    duration: 100,
+    item_inputs: &[
+        ItemInput {
+            item: ItemSpec::plain(BONE_MEAL),
+            amount: 1,
+        },
+        ItemInput {
+            item: ItemSpec::plain(MULCH),
+            amount: 1,
+        },
+    ],
+    fluid_inputs: &[FluidInput {
+        fluid: MANURE,
+        amount: 150,
+    }],
+    item_outputs: &[],
+    fluid_outputs: &[FluidOutput {
+        fluid: COMPOSTED_MANURE,
+        amount: 200,
+    }],
+};
+
+/// How many of a compostable item one generated run takes: upstream's
+/// `max(1, floor((8 / chance) / 2))` (`ComposterMachineRecipeType.generate`), where `chance` is
+/// vanilla's composting chance for the item.
+pub fn compost_amount_needed(chance: f32) -> u32 {
+    let amount = ((8.0_f32 / chance) / 2.0).floor();
+    if amount < 1.0 { 1 } else { amount as u32 }
+}
+
+/// One runtime-generated composter recipe (`ComposterMachineRecipeType.generate`): `amount` of
+/// one compostable item in, two bone meal out, 2 EU × 100 ticks, no fluids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeneratedCompost {
+    /// The generated recipe's id.
+    pub id: &'static str,
+    /// The compostable item it takes.
+    pub item: &'static str,
+    /// How many of it one run takes (`compost_amount_needed` of its chance).
+    pub amount: u32,
+}
+
+/// The EU a generated run asks for (`new MIMachineRecipeBuilder(this, 2, 5 * 20)`).
+pub const GENERATED_EU: i32 = 2;
+/// The ticks a generated run asks for at that EU.
+pub const GENERATED_DURATION: i32 = 100;
+
+/// The generated family: every vanilla compostable item at 26.3 and the amount upstream's
+/// formula gives its chance (30% → 13, 50% → 8, 65% → 6, 85% → 4, 100% → 4), regenerated from
+/// the prepared resources' `minecraft:compostable` components by
+/// `tools/gen_composter_recipes.py --check`. Items other mods make compostable are not in this
+/// table (a deviation recorded in `notes.md`): the upstream list is the whole item registry.
+pub const GENERATED_COMPOST: &[GeneratedCompost] = &[
+    // GENERATED_COMPOST_BEGIN
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/acacia_leaves_to_bonemeal",
+        item: "minecraft:acacia_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/acacia_sapling_to_bonemeal",
+        item: "minecraft:acacia_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/allium_to_bonemeal",
+        item: "minecraft:allium",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/apple_to_bonemeal",
+        item: "minecraft:apple",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/azalea_to_bonemeal",
+        item: "minecraft:azalea",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/azalea_leaves_to_bonemeal",
+        item: "minecraft:azalea_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/azure_bluet_to_bonemeal",
+        item: "minecraft:azure_bluet",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/baked_potato_to_bonemeal",
+        item: "minecraft:baked_potato",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/beetroot_to_bonemeal",
+        item: "minecraft:beetroot",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/beetroot_seeds_to_bonemeal",
+        item: "minecraft:beetroot_seeds",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/big_dripleaf_to_bonemeal",
+        item: "minecraft:big_dripleaf",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/birch_leaves_to_bonemeal",
+        item: "minecraft:birch_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/birch_sapling_to_bonemeal",
+        item: "minecraft:birch_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/blue_orchid_to_bonemeal",
+        item: "minecraft:blue_orchid",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/bread_to_bonemeal",
+        item: "minecraft:bread",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/brown_mushroom_to_bonemeal",
+        item: "minecraft:brown_mushroom",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/brown_mushroom_block_to_bonemeal",
+        item: "minecraft:brown_mushroom_block",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/bush_to_bonemeal",
+        item: "minecraft:bush",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cactus_to_bonemeal",
+        item: "minecraft:cactus",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cactus_flower_to_bonemeal",
+        item: "minecraft:cactus_flower",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cake_to_bonemeal",
+        item: "minecraft:cake",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/carrot_to_bonemeal",
+        item: "minecraft:carrot",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/carved_pumpkin_to_bonemeal",
+        item: "minecraft:carved_pumpkin",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cherry_leaves_to_bonemeal",
+        item: "minecraft:cherry_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cherry_sapling_to_bonemeal",
+        item: "minecraft:cherry_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/closed_eyeblossom_to_bonemeal",
+        item: "minecraft:closed_eyeblossom",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cocoa_beans_to_bonemeal",
+        item: "minecraft:cocoa_beans",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cookie_to_bonemeal",
+        item: "minecraft:cookie",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/cornflower_to_bonemeal",
+        item: "minecraft:cornflower",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/crimson_fungus_to_bonemeal",
+        item: "minecraft:crimson_fungus",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/crimson_roots_to_bonemeal",
+        item: "minecraft:crimson_roots",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/dandelion_to_bonemeal",
+        item: "minecraft:dandelion",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/dark_oak_leaves_to_bonemeal",
+        item: "minecraft:dark_oak_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/dark_oak_sapling_to_bonemeal",
+        item: "minecraft:dark_oak_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/dried_kelp_to_bonemeal",
+        item: "minecraft:dried_kelp",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/dried_kelp_block_to_bonemeal",
+        item: "minecraft:dried_kelp_block",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/fern_to_bonemeal",
+        item: "minecraft:fern",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/firefly_bush_to_bonemeal",
+        item: "minecraft:firefly_bush",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/flowering_azalea_to_bonemeal",
+        item: "minecraft:flowering_azalea",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/flowering_azalea_leaves_to_bonemeal",
+        item: "minecraft:flowering_azalea_leaves",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/glow_berries_to_bonemeal",
+        item: "minecraft:glow_berries",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/glow_lichen_to_bonemeal",
+        item: "minecraft:glow_lichen",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/hanging_roots_to_bonemeal",
+        item: "minecraft:hanging_roots",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/hay_block_to_bonemeal",
+        item: "minecraft:hay_block",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/jungle_leaves_to_bonemeal",
+        item: "minecraft:jungle_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/jungle_sapling_to_bonemeal",
+        item: "minecraft:jungle_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/kelp_to_bonemeal",
+        item: "minecraft:kelp",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/large_fern_to_bonemeal",
+        item: "minecraft:large_fern",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/leaf_litter_to_bonemeal",
+        item: "minecraft:leaf_litter",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/lilac_to_bonemeal",
+        item: "minecraft:lilac",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/lily_of_the_valley_to_bonemeal",
+        item: "minecraft:lily_of_the_valley",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/lily_pad_to_bonemeal",
+        item: "minecraft:lily_pad",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/mangrove_leaves_to_bonemeal",
+        item: "minecraft:mangrove_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/mangrove_propagule_to_bonemeal",
+        item: "minecraft:mangrove_propagule",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/mangrove_roots_to_bonemeal",
+        item: "minecraft:mangrove_roots",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/melon_to_bonemeal",
+        item: "minecraft:melon",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/melon_seeds_to_bonemeal",
+        item: "minecraft:melon_seeds",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/melon_slice_to_bonemeal",
+        item: "minecraft:melon_slice",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/moss_block_to_bonemeal",
+        item: "minecraft:moss_block",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/moss_carpet_to_bonemeal",
+        item: "minecraft:moss_carpet",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/mushroom_stem_to_bonemeal",
+        item: "minecraft:mushroom_stem",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/nether_sprouts_to_bonemeal",
+        item: "minecraft:nether_sprouts",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/nether_wart_to_bonemeal",
+        item: "minecraft:nether_wart",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/nether_wart_block_to_bonemeal",
+        item: "minecraft:nether_wart_block",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/oak_leaves_to_bonemeal",
+        item: "minecraft:oak_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/oak_sapling_to_bonemeal",
+        item: "minecraft:oak_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/open_eyeblossom_to_bonemeal",
+        item: "minecraft:open_eyeblossom",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/orange_poplar_leaves_to_bonemeal",
+        item: "minecraft:orange_poplar_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/orange_tulip_to_bonemeal",
+        item: "minecraft:orange_tulip",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/oxeye_daisy_to_bonemeal",
+        item: "minecraft:oxeye_daisy",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pale_hanging_moss_to_bonemeal",
+        item: "minecraft:pale_hanging_moss",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pale_moss_block_to_bonemeal",
+        item: "minecraft:pale_moss_block",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pale_moss_carpet_to_bonemeal",
+        item: "minecraft:pale_moss_carpet",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pale_oak_leaves_to_bonemeal",
+        item: "minecraft:pale_oak_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pale_oak_sapling_to_bonemeal",
+        item: "minecraft:pale_oak_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/peony_to_bonemeal",
+        item: "minecraft:peony",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pink_petals_to_bonemeal",
+        item: "minecraft:pink_petals",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pink_tulip_to_bonemeal",
+        item: "minecraft:pink_tulip",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pitcher_plant_to_bonemeal",
+        item: "minecraft:pitcher_plant",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pitcher_pod_to_bonemeal",
+        item: "minecraft:pitcher_pod",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/poplar_sapling_to_bonemeal",
+        item: "minecraft:poplar_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/poppy_to_bonemeal",
+        item: "minecraft:poppy",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/potato_to_bonemeal",
+        item: "minecraft:potato",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pumpkin_to_bonemeal",
+        item: "minecraft:pumpkin",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pumpkin_pie_to_bonemeal",
+        item: "minecraft:pumpkin_pie",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/pumpkin_seeds_to_bonemeal",
+        item: "minecraft:pumpkin_seeds",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/red_mushroom_to_bonemeal",
+        item: "minecraft:red_mushroom",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/red_mushroom_block_to_bonemeal",
+        item: "minecraft:red_mushroom_block",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/red_poplar_leaves_to_bonemeal",
+        item: "minecraft:red_poplar_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/red_shrub_to_bonemeal",
+        item: "minecraft:red_shrub",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/red_tulip_to_bonemeal",
+        item: "minecraft:red_tulip",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/rose_bush_to_bonemeal",
+        item: "minecraft:rose_bush",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/sea_pickle_to_bonemeal",
+        item: "minecraft:sea_pickle",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/seagrass_to_bonemeal",
+        item: "minecraft:seagrass",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/shelf_mushroom_to_bonemeal",
+        item: "minecraft:shelf_mushroom",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/short_dry_grass_to_bonemeal",
+        item: "minecraft:short_dry_grass",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/short_grass_to_bonemeal",
+        item: "minecraft:short_grass",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/shroomlight_to_bonemeal",
+        item: "minecraft:shroomlight",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/small_dripleaf_to_bonemeal",
+        item: "minecraft:small_dripleaf",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/spore_blossom_to_bonemeal",
+        item: "minecraft:spore_blossom",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/spruce_leaves_to_bonemeal",
+        item: "minecraft:spruce_leaves",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/spruce_sapling_to_bonemeal",
+        item: "minecraft:spruce_sapling",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/straw_bed_to_bonemeal",
+        item: "minecraft:straw_bed",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/sugar_cane_to_bonemeal",
+        item: "minecraft:sugar_cane",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/sunflower_to_bonemeal",
+        item: "minecraft:sunflower",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/sweet_berries_to_bonemeal",
+        item: "minecraft:sweet_berries",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/tall_dry_grass_to_bonemeal",
+        item: "minecraft:tall_dry_grass",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/tall_grass_to_bonemeal",
+        item: "minecraft:tall_grass",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/torchflower_to_bonemeal",
+        item: "minecraft:torchflower",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/torchflower_seeds_to_bonemeal",
+        item: "minecraft:torchflower_seeds",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/twisting_vines_to_bonemeal",
+        item: "minecraft:twisting_vines",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/vine_to_bonemeal",
+        item: "minecraft:vine",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/warped_fungus_to_bonemeal",
+        item: "minecraft:warped_fungus",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/warped_roots_to_bonemeal",
+        item: "minecraft:warped_roots",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/warped_wart_block_to_bonemeal",
+        item: "minecraft:warped_wart_block",
+        amount: 4,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/weeping_vines_to_bonemeal",
+        item: "minecraft:weeping_vines",
+        amount: 8,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/wheat_to_bonemeal",
+        item: "minecraft:wheat",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/wheat_seeds_to_bonemeal",
+        item: "minecraft:wheat_seeds",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/white_tulip_to_bonemeal",
+        item: "minecraft:white_tulip",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/wildflowers_to_bonemeal",
+        item: "minecraft:wildflowers",
+        amount: 13,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/wither_rose_to_bonemeal",
+        item: "minecraft:wither_rose",
+        amount: 6,
+    },
+    GeneratedCompost {
+        id: "extended_industrialization:composter/generated/minecraft/yellow_poplar_leaves_to_bonemeal",
+        item: "minecraft:yellow_poplar_leaves",
+        amount: 13,
+    },
+    // GENERATED_COMPOST_END
+];
+
+/// The recipe (either family) with this id, if the tables hold it.
+pub fn composter_recipe_id(id: &str) -> Option<&'static str> {
+    if id == COMPOSTED_MANURE_RECIPE.id {
+        return Some(COMPOSTED_MANURE_RECIPE.id);
+    }
+    GENERATED_COMPOST
+        .iter()
+        .find(|row| row.id == id)
+        .map(|row| row.id)
+}
+
+/// Which recipe a run is: the manager row, or one generated row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComposterRecipeRef {
+    Manager(&'static ComposterRecipe),
+    Generated(&'static GeneratedCompost),
+}
+
+impl ComposterRecipeRef {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Manager(recipe) => recipe.id,
+            Self::Generated(row) => row.id,
+        }
+    }
+
+    fn eu(self) -> i32 {
+        match self {
+            Self::Manager(recipe) => recipe.eu,
+            Self::Generated(_) => GENERATED_EU,
+        }
+    }
+
+    fn total_eu(self) -> i64 {
+        match self {
+            Self::Manager(recipe) => recipe.total_eu(),
+            Self::Generated(_) => i64::from(GENERATED_EU) * i64::from(GENERATED_DURATION),
+        }
+    }
+
+    fn can_start(self, ports: &dyn Ports, tier: ComposterTier) -> bool {
+        match self {
+            Self::Manager(recipe) => {
+                recipe
+                    .item_inputs
+                    .iter()
+                    .all(|input| ports.count(&input.item) >= input.amount)
+                    && recipe
+                        .fluid_inputs
+                        .iter()
+                        .all(|input| ports.fluid(tier.in_tank(), input.fluid) >= input.amount)
+                    && recipe
+                        .item_outputs
+                        .iter()
+                        .all(|output| ports.room(&output.item, output.amount) >= output.amount)
+                    && recipe.fluid_outputs.iter().all(|output| {
+                        ports.fluid_room(tier.out_tank(), output.fluid, output.amount)
+                            >= output.amount
+                    })
+            }
+            Self::Generated(row) => {
+                ports.count(&ItemSpec::plain(row.item)) >= row.amount
+                    && ports.room(&ItemSpec::plain(BONE_MEAL), 2) >= 2
+            }
+        }
+    }
+
+    fn take_inputs(self, ports: &mut dyn Ports, tier: ComposterTier) {
+        match self {
+            Self::Manager(recipe) => {
+                for input in recipe.item_inputs {
+                    ports.take(&input.item, input.amount);
+                }
+                for input in recipe.fluid_inputs {
+                    ports.take_fluid(tier.in_tank(), input.fluid, input.amount);
+                }
+            }
+            Self::Generated(row) => {
+                ports.take(&ItemSpec::plain(row.item), row.amount);
+            }
+        }
+    }
+
+    fn apply_outputs(self, ports: &mut dyn Ports, tier: ComposterTier) {
+        match self {
+            Self::Manager(recipe) => {
+                for output in recipe.item_outputs {
+                    let leftover = ports.put(&output.item, output.amount);
+                    debug_assert_eq!(leftover, 0, "an item output without room is lost");
+                }
+                for output in recipe.fluid_outputs {
+                    let leftover = ports.put_fluid(tier.out_tank(), output.fluid, output.amount);
+                    debug_assert_eq!(leftover, 0, "a fluid output without room is lost");
+                }
+            }
+            Self::Generated(_) => {
+                let leftover = ports.put(&ItemSpec::plain(BONE_MEAL), 2);
+                debug_assert_eq!(leftover, 0, "an item output without room is lost");
+            }
+        }
+    }
+}
+
+fn composter_recipe_ref(id: &str) -> Option<ComposterRecipeRef> {
+    if id == COMPOSTED_MANURE_RECIPE.id {
+        return Some(ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE));
+    }
+    GENERATED_COMPOST
+        .iter()
+        .find(|row| row.id == id)
+        .map(ComposterRecipeRef::Generated)
+}
+
+/// First recipe (manager family first, as upstream's list orders it) a tier at `max_eu` may run
+/// whose inputs are present.
+fn composter_candidate(ports: &dyn Ports, tier: ComposterTier) -> Option<ComposterRecipeRef> {
+    let manager = ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE);
+    if manager.eu() <= tier.max_eu() && manager.can_start(ports, tier) {
+        return Some(manager);
+    }
+    GENERATED_COMPOST
+        .iter()
+        .map(ComposterRecipeRef::Generated)
+        .find(|found| found.eu() <= tier.max_eu() && found.can_start(ports, tier))
+}
+
+/// `CrafterComponent.getRecipeMaxEu` at a tier's own base and ceiling.
+pub fn composter_recipe_max_eu(
+    tier: ComposterTier,
+    recipe_eu: i32,
+    total_eu: i64,
+    efficiency: i32,
+) -> i64 {
+    let base = i64::from(tier.base_eu()).max(i64::from(recipe_eu));
+    let overclocked = base + i64::from(efficiency) * total_eu / OVERCLOCK_DIVISOR;
+    total_eu.min(overclocked.min(i64::from(tier.max_eu())))
+}
+
+/// `CrafterComponent.getRecipeMaxEfficiencyTicks` at a tier's own base and ceiling.
+pub fn composter_max_efficiency_ticks(tier: ComposterTier, recipe_eu: i32, total_eu: i64) -> i32 {
+    let target = total_eu.min(i64::from(tier.max_eu()));
+    if composter_recipe_max_eu(tier, recipe_eu, total_eu, 0) >= target {
+        return 0;
+    }
+    let base = i64::from(tier.base_eu()).max(i64::from(recipe_eu));
+    let product = (target - base) * OVERCLOCK_DIVISOR;
+    let ticks = (product + total_eu - 1) / total_eu;
+    i32::try_from(ticks).unwrap_or(i32::MAX)
+}
+
+/// What a composter saves, so a reload resumes the run (`CrafterComponent.readNbt`'s keys; the
+/// steam tiers save no FE, their store is the steam tank).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ComposterSaved {
+    /// Stored FE (the electric tier only).
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+}
+
+/// What `/extended_industrialization info` prints for a composter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposterStatus {
+    /// Stored FE (the electric tier only).
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// Progress through the active run, in thousandths.
+    pub progress_permille: u16,
+}
+
+/// What one composter tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ComposterTick {
+    /// EU the tick consumed (FE on the electric tier, mB of steam on a steam tier).
+    pub energy_used_eu: i64,
+    /// The recipe that finished this tick, if one did.
+    pub crafted: Option<&'static str>,
+    /// Whether the machine ran this tick.
+    pub active: bool,
+}
+
+/// A composter's state: its tier, its FE buffer (electric only), the run in progress and the
+/// overclock ticks. The slots and tanks belong to the block entity, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Composter {
+    /// The tier this machine was built at.
+    pub tier: ComposterTier,
+    /// Stored FE (the block entity's saved `energy`); always 0 on a steam tier.
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id; a warm machine stays locked to it.
+    pub active: Option<&'static str>,
+}
+
+impl Default for Composter {
+    fn default() -> Self {
+        Self::new(ComposterTier::Electric)
+    }
+}
+
+impl Composter {
+    /// A fresh composter of this tier.
+    pub fn new(tier: ComposterTier) -> Self {
+        Self {
+            tier,
+            energy: 0,
+            used_eu: 0,
+            recipe_energy: 0,
+            recipe_max_eu: 0,
+            efficiency: 0,
+            max_efficiency: 0,
+            active: None,
+        }
+    }
+
+    /// The composter a saved compound describes; a recipe the tables no longer hold resets the
+    /// run, as upstream resets `usedEnergy` for a lost recipe.
+    pub fn from_saved(tier: ComposterTier, saved: &ComposterSaved) -> Self {
+        let active = saved.active.and_then(composter_recipe_id);
+        let (used_eu, recipe_energy, recipe_max_eu) = match active {
+            Some(_) => (
+                saved.used_eu.max(0),
+                saved.recipe_energy.max(0),
+                saved.recipe_max_eu.max(0),
+            ),
+            None => (0, 0, 0),
+        };
+        Self {
+            tier,
+            energy: saved.energy.clamp(0, tier.capacity_fe()),
+            used_eu,
+            recipe_energy,
+            recipe_max_eu,
+            efficiency: saved.efficiency.max(0),
+            max_efficiency: saved.max_efficiency.max(0),
+            active,
+        }
+    }
+
+    /// What to save.
+    pub fn saved(&self) -> ComposterSaved {
+        ComposterSaved {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took (nothing on a steam
+    /// tier, which has no buffer).
+    pub fn insert_fe(&mut self, amount: i32) -> i32 {
+        let taken = amount.clamp(0, self.tier.capacity_fe() - self.energy);
+        self.energy += taken;
+        taken
+    }
+
+    /// Whether the tier's store holds at least 1 EU (`consumeEu(1, SIMULATE) == 1`).
+    fn has_one_eu(&self, ports: &dyn Ports) -> bool {
+        match self.tier.steam_tank() {
+            Some(tank) => ports.fluid(tank, STEAM) >= 1,
+            None => self.energy >= FE_PER_EU,
+        }
+    }
+
+    /// What the info command prints.
+    pub fn status(&self) -> ComposterStatus {
+        let progress = if self.recipe_energy > 0 {
+            (self.used_eu * 1_000 / self.recipe_energy).clamp(0, 1_000)
+        } else {
+            0
+        };
+        ComposterStatus {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            progress_permille: u16::try_from(progress).unwrap_or(0),
+        }
+    }
+
+    /// One server tick (`CrafterComponent.tickRecipe` at this tier): start a run if the store
+    /// holds at least 1 EU and a recipe fits, take its inputs, feed it the tier's rate (FE on
+    /// the electric tier, mB of steam on a steam tier), and finish it into the outputs.
+    pub fn tick(&mut self, ports: &mut dyn Ports) -> ComposterTick {
+        let tier = self.tier;
+        let mut started = false;
+
+        // START (the canning machine's tick, at this tier's numbers).
+        if self.used_eu == 0 && self.has_one_eu(ports) {
+            let locked = if self.efficiency > 0 {
+                self.active.and_then(composter_recipe_ref)
+            } else {
+                None
+            };
+            let candidate = locked
+                .filter(|found| found.can_start(ports, tier))
+                .or_else(|| composter_candidate(ports, tier));
+            if let Some(found) = candidate {
+                if self.active != Some(found.id()) || self.efficiency == 0 {
+                    self.max_efficiency =
+                        composter_max_efficiency_ticks(tier, found.eu(), found.total_eu());
+                    self.efficiency = self.efficiency.min(self.max_efficiency);
+                }
+                found.take_inputs(ports, tier);
+                self.active = Some(found.id());
+                self.used_eu = 0;
+                self.recipe_energy = found.total_eu();
+                self.recipe_max_eu =
+                    composter_recipe_max_eu(tier, found.eu(), self.recipe_energy, self.efficiency);
+                started = true;
+            }
+        }
+
+        // PROCESS.
+        let mut energy_used_eu = 0;
+        let mut finished = false;
+        let mut crafted = None;
+        if let Some(found) = self.active.and_then(composter_recipe_ref) {
+            self.recipe_max_eu =
+                composter_recipe_max_eu(tier, found.eu(), self.recipe_energy, self.efficiency);
+            if self.used_eu > 0 || started {
+                let needed_eu = (self.recipe_energy - self.used_eu)
+                    .max(0)
+                    .min(self.recipe_max_eu);
+                let moved_eu = match tier.steam_tank() {
+                    // `SteamHelper.consumeSteamEu`: 1 mB of steam is 1 EU, capped at the tier.
+                    Some(tank) => i64::from(ports.take_fluid(
+                        tank,
+                        STEAM,
+                        i32::try_from(needed_eu).unwrap_or(i32::MAX),
+                    )),
+                    None => {
+                        let moved = (needed_eu * i64::from(FE_PER_EU)).min(i64::from(self.energy))
+                            / i64::from(FE_PER_EU);
+                        self.energy -= i32::try_from(moved * i64::from(FE_PER_EU)).unwrap_or(0);
+                        moved
+                    }
+                };
+                self.used_eu += moved_eu;
+                energy_used_eu = moved_eu;
+                if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
+                    found.apply_outputs(ports, tier);
+                    self.used_eu = 0;
+                    finished = true;
+                    crafted = Some(found.id());
+                }
+            }
+        }
+        let active = energy_used_eu > 0;
+
+        // EFFICIENCY.
+        if finished {
+            if self.efficiency < self.max_efficiency {
+                self.efficiency += 1;
+            }
+        } else if energy_used_eu < self.recipe_max_eu && self.efficiency > 0 {
+            self.efficiency -= 1;
+        }
+        if self.efficiency == 0 && self.used_eu == 0 {
+            self.active = None;
+        }
+
+        ComposterTick {
+            energy_used_eu,
+            crafted,
+            active,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1577,13 +2809,17 @@ mod tests {
     struct Bench {
         inputs: Vec<(ItemSpec, u32)>,
         outputs: Vec<(ItemSpec, u32)>,
-        tanks: [(Option<String>, i32); 2],
+        tanks: Vec<(Option<String>, i32)>,
     }
 
     impl Bench {
         /// A machine with nothing in it.
         fn new() -> Self {
-            Self::default()
+            Self {
+                // Three tanks: the steam tiers keep their output behind the steam slot.
+                tanks: vec![(None, 0), (None, 0), (None, 0)],
+                ..Self::default()
+            }
         }
 
         /// A bench with `item` x`count` in the input slots.
@@ -1594,6 +2830,9 @@ mod tests {
 
         /// A bench with `mb` of `fluid` in tank `tank`.
         fn with_fluid(mut self, tank: usize, fluid: &str, mb: i32) -> Self {
+            if self.tanks.len() <= tank {
+                self.tanks.resize_with(tank + 1, Default::default);
+            }
             self.tanks[tank] = (Some(fluid.to_owned()), mb);
             self
         }
@@ -3269,6 +4508,188 @@ mod tests {
         assert_eq!(bench.level, Some(5), "no room, no level taken");
         assert_eq!(bench.honey_mb, STEEL_EXTRACTOR_TANK_MB - 199);
         assert_eq!(bench.steam_mb, 998, "the pumping tick was still paid for");
+    }
+
+    // --- Slice 8: the composter -------------------------------------------------
+
+    /// Ticks a composter until it crafts or the budget runs out.
+    fn run_composter(
+        machine: &mut Composter,
+        bench: &mut Bench,
+        budget: usize,
+    ) -> Option<&'static str> {
+        for _ in 0..budget {
+            let tick = machine.tick(bench);
+            if let Some(done) = tick.crafted {
+                return Some(done);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_composter_tiers_are_the_jars_three_with_their_rates() {
+        assert_eq!(ComposterTier::ALL.len(), 3);
+        let bronze = ComposterTier::Bronze;
+        assert_eq!(bronze.id(), "extended_industrialization:bronze_composter");
+        assert_eq!((bronze.base_eu(), bronze.max_eu()), (2, 2));
+        assert_eq!(bronze.steam_capacity_mb(), 2_000);
+        assert_eq!(bronze.in_tank(), 1);
+        assert_eq!(bronze.out_tank(), 2);
+        let steel = ComposterTier::Steel;
+        assert_eq!(steel.id(), "extended_industrialization:steel_composter");
+        assert_eq!((steel.base_eu(), steel.max_eu()), (4, 4));
+        assert_eq!(steel.steam_capacity_mb(), 4_000);
+        let electric = ComposterTier::Electric;
+        assert_eq!(
+            electric.id(),
+            "extended_industrialization:electric_composter"
+        );
+        assert_eq!((electric.base_eu(), electric.max_eu()), (8, 32));
+        assert_eq!(electric.steam_capacity_mb(), 0);
+        assert_eq!(electric.capacity_fe(), CAPACITY_FE);
+        assert_eq!(electric.in_tank(), 0);
+        assert_eq!(electric.out_tank(), 1);
+        assert_eq!(
+            ComposterTier::from_id("extended_industrialization:bronze_composter"),
+            Some(bronze)
+        );
+        assert_eq!(ComposterTier::from_id(MACHINE_ID), None);
+    }
+
+    #[test]
+    fn the_manager_recipe_is_the_jars_composted_manure_row() {
+        let recipe = COMPOSTED_MANURE_RECIPE;
+        assert_eq!(
+            recipe.id,
+            "extended_industrialization:composter/fertilizer/composted_manure"
+        );
+        assert_eq!((recipe.eu, recipe.duration), (4, 100));
+        assert_eq!(recipe.total_eu(), 400);
+        assert_eq!(recipe.fluid_inputs.len(), 1);
+        assert_eq!(recipe.fluid_inputs[0].fluid, MANURE);
+        assert_eq!(recipe.fluid_inputs[0].amount, 150);
+        assert_eq!(recipe.fluid_outputs.len(), 1);
+        assert_eq!(recipe.fluid_outputs[0].fluid, COMPOSTED_MANURE);
+        assert_eq!(recipe.fluid_outputs[0].amount, 200);
+        assert!(recipe.item_outputs.is_empty(), "the jar row gives no item");
+        assert_eq!(composter_recipe_id(recipe.id), Some(recipe.id));
+    }
+
+    #[test]
+    fn the_generated_amount_follows_the_upstream_formula() {
+        assert_eq!(compost_amount_needed(0.30), 13);
+        assert_eq!(compost_amount_needed(0.50), 8);
+        assert_eq!(compost_amount_needed(0.65), 6);
+        assert_eq!(compost_amount_needed(0.85), 4);
+        assert_eq!(compost_amount_needed(1.00), 4);
+        assert_eq!(GENERATED_COMPOST.len(), 122);
+        let cake = GENERATED_COMPOST
+            .iter()
+            .find(|row| row.item == "minecraft:cake")
+            .expect("cake is compostable");
+        assert_eq!(cake.amount, 4);
+        let seeds = GENERATED_COMPOST
+            .iter()
+            .find(|row| row.item == "minecraft:wheat_seeds")
+            .expect("wheat seeds are compostable");
+        assert_eq!(seeds.amount, 13);
+        assert_eq!(
+            composter_recipe_id(cake.id),
+            Some("extended_industrialization:composter/generated/minecraft/cake_to_bonemeal")
+        );
+    }
+
+    #[test]
+    fn the_electric_composter_makes_composted_manure_for_400_eu() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(BONE_MEAL), 1)
+            .with_input(ItemSpec::plain(MULCH), 1)
+            .with_fluid(0, MANURE, 150);
+        let mut machine = Composter::new(ComposterTier::Electric);
+        assert_eq!(machine.insert_fe(4_000), 4_000);
+        let done = run_composter(&mut machine, &mut bench, 200);
+        assert_eq!(done, Some(COMPOSTED_MANURE_RECIPE.id));
+        assert_eq!(bench.count(&ItemSpec::plain(BONE_MEAL)), 0);
+        assert_eq!(bench.count(&ItemSpec::plain(MULCH)), 0);
+        assert_eq!(bench.fluid(0, MANURE), 0, "150 mB of manure consumed");
+        assert_eq!(
+            bench.fluid(1, COMPOSTED_MANURE),
+            200,
+            "200 mB of composted manure out"
+        );
+        assert_eq!(machine.energy, 0, "exactly 400 EU spent");
+        assert_eq!(bench.output_count(ItemSpec::plain(BONE_MEAL)), 0);
+    }
+
+    #[test]
+    fn the_bronze_composter_cannot_run_the_eu4_manager_recipe() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(BONE_MEAL), 1)
+            .with_input(ItemSpec::plain(MULCH), 1)
+            .with_fluid(0, STEAM, 400)
+            .with_fluid(1, MANURE, 150);
+        let mut machine = Composter::new(ComposterTier::Bronze);
+        assert_eq!(run_composter(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.fluid(0, STEAM), 400, "no steam spent");
+        assert_eq!(bench.fluid(1, MANURE), 150);
+        assert_eq!(bench.count(&ItemSpec::plain(BONE_MEAL)), 1);
+    }
+
+    #[test]
+    fn the_steel_composter_makes_composted_manure_paying_steam() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(BONE_MEAL), 1)
+            .with_input(ItemSpec::plain(MULCH), 1)
+            .with_fluid(0, STEAM, 400)
+            .with_fluid(1, MANURE, 150);
+        let mut machine = Composter::new(ComposterTier::Steel);
+        let done = run_composter(&mut machine, &mut bench, 300);
+        assert_eq!(done, Some(COMPOSTED_MANURE_RECIPE.id));
+        assert_eq!(bench.fluid(0, STEAM), 0, "400 mB of steam paid");
+        assert_eq!(bench.fluid(1, MANURE), 0);
+        assert_eq!(bench.fluid(2, COMPOSTED_MANURE), 200);
+    }
+
+    #[test]
+    fn the_generated_recipe_makes_bone_meal_on_the_bronze_composter() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:cake"), 4)
+            .with_fluid(0, STEAM, 200);
+        let mut machine = Composter::new(ComposterTier::Bronze);
+        let done = run_composter(&mut machine, &mut bench, 300);
+        assert_eq!(
+            done,
+            Some("extended_industrialization:composter/generated/minecraft/cake_to_bonemeal")
+        );
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cake")), 0);
+        assert_eq!(
+            bench.output_count(ItemSpec::plain(BONE_MEAL)),
+            2,
+            "two bone meal in the output slots"
+        );
+        assert_eq!(bench.fluid(0, STEAM), 0, "200 mB of steam paid");
+    }
+
+    #[test]
+    fn a_composter_without_energy_or_inputs_runs_nothing() {
+        // No FE: the cake stays.
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:cake"), 4);
+        let mut machine = Composter::new(ComposterTier::Electric);
+        assert_eq!(run_composter(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cake")), 4);
+        // No steam: the cake stays.
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:cake"), 4);
+        let mut machine = Composter::new(ComposterTier::Bronze);
+        assert_eq!(run_composter(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cake")), 4);
+        // A non-compostable item starts nothing even powered.
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:stone"), 64);
+        let mut machine = Composter::new(ComposterTier::Electric);
+        machine.insert_fe(32_000);
+        assert_eq!(run_composter(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:stone")), 64);
+        assert_eq!(machine.energy, 32_000);
     }
 
     #[test]

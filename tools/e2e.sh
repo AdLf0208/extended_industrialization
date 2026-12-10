@@ -59,6 +59,11 @@
 # 400 mB of honey in its tank, and the honey leaves through the fluid capability.
 # SELFTEST=extractor flips the harvest assertion.
 #
+# Steel honey extractor (slice 7): the steam twin, runs first above so the same
+# SELFTEST=extractor flips on its harvest: a steam-less control facing a level-3 hive takes
+# nothing; with exactly 200 mB of steam, 100 pumping ticks at 2 mB/t take one level (3 -> 2)
+# for 200 mB of honey (multiplier 1), and the honey leaves tank 1 through the fluid capability.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -191,6 +196,8 @@ pumping_of() { sed -nE 's/.*pumping ([0-9]+)\/100.*/\1/p' <<<"$1"; }
 hive_of() { sed -nE 's/.*hive ([0-9]+|none),.*/\1/p' <<<"$1"; }
 # hive_level_of X Y Z: the honey_level property of the block at a position.
 hive_level_of() { ctl block "$1" "$2" "$3" | jq -r '.state // empty' | sed -nE 's/.*honey_level=([0-9]).*/\1/p'; }
+# steel_steam_of LINE: the millibuckets in a steel extractor's steam input tank.
+steel_steam_of() { sed -nE 's/.*steam ([0-9]+)\/[0-9]+ mB of extended_industrialization:steam.*/\1/p' <<<"$1"; }
 # slot_of LINE INDEX: the text of slot INDEX, e.g. "minecraft:glass_bottle x1" or "empty".
 slot_of() { sed -nE "s/.*slots \[.*$2=([^],]+).*/\1/p" <<<"$1"; }
 # steam_of LINE: the millibuckets in a boiler's output tank.
@@ -284,7 +291,8 @@ control() {
               extended_industrialization:hv_solar_panel \
               extended_industrialization:bronze_solar_boiler \
               extended_industrialization:steel_solar_boiler \
-              extended_industrialization:electric_honey_extractor; do
+              extended_industrialization:electric_honey_extractor \
+              extended_industrialization:steel_honey_extractor; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -502,6 +510,103 @@ case "$EMPTIED" in
     *) fail "expected a glass bottle in output slot 2, got '$EMPTIED' ($line)" ;;
 esac
 echo "  one honey bottle -> one glass bottle + 250 mB of honey in tank 1"
+
+# Steel honey extractor (slice 7): the steam twin of the electric one below, run first so the
+# extended SELFTEST=extractor flips on its harvest. A steam-less control facing a level-3 hive
+# harvests nothing and takes no level; with exactly 200 mB of steam in the input tank,
+# 100 pumping ticks at 2 mB/t take one level (3 -> 2, read off the hive block) for 200 mB of
+# honey (multiplier 1), and the honey leaves tank 1 through the fluid capability.
+echo "== the steel honey extractor: 100 pumping ticks at 2 mB/t of steam take one honey level =="
+STEEL_EXTRACTOR=extended_industrialization:steel_honey_extractor
+SCX=-4
+ctl command "setblock -3 100 2 minecraft:beehive[facing=west,honey_level=3]" >/dev/null
+ctl command "setblock $SCX 100 2 $STEEL_EXTRACTOR[facing=east]" >/dev/null
+ctl wait 6
+got=$(ctl block "$SCX" 100 2 | jq -r '.name // .block // empty')
+echo "  block($SCX,100,2) = $got"
+[ "$got" = "$STEEL_EXTRACTOR" ] || fail "expected $STEEL_EXTRACTOR at $SCX,100,2, got '$got'"
+say "extended_industrialization fluid 100 $SCX 100 2 water"
+REPLY=$(wait_chat "input tank holds extended_industrialization:steam only")
+echo "  fluid water on the steel extractor: $REPLY"
+[ -n "$REPLY" ] || fail "the steel extractor's steam-only input tank accepted water"
+ctl wait 40
+line=$(info "$SCX" 100 2)
+echo "  steam-less steel extractor after 40 ticks facing a hive: $line"
+[ "$(steel_steam_of "$line")" = 0 ] || fail "the steam-less steel extractor holds steam: $line"
+[ "$(extractor_honey_of "$line")" = 0 ] || fail "the steam-less steel extractor harvested honey: $line"
+[ "$(pumping_of "$line")" = 0 ] || fail "the steam-less steel extractor banked pumping ticks: $line"
+[ "$(hive_of "$line")" = 3 ] || fail "the steam-less steel extractor does not see its hive: $line"
+LEVEL=$(hive_level_of -3 100 2)
+echo "  control hive honey_level: $LEVEL"
+[ "$LEVEL" = 3 ] || fail "the steam-less steel extractor took a honey level: $line"
+echo "  the steam-less control harvested nothing and took no level"
+
+# The harvest: fill exactly 200 mB of steam (2 mB/t x 100 ticks) while no hive is in front, so
+# the input tank reads 200 exactly, then place the level-3 hive: the run stops dead on the
+# harvest tick with the steam tank empty, and every number is exact.
+SEX=-2
+SHIVE_X=-1
+ctl command "setblock $SEX 100 0 $STEEL_EXTRACTOR[facing=east]" >/dev/null
+ctl wait 6
+got=$(ctl block "$SEX" 100 0 | jq -r '.name // .block // empty')
+echo "  block($SEX,100,0) = $got"
+[ "$got" = "$STEEL_EXTRACTOR" ] || fail "expected $STEEL_EXTRACTOR at $SEX,100,0, got '$got'"
+say "extended_industrialization fluid 200 $SEX 100 0 steam"
+REPLY=$(wait_chat "Inserted 200 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 200 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the declared steam fluid did not fill the steel extractor's input tank: $REPLY"
+line=$(info "$SEX" 100 0)
+echo "  steel extractor after the steam fill: $line"
+STEAM_BEFORE=$(steel_steam_of "$line")
+[ "$STEAM_BEFORE" = 200 ] || fail "the steel extractor's steam tank does not hold 200 mB: $line"
+[ "$(extractor_honey_of "$line")" = 0 ] || fail "a fresh steel extractor holds honey: $line"
+[ "$(hive_of "$line")" = none ] || fail "air was read as a hive: $line"
+ctl command "setblock $SHIVE_X 100 0 minecraft:beehive[facing=west,honey_level=3]" >/dev/null
+ctl wait 6
+STATE=$(ctl block "$SHIVE_X" 100 0 | jq -r '.state // empty')
+echo "  hive state: $STATE"
+case "$STATE" in
+    *"honey_level=3"*) ;;
+    *) fail "the placed hive does not read honey_level=3: $STATE" ;;
+esac
+HARVESTED_STEEL=0
+for _ in $(seq 1 30); do
+    line=$(info "$SEX" 100 0)
+    if [ "$(extractor_honey_of "$line")" = 200 ]; then
+        HARVESTED_STEEL=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the pumping run: $line"
+if [ "$SELFTEST" = extractor ]; then
+    # The flipped assertion: it says the steel extractor harvested nothing, which the run disproves.
+    [ "$HARVESTED_STEEL" = 0 ] \
+        || fail "SELFTEST: the steel extractor harvested 200 mB of honey and dropped the hive to level 2, so the assertion is alive"
+fi
+[ "$HARVESTED_STEEL" = 1 ] || fail "the steel extractor harvested no honey in 100 pumping ticks: $line"
+STEAM_AFTER=$(steel_steam_of "$line")
+echo "  steam tank: $STEAM_BEFORE -> $STEAM_AFTER mB"
+[ "$STEAM_AFTER" = 0 ] \
+    || fail "the harvest did not spend exactly 200 mB of steam (2 mB/t x 100 ticks): $line"
+[ $(( STEAM_BEFORE - STEAM_AFTER )) = 200 ] \
+    || fail "the parsed steam delta is not 200 mB ($STEAM_BEFORE -> $STEAM_AFTER): $line"
+[ "$(pumping_of "$line")" = 0 ] || fail "the steel pump did not restart: $line"
+[ "$(hive_of "$line")" = 2 ] || fail "the hive level did not drop to 2: $line"
+LEVEL=$(hive_level_of "$SHIVE_X" 100 0)
+echo "  hive honey_level after the harvest: $LEVEL"
+[ "$LEVEL" = 2 ] || fail "the hive block's honey_level is '$LEVEL', not 2"
+echo "  one honey level (3 -> 2) became 200 mB of honey for exactly 200 mB of steam spent"
+say "extended_industrialization fluiddrain 200 $SEX 100 0 up"
+REPLY=$(wait_chat "Extracted 200 mB of extended_industrialization:honey from tank 1.")
+echo "  fluiddrain: $REPLY"
+[ "$REPLY" = "Extracted 200 mB of extended_industrialization:honey from tank 1." ] \
+    || fail "the harvested honey did not leave through the fluid capability: $REPLY"
+line=$(info "$SEX" 100 0)
+echo "  steel extractor after the drain: $line"
+[ "$(extractor_honey_of "$line")" = 0 ] || fail "the steel extractor's tank still holds honey: $line"
+echo "  the harvested honey left tank 1 through the fluid capability"
 
 echo "== the electric honey extractor: 100 pumping ticks at 4 EU/t take one honey level =="
 # The control: an extractor facing plain stone, fully powered, pumps nothing and spends nothing.
@@ -1224,6 +1329,16 @@ jq -e --arg id "extended_industrialization:electric_honey_extractor" \
     '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
     || fail "the broken electric_honey_extractor did not drop its own item: $BROKE"
 echo "  the extractor's loot table dropped one of its own item"
+ctl tp -1.5 100 2.5 >/dev/null
+ctl wait 4
+ctl look-at-block -2 100 0 up >/dev/null || true
+ctl wait 2
+BROKE=$(ctl break -2 100 0 2>&1 || true)
+echo "  break steel_honey_extractor at -2,100,0: $BROKE"
+jq -e --arg id "extended_industrialization:steel_honey_extractor" \
+    '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+    || fail "the broken steel_honey_extractor did not drop its own item: $BROKE"
+echo "  the steel extractor's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -1231,4 +1346,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

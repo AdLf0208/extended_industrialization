@@ -17,5 +17,7 @@
   "item.extended_industrialization.steel_solar_boiler": "Steel Solar Boiler",
   "block.extended_industrialization.electric_honey_extractor": "Electric Honey Extractor",
   "item.extended_industrialization.electric_honey_extractor": "Electric Honey Extractor",
+  "block.extended_industrialization.steel_honey_extractor": "Steel Honey Extractor",
+  "item.extended_industrialization.steel_honey_extractor": "Steel Honey Extractor",
   "text.extended_industrialization.solar_boiler_calcification": "Will calcify and lose efficiency over time to a minimum of 33% efficiency when not using distilled water. Using an axe on the boiler will reset its calcification."
 }

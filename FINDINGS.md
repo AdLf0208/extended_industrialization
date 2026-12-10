@@ -129,3 +129,20 @@ Inputs named by the rule: the honey fluid (`extended_industrialization:honey`), 
 The jar's extractor recipes are craft/assembler only (MI components); the operation rule above is
 runtime-generated, not a data file. Upstream defect kept out of the port: the level drops before
 the tank room is measured, so a full tank eats a level for nothing (see `notes.md`).
+
+## Slice 7 — the steel honey extractor (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar's classes/data (`extended-industrialization-1.16.5-1.21.1.jar`) as well
+as the tag source (`EIMachines.java:310-320`, `SteamFluidHarvestingMachineBlockEntity.java`,
+`HoneyExtractorBehavior.java`, `FluidHarvestingMachineBlockEntity.java`):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `SteamFluidHarvestingMachineBlockEntity`, steel tier (`bronze=false`), `euCost` **2**, two tanks of `16 * BUCKET_VOLUME`: `lockedInputSlot(capacity, MIFluids.STEAM)` then `lockedOutputSlot(capacity, honey)`, **no energy buffer, no item slots** | `EIMachines.java` builder; the steam BE class |
+| EU source | `EuConsumerBehavior.steam(this)` — the `euCost` is paid out of the steam input tank (1 mB of steam = 1 EU), so **2 mB a pumping tick** | `SteamFluidHarvestingMachineBlockEntity.createEuConsumerBehavior` |
+| tick | identical to slice 6's: `canOperate()` (a `BeehiveBlockEntity` in the facing direction), consume `euCost`, `pumpingTicks += 1` when paid, at `totalPumpingTicks` (= **100**) run `operate()` and reset | `FluidHarvestingMachineBlockEntity.tick` |
+| harvest | `honey_level > 0`: set the level to `level - 1`, then add `min((long) multiplier * BUCKET_VOLUME / 5, remainingSpace)` honey (steel multiplier **1** → **200 mB**) | `HoneyExtractorBehavior.operate`, `STEEL` creator `(m, e, 100, 1)` |
+| electric twin (comparison) | `euCost` **4 EU of FE**, buffer `new EnergyComponent(this, 3200)`, tank `32 * BUCKET_VOLUME`, multiplier **2** → 400 mB | slice 6 |
+
+The port keeps slice 6's full-tank fix (the level is taken only when the whole 200 mB fits).
+The waste collectors (`EIMachines.java:335-365`) are the same machine class with manure output.

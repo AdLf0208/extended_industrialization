@@ -1274,6 +1274,130 @@ impl Extractor {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The steel honey extractor (slice 7)
+// ---------------------------------------------------------------------------
+
+/// The steel honey extractor's block id (`EIMachines.java`, `SteamFluidHarvestingMachineBlockEntity`).
+pub const STEEL_EXTRACTOR_ID: &str = "extended_industrialization:steel_honey_extractor";
+/// One steel-extractor tank: `16 * FluidType.BUCKET_VOLUME`, for the steam input and the honey
+/// output alike (the `capacity` both locked slots are built with).
+pub const STEEL_EXTRACTOR_TANK_MB: i32 = 16_000;
+/// Millibuckets of steam the steel extractor consumes a pumping tick: its `euCost` is 2 EU, and
+/// 1 mB of steam is 1 EU in Modern Industrialization, so the tank loses 2 mB a tick.
+pub const STEEL_EXTRACTOR_STEAM_PER_TICK: i32 = 2;
+/// Ticks of pumping between harvests (`HoneyExtractorBehavior.STEEL`: 100, the same as electric).
+pub const STEEL_EXTRACTOR_PUMPING_TICKS: i32 = 100;
+/// Millibuckets per harvest: `(long) outputMultiplier * BUCKET_VOLUME / 5` with the steel
+/// multiplier 1, so 1 × 1,000 / 5 = 200 mB a honey level.
+pub const STEEL_EXTRACTOR_OUTPUT_MB: i32 = 200;
+
+/// What the steel extractor's tick reads and writes outside its own state: the hive in front,
+/// the steam input tank and the honey tank.
+pub trait SteamExtractorPorts {
+    /// The hive's `honey_level`, or `None` when no beehive block entity is in front.
+    fn hive_level(&self) -> Option<i32>;
+    /// Sets the hive's `honey_level`, answering whether the hive took it.
+    fn set_hive_level(&mut self, level: i32) -> bool;
+    /// How much steam the input tank holds.
+    fn steam_amount(&self) -> i32;
+    /// Takes up to `amount` millibuckets of steam out of the input tank, answering how much.
+    fn take_steam(&mut self, amount: i32) -> i32;
+    /// How much more honey the output tank can take, without changing it.
+    fn honey_room(&self) -> i32;
+    /// Puts up to `amount` millibuckets of honey in the output tank, answering how many went in.
+    fn put_honey(&mut self, amount: i32) -> i32;
+}
+
+/// What one steel-extractor tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteamExtractorTick {
+    /// Millibuckets of steam the tick consumed from the input tank.
+    pub steam_used_mb: i32,
+    /// Whether the extractor paid for this tick.
+    pub active: bool,
+    /// Whether this tick harvested a honey level.
+    pub harvested: bool,
+    /// Honey the harvest put in the tank.
+    pub collected_mb: i32,
+}
+
+/// What `/extended_industrialization info` prints for a steel extractor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteamExtractorStatus {
+    /// Steam in the input tank.
+    pub steam_mb: i32,
+    /// Honey in the output tank.
+    pub honey_mb: i32,
+    /// Pumping ticks banked toward the next harvest.
+    pub pumping_ticks: i32,
+    /// The hive in front and its level, if there is one.
+    pub hive_level: Option<i32>,
+    /// Whether a hive is in front and the input tank can pay a tick.
+    pub active: bool,
+}
+
+/// The steel honey extractor's state: the pumping ticks banked toward the next harvest
+/// (`pumpingTicks`, saved upstream). The tanks and the hive belong to the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteamExtractor {
+    /// Ticks paid toward the next harvest.
+    pub pumping_ticks: i32,
+}
+
+impl SteamExtractor {
+    /// The extractor a saved compound describes, clamped to what upstream can reach.
+    pub fn from_saved(pumping_ticks: i32) -> Self {
+        Self {
+            pumping_ticks: pumping_ticks.clamp(0, STEEL_EXTRACTOR_PUMPING_TICKS - 1),
+        }
+    }
+
+    /// What the readout says now.
+    pub fn status(
+        &self,
+        steam_mb: i32,
+        honey_mb: i32,
+        hive_level: Option<i32>,
+    ) -> SteamExtractorStatus {
+        SteamExtractorStatus {
+            steam_mb: steam_mb.max(0),
+            honey_mb: honey_mb.max(0),
+            pumping_ticks: self.pumping_ticks,
+            hive_level,
+            active: hive_level.is_some() && steam_mb > 0,
+        }
+    }
+
+    /// `FluidHarvestingMachineBlockEntity.tick` with `HoneyExtractorBehavior.STEEL` and the steam
+    /// consumer: with a hive in front, pay 2 mB of steam a tick; every 100 paid ticks, take one
+    /// honey level for 200 mB — but only when the whole amount fits, the slice-6 fix carried over
+    /// (upstream's `operate` drops the level before measuring the room).
+    pub fn tick(&mut self, ports: &mut dyn SteamExtractorPorts) -> SteamExtractorTick {
+        let mut tick = SteamExtractorTick::default();
+        let Some(level) = ports.hive_level() else {
+            return tick;
+        };
+        let moved = ports.take_steam(STEEL_EXTRACTOR_STEAM_PER_TICK).max(0);
+        if moved == 0 {
+            return tick;
+        }
+        tick.steam_used_mb = moved;
+        tick.active = true;
+        self.pumping_ticks += 1;
+        if self.pumping_ticks >= STEEL_EXTRACTOR_PUMPING_TICKS {
+            self.pumping_ticks = 0;
+            if level > 0 && ports.honey_room() >= STEEL_EXTRACTOR_OUTPUT_MB {
+                let taken = ports.set_hive_level(level - 1);
+                let collected = ports.put_honey(STEEL_EXTRACTOR_OUTPUT_MB);
+                tick.collected_mb = collected;
+                tick.harvested = taken && collected >= STEEL_EXTRACTOR_OUTPUT_MB;
+            }
+        }
+        tick
+    }
+}
+
 /// The recipe with this id, if the table holds it.
 pub fn recipe(id: &str) -> Option<&'static CanningRecipe> {
     RECIPES.iter().find(|recipe| recipe.id == id)
@@ -2975,6 +3099,176 @@ mod tests {
         );
         assert_eq!(extractor.insert_fe(50_000), 32_000);
         assert_eq!(extractor.energy, 32_000);
+    }
+
+    // -----------------------------------------------------------------------
+    // The steel honey extractor (slice 7)
+    // -----------------------------------------------------------------------
+
+    /// A bench with a hive in front of the steel extractor, a steam input tank and a honey tank.
+    #[derive(Debug)]
+    struct SteelBench {
+        level: Option<i32>,
+        steam_mb: i32,
+        honey_mb: i32,
+    }
+
+    impl SteelBench {
+        fn new(level: Option<i32>, steam_mb: i32) -> Self {
+            Self {
+                level,
+                steam_mb,
+                honey_mb: 0,
+            }
+        }
+    }
+
+    impl SteamExtractorPorts for SteelBench {
+        fn hive_level(&self) -> Option<i32> {
+            self.level
+        }
+
+        fn set_hive_level(&mut self, level: i32) -> bool {
+            if self.level.is_some() {
+                self.level = Some(level.clamp(0, 5));
+                true
+            } else {
+                false
+            }
+        }
+
+        fn steam_amount(&self) -> i32 {
+            self.steam_mb
+        }
+
+        fn take_steam(&mut self, amount: i32) -> i32 {
+            let taken = self.steam_mb.min(amount.max(0));
+            self.steam_mb -= taken;
+            taken
+        }
+
+        fn honey_room(&self) -> i32 {
+            (STEEL_EXTRACTOR_TANK_MB - self.honey_mb).max(0)
+        }
+
+        fn put_honey(&mut self, amount: i32) -> i32 {
+            let fits = self.honey_room().min(amount.max(0));
+            self.honey_mb += fits;
+            fits
+        }
+    }
+
+    #[test]
+    fn the_steel_extractor_uses_the_jars_numbers() {
+        assert_eq!(
+            STEEL_EXTRACTOR_ID,
+            "extended_industrialization:steel_honey_extractor"
+        );
+        assert_eq!(
+            STEEL_EXTRACTOR_TANK_MB, 16_000,
+            "16 * FluidType.BUCKET_VOLUME, for the steam input and the honey output alike"
+        );
+        assert_eq!(
+            STEEL_EXTRACTOR_STEAM_PER_TICK, 2,
+            "the steel machine's euCost, paid in mB of steam (1 mB = 1 EU)"
+        );
+        assert_eq!(STEEL_EXTRACTOR_PUMPING_TICKS, 100);
+        assert_eq!(
+            STEEL_EXTRACTOR_OUTPUT_MB, 200,
+            "multiplier 1 * 1000 mB / 5 per honey level"
+        );
+    }
+
+    #[test]
+    fn the_steel_extractor_pumps_100_ticks_then_takes_one_honey_level() {
+        let mut bench = SteelBench::new(Some(3), 1_000);
+        let mut extractor = SteamExtractor::from_saved(0);
+        for _ in 0..99 {
+            let tick = extractor.tick(&mut bench);
+            assert!(tick.active);
+            assert!(!tick.harvested);
+            assert_eq!(tick.steam_used_mb, 2);
+        }
+        assert_eq!(extractor.pumping_ticks, 99);
+        assert_eq!(
+            bench.steam_mb,
+            1_000 - 99 * 2,
+            "2 mB of steam a pumping tick"
+        );
+        assert_eq!(bench.honey_mb, 0, "nothing before the 100th tick");
+        assert_eq!(bench.level, Some(3));
+        let tick = extractor.tick(&mut bench);
+        assert!(tick.harvested);
+        assert_eq!(tick.collected_mb, 200);
+        assert_eq!(bench.honey_mb, 200);
+        assert_eq!(bench.level, Some(2), "one honey level is taken");
+        assert_eq!(bench.steam_mb, 1_000 - 200, "200 mB of steam spent in all");
+        assert_eq!(extractor.pumping_ticks, 0, "the pump starts over");
+    }
+
+    #[test]
+    fn the_steel_extractor_spends_nothing_without_steam() {
+        let mut bench = SteelBench::new(Some(3), 0);
+        let mut extractor = SteamExtractor::from_saved(40);
+        for _ in 0..120 {
+            let tick = extractor.tick(&mut bench);
+            assert!(!tick.active);
+            assert!(!tick.harvested);
+        }
+        assert_eq!(bench.steam_mb, 0);
+        assert_eq!(bench.honey_mb, 0);
+        assert_eq!(
+            bench.level,
+            Some(3),
+            "a steam-less extractor takes no level"
+        );
+        assert_eq!(
+            extractor.pumping_ticks, 40,
+            "banked pumping ticks are kept while steam-less"
+        );
+    }
+
+    #[test]
+    fn the_steel_extractor_spends_nothing_without_a_hive_in_front() {
+        let mut bench = SteelBench::new(None, 1_000);
+        let mut extractor = SteamExtractor::from_saved(0);
+        for _ in 0..120 {
+            let tick = extractor.tick(&mut bench);
+            assert!(!tick.active);
+        }
+        assert_eq!(bench.steam_mb, 1_000);
+        assert_eq!(bench.honey_mb, 0);
+        assert_eq!(extractor.pumping_ticks, 0);
+    }
+
+    #[test]
+    fn the_steel_extractor_pumps_a_dry_hive_but_takes_nothing_from_it() {
+        let mut bench = SteelBench::new(Some(0), 1_000);
+        let mut extractor = SteamExtractor::from_saved(99);
+        let tick = extractor.tick(&mut bench);
+        assert!(tick.active);
+        assert!(!tick.harvested);
+        assert_eq!(bench.honey_mb, 0);
+        assert_eq!(bench.level, Some(0));
+        assert_eq!(
+            bench.steam_mb,
+            1_000 - 2,
+            "the pumping tick was still paid for"
+        );
+        assert_eq!(extractor.pumping_ticks, 0);
+    }
+
+    #[test]
+    fn a_full_honey_tank_keeps_the_honey_level() {
+        // Slice 6's fix carried over: the level is taken only when the whole 200 mB fits.
+        let mut bench = SteelBench::new(Some(5), 1_000);
+        bench.honey_mb = STEEL_EXTRACTOR_TANK_MB - 199;
+        let mut extractor = SteamExtractor::from_saved(99);
+        let tick = extractor.tick(&mut bench);
+        assert!(!tick.harvested);
+        assert_eq!(bench.level, Some(5), "no room, no level taken");
+        assert_eq!(bench.honey_mb, STEEL_EXTRACTOR_TANK_MB - 199);
+        assert_eq!(bench.steam_mb, 998, "the pumping tick was still paid for");
     }
 
     #[test]

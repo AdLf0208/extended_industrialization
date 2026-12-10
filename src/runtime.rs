@@ -82,6 +82,15 @@ impl ItemSpec {
         }
     }
 
+    /// A potion item with this `potion_contents.potion` value: the brewery's rows name
+    /// `minecraft:potion`, `minecraft:splash_potion` and `minecraft:lingering_potion` alike.
+    pub const fn with_potion(id: &'static str, potion: &'static str) -> Self {
+        Self {
+            id,
+            potion: Some(potion),
+        }
+    }
+
     /// Whether `(id, potion)` is this item.
     pub fn is(&self, id: &str, potion: Option<&str>) -> bool {
         self.id == id && self.potion == potion
@@ -2799,6 +2808,2181 @@ impl Composter {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The brewery (slice 9)
+// ---------------------------------------------------------------------------
+
+/// The blazing essence fluid a brewery takes (`EIFluids.BLAZING_ESSENCE`,
+/// `EIFluids.java:56`). This package declares it in its own namespace tank-only, exactly as
+/// steam and honey are declared.
+pub const BLAZING_ESSENCE: &str = "extended_industrialization:blazing_essence";
+/// The EU a generated brewing run asks for (`new MIMachineRecipeBuilder(this, 4, 5 * 20)` in
+/// `BreweryMachineRecipeType.generate`).
+pub const BREWERY_EU: i32 = 4;
+/// The ticks a generated brewing run takes at `BREWERY_EU` (`5 * 20` upstream).
+pub const BREWERY_DURATION: i32 = 100;
+/// How many of the base potion one run takes (`addItemInput(input, 4, 1f)` upstream).
+pub const BREWERY_INPUT_COUNT: u32 = 4;
+/// How many potions one run gives (`addItemOutput(output, 4, 1f)` upstream): the brewery
+/// brews exactly four at a time, as its guide says.
+pub const BREWERY_OUTPUT_COUNT: u32 = 4;
+/// How much blazing essence one run takes (`addFluidInput(BLAZING_ESSENCE, 1)` upstream):
+/// exactly 1 mB a brew.
+pub const BREWERY_ESSENCE_MB: i32 = 1;
+/// One brewery fluid input tank: `fluidInput(24, 45, blazing_essence, 32)` upstream is
+/// 32 buckets.
+pub const BREWERY_TANK_MB: i32 = 32_000;
+
+/// A brewery tier: the two the jar registers (`EIMachines.java:282-296`, steel and electric
+/// on `SteamMode.BOTH`, three item inputs, three item outputs, no fluid output). The steel
+/// tier is MI's `MachineTier.STEEL` (base and ceiling both 4 EU a tick, paid in mB of steam
+/// at 1 mB = 1 EU from a locked steam slot of 4 buckets ahead of the recipe tank); the
+/// electric tier is `MachineTier.LV` (base 8, ceiling 32, a 3,200 EU buffer), as the
+/// canning machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BreweryTier {
+    /// `steel_brewery`: steam at a fixed 4 EU/t.
+    Steel,
+    /// `electric_brewery`: the LV electric tier.
+    #[default]
+    Electric,
+}
+
+impl BreweryTier {
+    /// The jar's tiers, lowest first.
+    pub const ALL: [Self; 2] = [Self::Steel, Self::Electric];
+
+    /// The block's id.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Steel => "extended_industrialization:steel_brewery",
+            Self::Electric => "extended_industrialization:electric_brewery",
+        }
+    }
+
+    /// The tier an id names.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+
+    /// Whether this tier pays its EU from the steam slot rather than an FE buffer.
+    pub const fn is_steam(self) -> bool {
+        matches!(self, Self::Steel)
+    }
+
+    /// The tier's base rate (`MachineTier` `baseEu`).
+    pub const fn base_eu(self) -> i32 {
+        match self {
+            Self::Steel => 4,
+            Self::Electric => BASE_EU,
+        }
+    }
+
+    /// The tier's ceiling (`MachineTier` `maxEu`); a recipe above it never starts.
+    pub const fn max_eu(self) -> i32 {
+        match self {
+            Self::Steel => 4,
+            Self::Electric => MAX_EU,
+        }
+    }
+
+    /// The steam slot's capacity in millibuckets: 4 buckets steel, none electric.
+    pub const fn steam_capacity_mb(self) -> i32 {
+        match self {
+            Self::Steel => 4_000,
+            Self::Electric => 0,
+        }
+    }
+
+    /// The FE buffer's capacity: the LV tier's 3,200 EU on the electric machine, none else.
+    pub const fn capacity_fe(self) -> i32 {
+        match self {
+            Self::Electric => CAPACITY_FE,
+            Self::Steel => 0,
+        }
+    }
+
+    /// Tank capacities in saved order: the steam slot first on the steel tier (upstream's
+    /// `buildComponent` puts the locked steam input ahead of the recipe fluid input), then
+    /// the 32-bucket blazing-essence input. There is no fluid output.
+    pub const fn tank_capacities(self) -> &'static [i32] {
+        match self {
+            Self::Steel => &[4_000, BREWERY_TANK_MB],
+            Self::Electric => &[BREWERY_TANK_MB],
+        }
+    }
+
+    /// The steam tank's index, on a steam tier.
+    pub const fn steam_tank(self) -> Option<usize> {
+        match self {
+            Self::Steel => Some(0),
+            Self::Electric => None,
+        }
+    }
+
+    /// The recipe fluid input tank's index.
+    pub const fn in_tank(self) -> usize {
+        match self {
+            Self::Steel => 1,
+            Self::Electric => INPUT_TANK,
+        }
+    }
+}
+
+/// One runtime-generated brewery recipe (`BreweryMachineRecipeType.generate`): four of a
+/// base potion (an item and the potion it carries) and one reagent in, four of the brewed
+/// potion out, 1 mB of blazing essence in, 4 EU × 100 ticks, no fluid out. Every row is a
+/// vanilla brewing recipe at 26.3 (`data/minecraft/recipe/brewing/*.json` in the prepared
+/// resources); the jar holds no brewery data recipes of its own, only the machine's craft
+/// and assembler recipes. Regenerated by `tools/gen_brewery_recipes.py`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreweryRecipe {
+    /// The generated recipe's id.
+    pub id: &'static str,
+    /// The base potion one run takes four of.
+    pub input: ItemSpec,
+    /// The reagent one run takes (`addItemInput(reagent, 1, 1f)` upstream).
+    pub reagent: &'static str,
+    /// The potion one run gives four of.
+    pub output: ItemSpec,
+}
+
+impl BreweryRecipe {
+    /// The energy one run costs, `eu * duration`, overclock or not.
+    pub fn total_eu(&self) -> i64 {
+        i64::from(BREWERY_EU) * i64::from(BREWERY_DURATION)
+    }
+
+    /// Whether one run can start on `ports` at `tier`.
+    fn can_start(self, ports: &dyn Ports, tier: BreweryTier) -> bool {
+        ports.count(&self.input) >= BREWERY_INPUT_COUNT
+            && ports.count(&ItemSpec::plain(self.reagent)) >= 1
+            && ports.fluid(tier.in_tank(), BLAZING_ESSENCE) >= BREWERY_ESSENCE_MB
+            && ports.room(&self.output, BREWERY_OUTPUT_COUNT) >= BREWERY_OUTPUT_COUNT
+    }
+
+    /// Takes one run's inputs at the start.
+    fn take_inputs(self, ports: &mut dyn Ports, tier: BreweryTier) {
+        ports.take(&self.input, BREWERY_INPUT_COUNT);
+        ports.take(&ItemSpec::plain(self.reagent), 1);
+        ports.take_fluid(tier.in_tank(), BLAZING_ESSENCE, BREWERY_ESSENCE_MB);
+    }
+
+    /// Gives one run's outputs at the end.
+    fn apply_outputs(self, ports: &mut dyn Ports) {
+        let leftover = ports.put(&self.output, BREWERY_OUTPUT_COUNT);
+        debug_assert_eq!(leftover, 0, "an item output without room is lost");
+    }
+}
+
+/// The vanilla brewing graph at 26.3, as `BreweryMachineRecipeType` generates it: every
+/// `data/minecraft/recipe/brewing/*.json` row of the prepared resources, regenerated by
+/// `tools/gen_brewery_recipes.py --check`. Brewing recipes other mods add are the recorded
+/// deviation below (the pure runtime has no brewing registry to enumerate).
+pub const GENERATED_BREWERY: &[BreweryRecipe] = &[
+    // GENERATED_BREWERY_BEGIN
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_blaze_powder",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:blaze_powder",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_breeze_rod",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:breeze_rod",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:wind_charged"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_cobweb",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:cobweb",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weaving"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_ghast_tear",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:ghast_tear",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_glistering_melon_slice",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:glistering_melon_slice",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_golden_carrot",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:golden_carrot",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_magma_cream",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:magma_cream",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_phantom_membrane",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:phantom_membrane",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_pufferfish",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:pufferfish",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_rabbit_foot",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:rabbit_foot",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_slime_block",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:slime_block",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:oozing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_stone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:stone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:infested"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_sugar",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:sugar",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_turtle_helmet",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+        reagent: "minecraft:turtle_helmet",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_fire_resistance_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:fire_resistance"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:long_fire_resistance",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_harming_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_healing_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_healing_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_invisibility_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:invisibility"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_leaping_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_leaping_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_leaping_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_leaping_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_leaping"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_night_vision_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_night_vision"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_swiftness_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_swiftness"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_night_vision_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_night_vision_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_poison_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_poison_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_regeneration_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:strong_regeneration",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_regeneration_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_slow_falling_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slow_falling"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_slowness_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_slowness_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strength_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strength_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strong_healing_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_healing"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strong_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_swiftness_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_swiftness_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_swiftness_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_turtle_master_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:strong_turtle_master",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_turtle_master_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_blaze_powder",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:blaze_powder",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_breathing_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water_breathing"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:long_water_breathing",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_breeze_rod",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:breeze_rod",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_cobweb",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:cobweb",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_ghast_tear",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:ghast_tear",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_glistering_melon_slice",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:glistering_melon_slice",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:thick"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_magma_cream",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:magma_cream",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_nether_wart",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:nether_wart",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_rabbit_foot",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:rabbit_foot",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_slime_block",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:slime_block",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_spider_eye",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:spider_eye",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_stone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:stone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_sugar",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+        reagent: "minecraft:sugar",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_weakness_redstone",
+        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weakness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_blaze_powder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:blaze_powder",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_breeze_rod",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:breeze_rod",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:wind_charged"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_cobweb",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:cobweb",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:weaving"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_ghast_tear",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:ghast_tear",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_glistering_melon_slice",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:glistering_melon_slice",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_golden_carrot",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:golden_carrot",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_magma_cream",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:magma_cream",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_phantom_membrane",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:phantom_membrane",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_pufferfish",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:pufferfish",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_rabbit_foot",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:rabbit_foot",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_slime_block",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:slime_block",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:oozing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_stone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:stone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:infested"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_sugar",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:sugar",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_turtle_helmet",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        reagent: "minecraft:turtle_helmet",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_fire_resistance_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:fire_resistance"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_fire_resistance_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:fire_resistance"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_harming_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_harming_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_healing_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_healing_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_healing_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_infested_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:infested"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:infested"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_invisibility_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:invisibility"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_invisibility_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:invisibility"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_fire_resistance_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_fire_resistance"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_invisibility_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_invisibility"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_leaping_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_leaping"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_leaping_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_leaping"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_night_vision_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_night_vision"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_night_vision_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_night_vision"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_poison_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_poison"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_regeneration_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_regeneration"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_slow_falling_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slow_falling"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_slowness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_strength_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_strength"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_swiftness_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_swiftness"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_swiftness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_swiftness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_turtle_master_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_turtle_master"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_water_breathing_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_water_breathing"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_long_weakness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_weakness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_mundane_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_night_vision_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_night_vision_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_night_vision_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_oozing_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:oozing"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:oozing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_regeneration_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_regeneration_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_regeneration_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_slow_falling_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slow_falling"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_slow_falling_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slow_falling"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_slowness_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_slowness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_slowness_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strength_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strength_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strength_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_harming_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_healing_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_healing"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_healing_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_healing"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_leaping_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_leaping"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_poison_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_poison"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_regeneration_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_regeneration"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_slowness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_slowness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_strength_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_strength"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_swiftness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_swiftness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_turtle_master_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_turtle_master"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_thick_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:thick"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:thick"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_turtle_master_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_turtle_master_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_turtle_master_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_blaze_powder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:blaze_powder",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_breathing_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water_breathing"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_breathing_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water_breathing"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_breeze_rod",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:breeze_rod",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_cobweb",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:cobweb",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_ghast_tear",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:ghast_tear",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_glistering_melon_slice",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:glistering_melon_slice",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:thick"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_magma_cream",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:magma_cream",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:nether_wart",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_rabbit_foot",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:rabbit_foot",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_slime_block",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:slime_block",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_spider_eye",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:spider_eye",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_stone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:stone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_water_sugar",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+        reagent: "minecraft:sugar",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_weakness_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:weakness"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_weakness_redstone",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:weakness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_weaving_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:weaving"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weaving"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/potion_wind_charged_gunpowder",
+        input: ItemSpec::with_potion("minecraft:potion", "minecraft:wind_charged"),
+        reagent: "minecraft:gunpowder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:wind_charged"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_blaze_powder",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:blaze_powder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_breeze_rod",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:breeze_rod",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:wind_charged"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_cobweb",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:cobweb",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weaving"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_ghast_tear",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:ghast_tear",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_glistering_melon_slice",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:glistering_melon_slice",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_golden_carrot",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:golden_carrot",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_magma_cream",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:magma_cream",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_phantom_membrane",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:phantom_membrane",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_pufferfish",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:pufferfish",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_rabbit_foot",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:rabbit_foot",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_slime_block",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:slime_block",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:oozing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_stone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:stone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:infested"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_sugar",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:sugar",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_turtle_helmet",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+        reagent: "minecraft:turtle_helmet",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_fire_resistance_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_fire_resistance_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_fire_resistance"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_harming_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_harming_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_healing_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_healing_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_healing_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_infested_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:infested"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:infested"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_invisibility_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_invisibility_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_fire_resistance_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_fire_resistance"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:long_fire_resistance",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_invisibility_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_leaping_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_leaping_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_night_vision_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_night_vision_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_poison_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_regeneration_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_regeneration"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_slow_falling_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slow_falling"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_slowness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_strength_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_strength"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_swiftness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_swiftness_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_turtle_master_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_turtle_master"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_water_breathing_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_water_breathing"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:long_water_breathing",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_weakness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_weakness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_mundane_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_night_vision_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_night_vision_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_night_vision_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_oozing_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:oozing"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:oozing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_regeneration_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_regeneration_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_regeneration_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_regeneration"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slow_falling_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slow_falling_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slow_falling"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slowness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slowness_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slowness_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strength_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strength_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strength_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_harming_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_healing_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_healing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_healing_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_leaping_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_leaping"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_leaping"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_poison_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_poison"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_poison_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_regeneration_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_regeneration"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:strong_regeneration",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_slowness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_slowness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_strength_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_strength"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_strength"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_swiftness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_swiftness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_turtle_master_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_turtle_master"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion(
+            "minecraft:lingering_potion",
+            "minecraft:strong_turtle_master",
+        ),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_thick_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:thick"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:thick"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_turtle_master_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_turtle_master_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_turtle_master_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_turtle_master"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_blaze_powder",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:blaze_powder",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_breathing_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_breathing_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_water_breathing"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_breeze_rod",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:breeze_rod",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_cobweb",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:cobweb",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_fermented_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:fermented_spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_ghast_tear",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:ghast_tear",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_glistering_melon_slice",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:glistering_melon_slice",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_glowstone_dust",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:glowstone_dust",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:thick"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_magma_cream",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:magma_cream",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_nether_wart",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:nether_wart",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_rabbit_foot",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:rabbit_foot",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_slime_block",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:slime_block",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_spider_eye",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:spider_eye",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_stone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:stone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_sugar",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
+        reagent: "minecraft:sugar",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_weakness_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_weakness_redstone",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
+        reagent: "minecraft:redstone",
+        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_weakness"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_weaving_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weaving"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weaving"),
+    },
+    BreweryRecipe {
+        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_wind_charged_dragon_breath",
+        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:wind_charged"),
+        reagent: "minecraft:dragon_breath",
+        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:wind_charged"),
+    },
+    // GENERATED_BREWERY_END
+];
+
+/// The recipe with this generated id, if the table holds it.
+pub fn brewery_recipe_id(id: &str) -> Option<&'static str> {
+    GENERATED_BREWERY
+        .iter()
+        .find(|row| row.id == id)
+        .map(|row| row.id)
+}
+
+fn brewery_recipe_ref(id: &str) -> Option<&'static BreweryRecipe> {
+    GENERATED_BREWERY.iter().find(|row| row.id == id)
+}
+
+/// First generated recipe a tier at `max_eu` may run whose inputs are present.
+fn brewery_candidate(ports: &dyn Ports, tier: BreweryTier) -> Option<&'static BreweryRecipe> {
+    GENERATED_BREWERY
+        .iter()
+        .find(|found| BREWERY_EU <= tier.max_eu() && found.can_start(ports, tier))
+}
+
+/// `CrafterComponent.getRecipeMaxEu` at a tier's own base and ceiling.
+pub fn brewery_recipe_max_eu(
+    tier: BreweryTier,
+    recipe_eu: i32,
+    total_eu: i64,
+    efficiency: i32,
+) -> i64 {
+    let base = i64::from(tier.base_eu()).max(i64::from(recipe_eu));
+    let overclocked = base + i64::from(efficiency) * total_eu / OVERCLOCK_DIVISOR;
+    total_eu.min(overclocked.min(i64::from(tier.max_eu())))
+}
+
+/// `CrafterComponent.getRecipeMaxEfficiencyTicks` at a tier's own base and ceiling.
+pub fn brewery_max_efficiency_ticks(tier: BreweryTier, recipe_eu: i32, total_eu: i64) -> i32 {
+    let target = total_eu.min(i64::from(tier.max_eu()));
+    if brewery_recipe_max_eu(tier, recipe_eu, total_eu, 0) >= target {
+        return 0;
+    }
+    let base = i64::from(tier.base_eu()).max(i64::from(recipe_eu));
+    let product = (target - base) * OVERCLOCK_DIVISOR;
+    let ticks = (product + total_eu - 1) / total_eu;
+    i32::try_from(ticks).unwrap_or(i32::MAX)
+}
+
+/// What a brewery saves, so a reload resumes the run (`CrafterComponent.readNbt`'s keys; the
+/// steel tier saves no FE, its store is the steam tank).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BrewerySaved {
+    /// Stored FE (the electric tier only).
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+}
+
+/// What `/extended_industrialization info` prints for a brewery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreweryStatus {
+    /// Stored FE (the electric tier only).
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// Progress through the active run, in thousandths.
+    pub progress_permille: u16,
+}
+
+/// What one brewery tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BreweryTick {
+    /// EU the tick consumed (FE on the electric tier, mB of steam on the steel tier).
+    pub energy_used_eu: i64,
+    /// The recipe that finished this tick, if one did.
+    pub crafted: Option<&'static str>,
+    /// Whether the machine ran this tick.
+    pub active: bool,
+}
+
+/// A brewery's state: its tier, its FE buffer (electric only), the run in progress and the
+/// overclock ticks. The slots and tanks belong to the block entity, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Brewery {
+    /// The tier this machine was built at.
+    pub tier: BreweryTier,
+    /// Stored FE (the block entity's saved `energy`); always 0 on the steel tier.
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id; a warm machine stays locked to it.
+    pub active: Option<&'static str>,
+}
+
+impl Default for Brewery {
+    fn default() -> Self {
+        Self::new(BreweryTier::Electric)
+    }
+}
+
+impl Brewery {
+    /// A fresh brewery of this tier.
+    pub fn new(tier: BreweryTier) -> Self {
+        Self {
+            tier,
+            energy: 0,
+            used_eu: 0,
+            recipe_energy: 0,
+            recipe_max_eu: 0,
+            efficiency: 0,
+            max_efficiency: 0,
+            active: None,
+        }
+    }
+
+    /// The brewery a saved compound describes; a recipe the table no longer holds resets
+    /// the run, as upstream resets `usedEnergy` for a lost recipe.
+    pub fn from_saved(tier: BreweryTier, saved: &BrewerySaved) -> Self {
+        let active = saved.active.and_then(brewery_recipe_id);
+        let (used_eu, recipe_energy, recipe_max_eu) = match active {
+            Some(_) => (
+                saved.used_eu.max(0),
+                saved.recipe_energy.max(0),
+                saved.recipe_max_eu.max(0),
+            ),
+            None => (0, 0, 0),
+        };
+        Self {
+            tier,
+            energy: saved.energy.clamp(0, tier.capacity_fe()),
+            used_eu,
+            recipe_energy,
+            recipe_max_eu,
+            efficiency: saved.efficiency.max(0),
+            max_efficiency: saved.max_efficiency.max(0),
+            active,
+        }
+    }
+
+    /// What to save.
+    pub fn saved(&self) -> BrewerySaved {
+        BrewerySaved {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took (nothing on the
+    /// steel tier, which has no buffer).
+    pub fn insert_fe(&mut self, amount: i32) -> i32 {
+        let taken = amount.clamp(0, self.tier.capacity_fe() - self.energy);
+        self.energy += taken;
+        taken
+    }
+
+    /// Whether the tier's store holds at least 1 EU (`consumeEu(1, SIMULATE) == 1`).
+    fn has_one_eu(&self, ports: &dyn Ports) -> bool {
+        match self.tier.steam_tank() {
+            Some(tank) => ports.fluid(tank, STEAM) >= 1,
+            None => self.energy >= FE_PER_EU,
+        }
+    }
+
+    /// What the info command prints.
+    pub fn status(&self) -> BreweryStatus {
+        let progress = if self.recipe_energy > 0 {
+            (self.used_eu * 1_000 / self.recipe_energy).clamp(0, 1_000)
+        } else {
+            0
+        };
+        BreweryStatus {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            progress_permille: u16::try_from(progress).unwrap_or(0),
+        }
+    }
+
+    /// One server tick (`CrafterComponent.tickRecipe` at this tier): start a run if the
+    /// store holds at least 1 EU and a recipe fits, take its inputs, feed it the tier's
+    /// rate (FE on the electric tier, mB of steam on the steel tier), and finish it into
+    /// the outputs.
+    pub fn tick(&mut self, ports: &mut dyn Ports) -> BreweryTick {
+        let tier = self.tier;
+        let mut started = false;
+
+        // START (the canning machine's tick, at this tier's numbers).
+        if self.used_eu == 0 && self.has_one_eu(ports) {
+            let locked = if self.efficiency > 0 {
+                self.active.and_then(brewery_recipe_ref)
+            } else {
+                None
+            };
+            let candidate = locked
+                .filter(|found| found.can_start(ports, tier))
+                .or_else(|| brewery_candidate(ports, tier));
+            if let Some(found) = candidate {
+                if self.active != Some(found.id) || self.efficiency == 0 {
+                    self.max_efficiency =
+                        brewery_max_efficiency_ticks(tier, BREWERY_EU, found.total_eu());
+                    self.efficiency = self.efficiency.min(self.max_efficiency);
+                }
+                found.take_inputs(ports, tier);
+                self.active = Some(found.id);
+                self.used_eu = 0;
+                self.recipe_energy = found.total_eu();
+                self.recipe_max_eu =
+                    brewery_recipe_max_eu(tier, BREWERY_EU, self.recipe_energy, self.efficiency);
+                started = true;
+            }
+        }
+
+        // PROCESS.
+        let mut energy_used_eu = 0;
+        let mut finished = false;
+        let mut crafted = None;
+        if let Some(found) = self.active.and_then(brewery_recipe_ref) {
+            self.recipe_max_eu =
+                brewery_recipe_max_eu(tier, BREWERY_EU, self.recipe_energy, self.efficiency);
+            if self.used_eu > 0 || started {
+                let needed_eu = (self.recipe_energy - self.used_eu)
+                    .max(0)
+                    .min(self.recipe_max_eu);
+                let moved_eu = match tier.steam_tank() {
+                    // `SteamHelper.consumeSteamEu`: 1 mB of steam is 1 EU, capped at the tier.
+                    Some(tank) => i64::from(ports.take_fluid(
+                        tank,
+                        STEAM,
+                        i32::try_from(needed_eu).unwrap_or(i32::MAX),
+                    )),
+                    None => {
+                        let moved = (needed_eu * i64::from(FE_PER_EU)).min(i64::from(self.energy))
+                            / i64::from(FE_PER_EU);
+                        self.energy -= i32::try_from(moved * i64::from(FE_PER_EU)).unwrap_or(0);
+                        moved
+                    }
+                };
+                self.used_eu += moved_eu;
+                energy_used_eu = moved_eu;
+                if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
+                    found.apply_outputs(ports);
+                    self.used_eu = 0;
+                    finished = true;
+                    crafted = Some(found.id);
+                }
+            }
+        }
+        let active = energy_used_eu > 0;
+
+        // EFFICIENCY.
+        if finished {
+            if self.efficiency < self.max_efficiency {
+                self.efficiency += 1;
+            }
+        } else if energy_used_eu < self.recipe_max_eu && self.efficiency > 0 {
+            self.efficiency -= 1;
+        }
+        if self.efficiency == 0 && self.used_eu == 0 {
+            self.active = None;
+        }
+
+        BreweryTick {
+            energy_used_eu,
+            crafted,
+            active,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4689,6 +6873,195 @@ mod tests {
         machine.insert_fe(32_000);
         assert_eq!(run_composter(&mut machine, &mut bench, 40), None);
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:stone")), 64);
+        assert_eq!(machine.energy, 32_000);
+    }
+
+    // --- Slice 9: the brewery --------------------------------------------------
+
+    /// Ticks a brewery until it crafts or the budget runs out.
+    fn run_brewery(
+        machine: &mut Brewery,
+        bench: &mut Bench,
+        budget: usize,
+    ) -> Option<&'static str> {
+        for _ in 0..budget {
+            let tick = machine.tick(bench);
+            if let Some(done) = tick.crafted {
+                return Some(done);
+            }
+        }
+        None
+    }
+
+    /// Four water bottles and one nether wart beside `essence_mb` of blazing essence.
+    fn water_and_wart(essence_mb: i32) -> Bench {
+        Bench::new()
+            .with_input(
+                ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+                4,
+            )
+            .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
+            .with_fluid(0, BLAZING_ESSENCE, essence_mb)
+    }
+
+    #[test]
+    fn the_brewery_tiers_are_the_jars_two_with_their_rates() {
+        assert_eq!(BreweryTier::ALL.len(), 2);
+        let steel = BreweryTier::Steel;
+        assert_eq!(steel.id(), "extended_industrialization:steel_brewery");
+        assert_eq!((steel.base_eu(), steel.max_eu()), (4, 4));
+        assert_eq!(steel.steam_capacity_mb(), 4_000);
+        assert_eq!(steel.in_tank(), 1);
+        let electric = BreweryTier::Electric;
+        assert_eq!(electric.id(), "extended_industrialization:electric_brewery");
+        assert_eq!((electric.base_eu(), electric.max_eu()), (8, 32));
+        assert_eq!(electric.steam_capacity_mb(), 0);
+        assert_eq!(electric.capacity_fe(), CAPACITY_FE);
+        assert_eq!(electric.in_tank(), 0);
+        assert_eq!(
+            BreweryTier::from_id("extended_industrialization:steel_brewery"),
+            Some(steel)
+        );
+        assert_eq!(BreweryTier::from_id(MACHINE_ID), None);
+    }
+
+    #[test]
+    fn the_generated_brewery_table_holds_the_vanilla_brewing_graph() {
+        assert_eq!(GENERATED_BREWERY.len(), 279);
+        assert_eq!((BREWERY_EU, BREWERY_DURATION), (4, 100));
+        assert_eq!(BREWERY_INPUT_COUNT, 4);
+        assert_eq!(BREWERY_OUTPUT_COUNT, 4);
+        assert_eq!(BREWERY_ESSENCE_MB, 1);
+        let row = GENERATED_BREWERY
+            .iter()
+            .find(|row| {
+                row.id
+                    == "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"
+            })
+            .expect("water + nether wart brews awkward");
+        assert_eq!(
+            row.id,
+            "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"
+        );
+        assert_eq!(
+            row.input,
+            ItemSpec::with_potion("minecraft:potion", "minecraft:water")
+        );
+        assert_eq!(
+            row.output,
+            ItemSpec::with_potion("minecraft:potion", "minecraft:awkward")
+        );
+        assert_eq!(brewery_recipe_id(row.id), Some(row.id));
+    }
+
+    #[test]
+    fn the_electric_brewery_brews_four_awkward_potions_for_400_eu() {
+        let mut bench = water_and_wart(10);
+        let mut machine = Brewery::new(BreweryTier::Electric);
+        assert_eq!(machine.insert_fe(4_000), 4_000);
+        let done = run_brewery(&mut machine, &mut bench, 200);
+        assert_eq!(
+            done,
+            Some("extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart")
+        );
+        assert_eq!(
+            bench.count(&ItemSpec::with_potion(
+                "minecraft:potion",
+                "minecraft:water"
+            )),
+            0,
+            "the four water bottles are consumed"
+        );
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:nether_wart")), 0);
+        assert_eq!(
+            bench.fluid(0, BLAZING_ESSENCE),
+            9,
+            "exactly 1 mB of blazing essence is consumed"
+        );
+        assert_eq!(
+            bench.output_count(ItemSpec::with_potion(
+                "minecraft:potion",
+                "minecraft:awkward"
+            )),
+            4,
+            "exactly four potions come out"
+        );
+        assert_eq!(machine.energy, 0, "exactly 400 EU spent");
+    }
+
+    #[test]
+    fn the_steel_brewery_brews_paying_steam() {
+        let mut bench = Bench::new()
+            .with_input(
+                ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+                4,
+            )
+            .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
+            .with_fluid(0, STEAM, 400)
+            .with_fluid(1, BLAZING_ESSENCE, 10);
+        let mut machine = Brewery::new(BreweryTier::Steel);
+        let done = run_brewery(&mut machine, &mut bench, 300);
+        assert_eq!(
+            done,
+            Some("extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart")
+        );
+        assert_eq!(bench.fluid(0, STEAM), 0, "400 mB of steam paid");
+        assert_eq!(bench.fluid(1, BLAZING_ESSENCE), 9);
+        assert_eq!(
+            bench.output_count(ItemSpec::with_potion(
+                "minecraft:potion",
+                "minecraft:awkward"
+            )),
+            4
+        );
+    }
+
+    #[test]
+    fn a_steam_less_steel_brewery_runs_nothing() {
+        let mut bench = Bench::new()
+            .with_input(
+                ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
+                4,
+            )
+            .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
+            .with_fluid(1, BLAZING_ESSENCE, 10);
+        let mut machine = Brewery::new(BreweryTier::Steel);
+        assert_eq!(run_brewery(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.fluid(1, BLAZING_ESSENCE), 10);
+        assert_eq!(
+            bench.count(&ItemSpec::with_potion(
+                "minecraft:potion",
+                "minecraft:water"
+            )),
+            4
+        );
+    }
+
+    #[test]
+    fn a_brewery_without_essence_or_the_right_potion_runs_nothing() {
+        // No essence: the inputs stay.
+        let mut bench = water_and_wart(0);
+        let mut machine = Brewery::new(BreweryTier::Electric);
+        machine.insert_fe(32_000);
+        assert_eq!(run_brewery(&mut machine, &mut bench, 40), None);
+        assert_eq!(
+            bench.count(&ItemSpec::with_potion(
+                "minecraft:potion",
+                "minecraft:water"
+            )),
+            4
+        );
+        // An awkward potion is not a water bottle: nether wart brews nothing from it.
+        let mut bench = Bench::new()
+            .with_input(
+                ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+                4,
+            )
+            .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
+            .with_fluid(0, BLAZING_ESSENCE, 10);
+        let mut machine = Brewery::new(BreweryTier::Electric);
+        machine.insert_fe(32_000);
+        assert_eq!(run_brewery(&mut machine, &mut bench, 40), None);
         assert_eq!(machine.energy, 32_000);
     }
 

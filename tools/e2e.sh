@@ -70,6 +70,11 @@
 # where a steam-less control runs nothing. SELFTEST=composter flips the composted-manure
 # assertion.
 #
+# Brewery (slice 9): upstream's generated vanilla brewing graph — 4 water bottles + 1 nether
+# wart + exactly 1 mB of blazing essence -> 4 awkward potions in slot 3, 4 EU x 100 — on the
+# electric tier for exactly 400 EU and on steel for exactly 400 mB of steam, where a
+# steam-less control runs nothing. SELFTEST=brewery flips the awkward-potion assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -224,6 +229,8 @@ cell_left_of() { sed -nE 's/.*cell .* ([0-9]+)\/[0-9]+ left.*/\1/p' <<<"$1"; }
 manure_in_of() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:manure.*/\1/p' <<<"$1"; }
 # composted_out_of LINE: the millibuckets of composted manure in a composter's output tank.
 composted_out_of() { sed -nE 's/.*out: ([0-9]+) mB of extended_industrialization:composted_manure.*/\1/p' <<<"$1"; }
+# essence_in_of LINE: the millibuckets of blazing essence in a brewery's input tank.
+essence_in_of() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:blazing_essence.*/\1/p' <<<"$1"; }
 # panel_distilled_of LINE: the millibuckets of distilled water in a panel's tank.
 panel_distilled_of() { sed -nE 's/.*water distilled water ([0-9]+) mB.*/\1/p' <<<"$1"; }
 # distilled_water_of LINE: the millibuckets of distilled water in a boiler's input tank.
@@ -240,6 +247,22 @@ put_slot() { # put_slot X Y Z INDEX ITEM [COUNT]
         *'"ok":true'*|*"Replaced"*) ;;
         *) fail "the machine's slot $4 is not reachable as a container: $reply" ;;
     esac
+}
+
+# put_water_potions X Y Z: four water bottles in slot 0. Vanilla potions stack to 1, so
+# `/item replace … 4` refuses ("can only stack up to 1"); place one, then set its count in
+# the block entity's items through `/data modify`, which the machine's slots read back (the
+# recipe machines' slots hold a full stack, as the brewery's 4-potion runs require).
+put_water_potions() { # put_water_potions X Y Z
+    put_slot "$1" "$2" "$3" 0 'minecraft:potion[minecraft:potion_contents={potion:"minecraft:water"}]'
+    local reply
+    reply=$(ctl command "data modify block $1 $2 $3 Items[{Slot:0b}].count set value 4" 2>&1 || true)
+    echo "  data modify slot 0 count <- 4: $reply"
+    case "$reply" in
+        *"Modified block data"*) ;;
+        *) fail "the water bottles' count could not be set to 4: $reply" ;;
+    esac
+    ctl wait 4
 }
 
 cleanup() {
@@ -305,7 +328,9 @@ control() {
               extended_industrialization:steel_honey_extractor \
               extended_industrialization:bronze_composter \
               extended_industrialization:steel_composter \
-              extended_industrialization:electric_composter; do
+              extended_industrialization:electric_composter \
+              extended_industrialization:steel_brewery \
+              extended_industrialization:electric_brewery; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -1426,6 +1451,108 @@ echo "  fluiddrain: $REPLY"
 [ "$REPLY" = "Extracted 200 mB of extended_industrialization:composted_manure from tank 2." ] \
     || fail "the steel tier's composted manure did not leave tank 2: $REPLY"
 
+# Brewery (slice 9): two tiers on the composter-proven CrafterComponent tick, over upstream's
+# generated vanilla brewing graph. The proved row is the vanilla one at 26.3
+# (data/minecraft/recipe/brewing/potion_water_nether_wart.json): 4 potion(water) + 1 nether
+# wart + 1 mB of blazing essence -> 4 potion(awkward) in slot 3, 4 EU x 100, no fluid out.
+echo "== the brewery: one generated recipe on the electric tier =="
+ELB=0; STB=1; BRZ=5
+for pair in "$ELB:electric" "$STB:steel"; do
+    x=${pair%%:*}; tier=${pair##*:}
+    ctl command "setblock $x 100 $BRZ extended_industrialization:${tier}_brewery" >/dev/null
+    ctl wait 4
+    got=$(ctl block "$x" 100 "$BRZ" | jq -r '.name // .block // empty')
+    echo "  block($x,100,$BRZ) = $got"
+    [ "$got" = "extended_industrialization:${tier}_brewery" ] \
+        || fail "expected extended_industrialization:${tier}_brewery at $x,100,$BRZ, got '$got'"
+done
+line=$(info "$STB" 100 "$BRZ")
+echo "  fresh steel brewery: $line"
+[ "$(steam_capacity_of "$line")" = 4000 ] \
+    || fail "the steel brewery's steam slot is not 4,000 mB: $line"
+say "extended_industrialization fluid 10 $ELB 100 $BRZ blazing_essence"
+REPLY=$(wait_chat "Inserted 10 mB of extended_industrialization:blazing_essence into tank 0.")
+echo "  fluid blazing_essence: $REPLY"
+[ "$REPLY" = "Inserted 10 mB of extended_industrialization:blazing_essence into tank 0." ] \
+    || fail "the declared blazing essence did not fill the electric brewery: $REPLY"
+put_water_potions "$ELB" 100 "$BRZ"
+put_slot "$ELB" 100 "$BRZ" 1 minecraft:nether_wart
+line=$(info "$ELB" 100 "$BRZ")
+echo "  before the run: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:potion(minecraft:water) x4" ] \
+    || fail "expected 4 water bottles in brewery slot 0, got '$(slot_of "$line" 0)' ($line)"
+say "extended_industrialization energy 4000 $ELB 100 $BRZ"
+REPLY=$(wait_chat "Energy set to 4000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 4000 FE." ] \
+    || fail "the electric brewery's buffer did not take 4,000 FE: $REPLY"
+ctl wait 6
+line=$(info "$ELB" 100 "$BRZ")
+echo "  brewery started: $line"
+case "$line" in
+    *"active extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"*) ;;
+    *) fail "the water + nether wart brewing recipe did not start: $line" ;;
+esac
+[ "$(essence_in_of "$line")" = 9 ] \
+    || fail "the run did not take exactly 1 mB of blazing essence at the start: $line"
+ctl wait 160
+line=$(info "$ELB" 100 "$BRZ")
+echo "  after the brewing run: $line"
+BREWED=$(slot_of "$line" 3)
+echo "  slot 3 after the run: $BREWED"
+if [ "$SELFTEST" = brewery ]; then
+    [ "$BREWED" = empty ] \
+        || fail "SELFTEST: the brewery brewed $BREWED in slot 3, so the assertion is alive"
+fi
+[ "$BREWED" = "minecraft:potion(minecraft:awkward) x4" ] \
+    || fail "expected 4 awkward potions in slot 3, got '$BREWED' ($line)"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the 4 water bottles were not consumed: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the nether wart was not consumed: $line"
+[ "$(essence_in_of "$line")" = 9 ] \
+    || fail "the run did not spend exactly 1 mB of blazing essence: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "the run did not spend exactly 400 EU: $line"
+echo "  4 water bottles + 1 nether wart + 1 mB of blazing essence -> 4 awkward potions in slot 3, all consumed"
+
+echo "== the brewery: the steel tier pays steam and runs nothing without it =="
+say "extended_industrialization fluid 10 $STB 100 $BRZ blazing_essence"
+REPLY=$(wait_chat "Inserted 10 mB of extended_industrialization:blazing_essence into tank 1.")
+echo "  fluid blazing_essence: $REPLY"
+[ "$REPLY" = "Inserted 10 mB of extended_industrialization:blazing_essence into tank 1." ] \
+    || fail "the declared blazing essence did not fill the steel brewery's recipe tank: $REPLY"
+put_water_potions "$STB" 100 "$BRZ"
+put_slot "$STB" 100 "$BRZ" 1 minecraft:nether_wart
+ctl wait 40
+line=$(info "$STB" 100 "$BRZ")
+echo "  steam-less steel brewery after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "a steam-less steel brewery started a run: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = "minecraft:potion(minecraft:water) x4" ] \
+    || fail "a steam-less steel brewery took the water bottles: $line"
+[ "$(essence_in_of "$line")" = 10 ] \
+    || fail "a steam-less steel brewery took blazing essence: $line"
+[ "$(steam_of "$line")" = 0 ] || fail "a steam-less steel brewery invented steam: $line"
+say "extended_industrialization fluid 400 $STB 100 $BRZ steam"
+REPLY=$(wait_chat "Inserted 400 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 400 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "steam did not fill the steel brewery's slot: $REPLY"
+ctl wait 260
+line=$(info "$STB" 100 "$BRZ")
+echo "  after the steel brewing run: $line"
+[ "$(slot_of "$line" 3)" = "minecraft:potion(minecraft:awkward) x4" ] \
+    || fail "expected 4 awkward potions in the steel brewery's slot 3, got '$(slot_of "$line" 3)' ($line)"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the steel run did not consume the water bottles: $line"
+[ "$(slot_of "$line" 1)" = empty ] \
+    || fail "the steel run did not consume the nether wart: $line"
+[ "$(essence_in_of "$line")" = 9 ] \
+    || fail "the steel run did not spend exactly 1 mB of blazing essence: $line"
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steel run did not spend exactly 400 mB of steam: $line"
+echo "  400 mB of steam + 1 mB of essence brewed 4 awkward potions on steel, parsed steam 400 -> 0"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
@@ -1512,6 +1639,19 @@ for pair in "$ELC:electric" "$BZC:bronze" "$STC:steel"; do
         || fail "the broken ${tier}_composter did not drop its own item: $BROKE"
 done
 echo "  each composter's loot table dropped one of its own item"
+for pair in "$ELB:electric" "$STB:steel"; do
+    x=${pair%%:*}; tier=${pair##*:}
+    ctl tp "$x.5" 100 4.5 >/dev/null
+    ctl wait 4
+    ctl look-at-block "$x" 100 "$BRZ" up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$x" 100 "$BRZ" 2>&1 || true)
+    echo "  break ${tier}_brewery at $x,100,$BRZ: $BROKE"
+    jq -e --arg id "extended_industrialization:${tier}_brewery" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken ${tier}_brewery did not drop its own item: $BROKE"
+done
+echo "  each brewery's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -1519,4 +1659,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

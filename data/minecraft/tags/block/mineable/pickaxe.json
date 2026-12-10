@@ -10,6 +10,8 @@
     "extended_industrialization:steel_honey_extractor",
     "extended_industrialization:bronze_composter",
     "extended_industrialization:steel_composter",
-    "extended_industrialization:electric_composter"
+    "extended_industrialization:electric_composter",
+    "extended_industrialization:steel_brewery",
+    "extended_industrialization:electric_brewery"
   ]
 }

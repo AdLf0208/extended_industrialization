@@ -26,5 +26,9 @@
   "item.extended_industrialization.steel_composter": "Steel Composter",
   "block.extended_industrialization.electric_composter": "Electric Composter",
   "item.extended_industrialization.electric_composter": "Electric Composter",
+  "block.extended_industrialization.steel_brewery": "Steel Brewery",
+  "item.extended_industrialization.steel_brewery": "Steel Brewery",
+  "block.extended_industrialization.electric_brewery": "Electric Brewery",
+  "item.extended_industrialization.electric_brewery": "Electric Brewery",
   "item.extended_industrialization.mulch": "Mulch"
 }

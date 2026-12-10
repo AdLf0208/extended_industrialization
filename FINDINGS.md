@@ -172,3 +172,36 @@ so the generated amounts are 13/8/6/4/4; the port's table (`tools/gen_composter_
 regenerated from the prepared resources. The machine's own craft/assembler/packer/unpacker
 recipes name MI components this campaign's MI port does not register, so they are not carried
 (the creative tab is the entry point, as for slices 1–7).
+
+## Slice 9 — the brewery (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (its `recipe/machines/brewery/{craft,assembler}` files, models,
+loot tables, overlays and guide) and the tag source (`EIMachines.java:282-296`,
+`BreweryMachineRecipeType.java`, `EIFluids.java:56`):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("brewery", …, RecipeTypes.BREWERY).steel().electric()`, GUI `SteamMode.BOTH`: a fluid input locked to blazing essence (**32 buckets**), **3 item inputs, 3 item outputs**, no fluid output, `.steamSlotPosition(5, 45)`; model overlays front + side (+ active) on steel/LV casings | `EIMachines.java:282-296`, jar `models/block/{steel,electric}_brewery.json` |
+| recipe type | `fillRecipeList` = manager recipes **plus** generated ones (`buildMixes` + `buildContainers` + `buildModded`); the jar ships **no** brewery manager/data recipes — only the blocks' craft and assembler rows | `BreweryMachineRecipeType.fillRecipeList`; jar `recipe/machines/brewery/` |
+| generated rule (every row) | `new MIMachineRecipeBuilder(this, 4, 5 * 20)`: **4 EU × 100 ticks**, item inputs **4 of the base potion + 1 reagent**, fluid input **1 mB `blazing_essence`**, item output **4 of the brewed potion**, no fluid output; the guide states it plainly: exactly 1 mB and exactly 4 potions a brew | `BreweryMachineRecipeType.generate:68-80`; jar `guide/machines/brewery.md` |
+| generated families | mixes: for every allowed container item and every potion mix, input = that item carrying `potion_contents(from)`, output = it carrying `(to)`; container changes: for every container mix and every brewable potion; modded: one generated row per NeoForge brewing recipe | `buildMixes`/`generateMix`, `buildContainers`/`generateContainer`, `buildModded` |
+| fluid | `blazing_essence` (`0xFFD942`, lava-like, gas), made by an MI blast-furnace recipe (1 blaze powder → **20 mB**, 2 EU × 200) in the jar's `recipe/vanilla_recipes/blast_furnace/blazing_essence.json` | `EIFluids.java:56`; jar data file |
+| tiers | `MachineTier.STEEL` (steam, maxEu 4, baseEu 4) and `LV` (electric, 32/8, 3,200 EU buffer); the steam slot is a locked steam input of **4 buckets ahead of** the recipe fluid input, as for the composter | MI `MachineTier.java`, `SingleBlockCraftingMachines.buildComponent` |
+
+At 26.3 the vanilla brewing graph (upstream's mixes + container changes) is data-driven:
+`data/minecraft/recipe/brewing/*.json` in the prepared resources (**279 rows**, every one an
+input potion item carrying a named potion + a plain reagent → an output potion item carrying
+its potion). The port's table (`tools/gen_brewery_recipes.py`) is regenerated from those
+files, one row per file, so the generated rule maps row-for-row. The modded family has no
+rows at 26.3 without other mods' brewing recipes (deviation 24). The machine's own
+craft/assembler recipes name MI components this campaign's MI port does not register, and the
+essence blast-furnace recipe is an MI recipe type, so none are carried (the creative tab is
+the entry point, as for slices 1–8); the essence enters through the tank capability.
+
+Platform fact measured while proving it (deviation 25): vanilla potions stack to 1 at 26.3
+(`minecraft:max_stack_size: 1` in the prepared `items.json`), so a generated run's four
+potions cannot sit in one vanilla-capped slot, and the pin's block-entity tick writeback
+rejects a snapshot holding `count > max_stack_size` (`CountExceeded`, whole snapshot
+rejected — the finishing tick froze at 392/400 EU). The port's recipe slots therefore hold a
+full stack (64), and a stack put above its item's limit carries a
+`minecraft:max_stack_size` patch widening it to the slot's 64, which both validations read.

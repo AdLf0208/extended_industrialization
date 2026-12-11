@@ -267,3 +267,36 @@ state. Upstream's hatch blocks (item/fluid/energy) have no counterpart in this p
 controller carries the equivalent slots/tanks/buffer (deviation 27), and the GUI shape/Tilling/
 planting-mode selection, hydrating, fertilizing, trees and growing plants are not ported
 (deviations 28–30).
+
+## Slice 12 — the large furnace family (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the four
+controllers' blockstates/models/loot tables, the `large_furnace`/`large_macerator` overlays,
+the `large_electric_furnace_tier` data map, the craft/assembler recipes, the batching guide)
+and the tag source (`EIMachines.java:145-210`, `EIConfig.java` BatchingMachines,
+`LargeElectricFurnaceBlockEntity.java`; the multiplied classes in tesseract-neoforge —
+`MultipliedCrafterComponent`, `EuCostTransformer(s)`, the abstract steam/electric multiplied
+block entities — read at its master as analysis only; MI's `ShapeTemplate`/`ShapeMatcher`
+for the template coordinates and rotation):
+
+| What | Upstream | Where |
+|---|---|---|
+| machines | four controllers: `large_steam_furnace` (`SteamMultipliedCraftingMultiblockBlockEntity`, FURNACE), `large_electric_furnace` (`LargeElectricFurnaceBlockEntity`, FURNACE, LV), `large_steam_macerator` (MACERATOR), `large_electric_macerator` (MACERATOR, LV) — the brief named three of the four; the jar's fourth (steam macerator) is carried too, measured over the pointer | `EIMachines.java:154-210` |
+| steam furnace shape | `ShapeTemplate.Builder(FIREBRICKS)`: `add3by3(-1, fireClayBricks, false, ITEM_INPUT+ITEM_OUTPUT+FLUID_INPUT)`, `add3by3(0, bronzePlatedBricks, true, NO_HATCH)`, `add3by3(1, bronzePlatedBricks, false, NO_HATCH)`; 25 members (hollow centre `(0,0,1)` at the controller layer, controller `(0,0,0)` removed at build) | `EIMachines.java:145-153`; MI `ShapeTemplate.add3by3/build` |
+| electric furnace shapes | two templates by coil tier: `add3by3(0, heatproofMachineCasing, false, ITEM+ENERGY_INPUT)`, `add3by3(1, coil, true, NO_HATCH)`, `add3by3(2, heatproof, false, hatches)`; tiers from the data map: cupronickel 16 / 0.75, kanthal 32 / 0.75 (the code's `DEFAULT_TIERS` agree); the GUI `rangedShapeSelection` picks the active shape | `LargeElectricFurnaceBlockEntity.java:79-87,117-140`; jar `data_maps/block/large_electric_furnace_tier.json` |
+| macerator shapes | `add3by3LevelsRoofed(-1, 1, member, hatches)`: bottom/top full with hatch flags, middle hollow without; steam member MI bronze plated bricks with ITEM+FLUID hatch flags, electric member EI steel plated bricks with ITEM+ENERGY flags | `EIMachines.java:175-210`; MI `add3by3LevelsRoofed` (hollow except at min/max Y) |
+| batching config | `EIConfig.Batch​ingMachines` defaults: largeSteamMaceratorSize 8 / EU 0.75, largeSteamFurnaceSize 8 / 0.75, largeElectricMaceratorSize 16 / 0.75; sizes are maxima (configurable) | `EIConfig.java:105-153` |
+| multiplier | `calculateMultiplier`: item-input multiplier (matching items across input hatches / input amount, capped at max) and item-output multiplier (binary search, largest whose outputs all fit) and the fluid pair; any stage ≤ 1 yields 1; `max > 1` gates the whole computation | `MultipliedCrafterComponent.java` |
+| EU cost | `recipeEnergy = transform(totalEu) = (long)(totalEu × multiplier × percentage)`; the per-tick rate is `getRecipeMaxEu` with base/recipe/ceiling each transformed the same way (`(long)(eu × multiplier × pct) + bonus`); steam base is the overclock component's bronze 2 (steel hatch → 4), ceiling = base; electric LV base 8, ceiling 32 | `EuCostTransformer.PercentageEuCostTransformer`; `AbstractModularCrafterComponent.updateActiveRecipe/getRecipeMaxEu`; the two abstract multiplied BEs |
+| tick | `AbstractMultipliedCraftingMultiblockBlockEntity.tick`: NOT_MATCHED does nothing but decay efficiency; TRYING_TO_RESUME waits for outputs to fit; NORMAL_OPERATION runs `tickRecipe` (start takes `multiplier ×` inputs, finish puts `multiplier ×` outputs) | the abstract class; `MultipliedCrafterComponent.tryStartRecipe/putItemOutputs` |
+| recipes | furnace: `MIMachineRecipeTypes.FURNACE` = its own machine recipes (none in the jar) + every vanilla smelting recipe converted at eu 2, duration = cooking time — regenerated from the prepared 26.3 smelting rows (67 plain-item rows); macerator: `MIMachineRecipeTypes.MACERATOR`, MI's own rows — the plain vanilla deterministic set carried (13 rows, eu 2 × 100, the ancient-debris row × 800); tag-input rows and MI-material rows are not carried | jar data; MI jar `recipe/vanilla_recipes/macerator/` |
+| recipes (own blocks) | craft/assembler rows only (`recipe/machines/large_{steam,electric}_{furnace,macerator}/…`), naming MI components — not carried, as for slices 1–11; the creative tab is the entry point | jar data |
+
+At the pin every input the ported half names is carryable on the farmers' discipline: the
+shape is a pure runtime rule over block reads (fresh match per tick; the matched index picks
+the electric furnace's coil tier and cap); the tick is the slice 1/8 `CrafterComponent` at
+the transformed total with the multiplier the inputs and output room allow; tanks, slots and
+the buffer sit on the controller in place of the shape's hatches (deviation 31) — no
+`blocked(<symbol>)` was needed. Upstream's hatch blocks, the steam steel-upgrade hatch and
+overclock catalysts, the GUI shape selection, upgrades/redstone/overdrive and the macerator's
+tag/material rows are recorded deviations below.

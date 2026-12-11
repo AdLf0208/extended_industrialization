@@ -19,17 +19,18 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, Brewery,
-    BrewerySaved, BreweryTier, CAPACITY_FE, COMPOSTED_MANURE, Calcification, Canning, CellInSlot,
-    CellSpec, Composter, ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID,
-    EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest,
-    FarmerHarvestKind, FarmerPorts, FarmerTier, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec,
-    MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
-    SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status,
-    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
-    TANK_CAPACITY_MB, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather, boiler,
-    brewery_recipe_id, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
-    farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
+    BATCH_STEAM_TANK_MB, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
+    BatchTier, Boiler, BoilerPorts, BoilerSpec, BoilerTier, Brewery, BrewerySaved, BreweryTier,
+    CAPACITY_FE, COMPOSTED_MANURE, Calcification, Canning, CellInSlot, CellSpec, Composter,
+    ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB,
+    Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts,
+    FarmerTier, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS,
+    POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM,
+    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor,
+    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, WATER,
+    WasteCollector, WastePorts, WasteTier, Water, Weather, batch_formed_shape, batch_recipe_id,
+    boiler, brewery_recipe_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
+    farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -103,6 +104,9 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     for tier in FarmerTier::ALL {
         declare_farmer(r, tier);
+    }
+    for tier in BatchTier::ALL {
+        declare_batch(r, tier);
     }
 }
 
@@ -2712,6 +2716,230 @@ fn farmer_line(
 }
 
 // ---------------------------------------------------------------------------
+// The large furnace family (slice 12)
+// ---------------------------------------------------------------------------
+
+/// One large batch machine (`EIMachines.java:145-210`): a block entity type of its own, the
+/// two input and two output slots, the locked steam input on a steam tier, and the LV
+/// insert-only buffer on an electric tier. Upstream these slots, tanks and buffers live on
+/// the hatches matched into the shape's hatch-flagged layer; this port declares them on the
+/// controller, as the farmers do (see `notes.md`).
+fn declare_batch(r: &mut dyn Registrar, tier: BatchTier) {
+    let path = tier.id().rsplit(':').next().unwrap_or(tier.id());
+    let block = r.block_key(tier.id());
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    let _ = r.block_entity_part(&kind, BatchPart { tier });
+    r.block_container(&block, container());
+    if !tier.tank_capacities().is_empty() {
+        r.block_fluids(&block, batch_tanks(tier));
+    }
+    if !tier.is_steam() {
+        r.block_energy(&block, battery());
+    }
+}
+
+/// A batch tier's tanks: the one locked steam input on the steam tiers, reached from every
+/// face, as `MachineInventoryComponent` orders its fluid inputs. The electric machines
+/// declare no tank (their recipes carry no fluids).
+pub(crate) fn batch_tanks(tier: BatchTier) -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = tier.tank_capacities().to_vec();
+    let all: Vec<usize> = (0..tanks.tanks.len()).collect();
+    tanks.faces = array::from_fn(|_| all.clone());
+    tanks.inputs = all;
+    tanks.outputs = Vec::new();
+    tanks
+}
+
+/// The saved active batch recipe id, if the tier's table still holds it.
+fn be_batch_recipe(nbt: &Compound, tier: BatchTier) -> Option<&'static str> {
+    match nbt.get(&"activeRecipe".into()) {
+        Some(Tag::String(value)) => {
+            let id = value.to_string_lossy();
+            batch_recipe_id(tier.kind(), &id).map(|recipe| recipe.id)
+        }
+        _ => None,
+    }
+}
+
+fn batch_state(nbt: &Compound, tier: BatchTier) -> BatchMachine {
+    BatchMachine::from_saved(
+        tier,
+        &BatchSaved {
+            energy: be_int(nbt, "energy"),
+            used_eu: be_long(nbt, "usedEnergy"),
+            recipe_energy: be_long(nbt, "recipeEnergy"),
+            recipe_max_eu: be_long(nbt, "recipeMaxEu"),
+            efficiency: be_int(nbt, "efficiencyTicks"),
+            max_efficiency: be_int(nbt, "maxEfficiencyTicks"),
+            active: be_batch_recipe(nbt, tier),
+            multiplier: be_int(nbt, "recipeMultiplier").max(0) as u32,
+        },
+    )
+}
+
+fn store_batch(nbt: &mut Compound, machine: &BatchMachine) {
+    let saved = machine.saved();
+    set_be_int(nbt, "energy", saved.energy);
+    set_be_long(nbt, "usedEnergy", saved.used_eu);
+    set_be_long(nbt, "recipeEnergy", saved.recipe_energy);
+    set_be_long(nbt, "recipeMaxEu", saved.recipe_max_eu);
+    set_be_int(nbt, "efficiencyTicks", saved.efficiency);
+    set_be_int(nbt, "maxEfficiencyTicks", saved.max_efficiency);
+    set_be_int(nbt, "recipeMultiplier", saved.multiplier as i32);
+    set_be_recipe(nbt, saved.active);
+}
+
+/// A batch machine's block-entity Part: upstream's multiplied tick — the shape is matched
+/// fresh (the index decides the electric furnace's coil tier and batch cap), then the
+/// tier's EU is drawn and the batch run proceeds.
+struct BatchPart {
+    tier: BatchTier,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for BatchPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for BatchPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let tier = self.tier;
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        if fields.items.len() < SLOTS {
+            fields.items.resize(SLOTS, None);
+        }
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let facing = level
+            .block_property(base, pos, "facing")
+            .unwrap_or_else(|| "west".to_owned());
+        let formed = batch_formed_shape(tier, &facing, pos, &|at| block_id_at(base, level, at));
+        let before = batch_state(&fields.nbt, tier);
+        let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
+        let mut after = before;
+        let tanks = {
+            let mut view = RecipeView {
+                host: base,
+                items: &mut fields.items,
+                tanks: before_tanks.clone(),
+                capacities: tier.tank_capacities(),
+                input_slots: INPUT_SLOTS,
+                slots: SLOTS,
+            };
+            after.tick(&mut view, formed);
+            view.tanks
+        };
+        if after != before || tanks != before_tanks {
+            store_batch(&mut fields.nbt, &after);
+            write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
+        } else if slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The batch machine at `pos`, when the block there is one of the four, and its entity.
+fn batch_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(BatchTier, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let tier = BatchTier::from_id(&id)?;
+    let entity = host.block_entity(level, pos)?;
+    Some((tier, entity))
+}
+
+/// A batch machine's info line: its store (steam or FE), whether its shape holds and which
+/// index matched, the run's batch, its four slots, its progress and its active recipe.
+fn batch_line(
+    host: &dyn Host,
+    tier: BatchTier,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let status = batch_state(&nbt, tier).status();
+    let tanks = read_tanks_n(&nbt, tier.tank_capacities());
+    let level = entity.level(host);
+    let facing = level
+        .and_then(|level| level.block_property(host, pos, "facing"))
+        .unwrap_or_else(|| "west".to_owned());
+    let formed = level.and_then(|level| {
+        batch_formed_shape(tier, &facing, pos, &|at| block_id_at(host, level, at))
+    });
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let active = status.active.unwrap_or("none");
+    let slots: Vec<String> = (0..SLOTS)
+        .map(
+            |index| match entity.item_slot(host, index as u32).ok().flatten() {
+                Some(stack) => format!("{index}={}", slot_text(host, &stack)),
+                None => format!("{index}=empty"),
+            },
+        )
+        .collect();
+    let store = match tier.steam_tank() {
+        Some(tank) => {
+            let mb = match tanks.get(tank).and_then(|held| held.fluid.as_deref()) {
+                Some(STEAM) => tanks.get(tank).map_or(0, |held| held.amount),
+                _ => 0,
+            };
+            format!("steam {mb}/{BATCH_STEAM_TANK_MB} mB of {STEAM}")
+        }
+        None => format!(
+            "{}/{} FE ({} EU)",
+            status.energy,
+            CAPACITY_FE,
+            status.energy / FE_PER_EU
+        ),
+    };
+    let shape = formed.map_or_else(|| "-".to_owned(), |index| index.to_string());
+    let rate = match tier.steam_tank() {
+        Some(_) => format!("{} EU/t", status.recipe_max_eu),
+        None => format!("{} FE/t", status.recipe_max_eu * i64::from(FE_PER_EU)),
+    };
+    Some(format!(
+        "{} at {},{},{}: {store}, formed {}, shape {}, batch {}, slots [{}], progress {}/1000, {rate}, efficiency {}/{}, active {active}, t={now}",
+        tier.id(),
+        pos[0],
+        pos[1],
+        pos[2],
+        yes_no(formed.is_some()),
+        shape,
+        status.multiplier,
+        slots.join(", "),
+        status.progress_permille,
+        status.efficiency,
+        status.max_efficiency,
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -3295,9 +3523,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some((tier, entity)) = batch_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match batch_line(base, tier, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector or a farmer).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer or a large furnace or macerator).",
     );
 }
 
@@ -3387,10 +3623,25 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         };
         let _ = Farmer::from_saved(tier, be_int(&nbt, "energy"), 0);
         (entity, amount.clamp(0, crate::runtime::FARMER_BUFFER_FE))
+    } else if let Some((tier, entity)) = batch_at(base, command, pos) {
+        if tier.is_steam() {
+            say(
+                host,
+                "That block entity is not an electric large furnace or macerator; nothing was changed.",
+            );
+            return;
+        }
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut machine = batch_state(&nbt, tier);
+        machine.energy = 0;
+        (entity, machine.insert_fe(amount.max(0)))
     } else {
         say(
             host,
-            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector or an electric farmer; nothing was changed.",
+            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector, an electric farmer or an electric large furnace or macerator; nothing was changed.",
         );
         return;
     };
@@ -3442,6 +3693,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let brewery = brewery_at(base, command, pos);
     let waste = waste_at(base, command, pos);
     let farmer = farmer_at(base, command, pos);
+    let batch = batch_at(base, command, pos);
     if machine.is_none()
         && panel.is_none()
         && boiler.is_none()
@@ -3450,6 +3702,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && brewery.is_none()
         && waste.is_none()
         && farmer.is_none()
+        && batch.is_none()
     {
         say(
             host,
@@ -3597,6 +3850,27 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
             return;
         }
     }
+    // A steam batch machine takes steam in its locked slot (tank 0); an electric one has
+    // no fluid input at all.
+    if let Some((tier, _)) = batch {
+        if !(tier.is_steam() && fluid == STEAM) {
+            say(
+                host,
+                match tier.steam_tank() {
+                    Some(steam_tank) => format!(
+                        "The {}'s input tank holds {STEAM} only (tank {steam_tank}); nothing was inserted.",
+                        tier.id()
+                    ),
+                    None => format!(
+                        "The {} has no fluid input; nothing was inserted.",
+                        tier.id()
+                    ),
+                },
+            );
+            return;
+        }
+        target_tank = tier.steam_tank().unwrap_or(INPUT_TANK);
+    }
     if machine.is_some() && fluid != WATER && fluid != HONEY {
         say(
             host,
@@ -3698,6 +3972,15 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 want_i32,
             )
         } else if let Some((tier, entity)) = farmer {
+            fill_recipe_tank(
+                host,
+                entity,
+                tier.tank_capacities(),
+                target_tank,
+                fluid,
+                want_i32,
+            )
+        } else if let Some((tier, entity)) = batch {
             fill_recipe_tank(
                 host,
                 entity,
@@ -3925,6 +4208,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && brewery_at(base, command, pos).is_none()
         && waste_at(base, command, pos).is_none()
         && farmer_at(base, command, pos).is_none()
+        && batch_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -3982,10 +4266,11 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     };
     // A farmer's tanks are inputs only (steam and water in), so there is no output tank for
-    // a fluid drain to read; say so rather than draining its water.
+    // a fluid drain to read; say so rather than draining its water. A batch machine's
+    // steam tank is likewise an input only.
     {
         let base: &dyn Host = host;
-        if farmer_at(base, command, pos).is_some() {
+        if farmer_at(base, command, pos).is_some() || batch_at(base, command, pos).is_some() {
             say(
                 host,
                 "That block entity has no fluid output tank; nothing was extracted.",
@@ -4715,5 +5000,29 @@ mod tests {
         );
         assert_eq!(container.inputs, vec![0, 1]);
         assert_eq!(container.outputs, vec![2, 3]);
+    }
+
+    #[test]
+    fn the_batch_machines_declare_their_tanks() {
+        for tier in [BatchTier::SteamFurnace, BatchTier::SteamMacerator] {
+            let tanks = batch_tanks(tier);
+            assert_eq!(
+                tanks.tanks,
+                vec![BATCH_STEAM_TANK_MB],
+                "{tier:?} steam slot"
+            );
+            assert_eq!(tanks.inputs, vec![0]);
+            assert!(
+                tanks.outputs.is_empty(),
+                "nothing drawn out of the steam slot"
+            );
+            assert_eq!(tanks.faces.len(), 6);
+        }
+        for tier in [BatchTier::ElectricFurnace, BatchTier::ElectricMacerator] {
+            assert!(
+                batch_tanks(tier).tanks.is_empty(),
+                "{tier:?} declares no tank (its recipes carry no fluids)"
+            );
+        }
     }
 }

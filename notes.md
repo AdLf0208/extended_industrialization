@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–11 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers)
+# Extended Industrialization → Horizon, slices 1–12 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,23 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–11 implemented and verified in game**.
+Status: **slices 1–12 implemented and verified in game**.
+
+- **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
+  multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
+  the jar's `EIMachines.java:145-210` — the brief named three; the jar's fourth, the steam
+  macerator, is carried too) over three-layer 3×3 shapes (fire-clay bricks under bronze
+  plated bricks on the steam furnace; heatproof casing around a coil layer — cupronickel or
+  kanthal — on the electric furnace; plated-brick layers on the macerators), five casing/coil
+  blocks in this package's namespace. Matched fresh in the runtime rule (the farmers'
+  discipline), the tick multiplies the recipe's inputs and outputs by the batch the inputs
+  and output room allow (caps 8 steam / 16 electric macerator / 16–32 by coil) at 75% of
+  the EU: the furnace family is MI's smelting conversion (2 EU × cooking time, 67 rows
+  regenerated from the prepared 26.3 smelting recipes), the macerators carry the jar's 13
+  plain deterministic vanilla rows (2 EU × 100, one × 800). Proved in game (see the slice
+  12 ladder): each documented shape forms (parsed `formed yes`), one batch cycle spends its
+  store to 0 with the multiplied products out through the container capability, and a steam
+  furnace missing one fire-clay block smelts nothing until the block goes in.
 
 - **Slice 11 — the farmers** (`0.1.10`, pin `11cd443`): the first multiblock family, two
   controller blocks (`extended_industrialization:{steam,electric}_farmer`, the jar's
@@ -540,6 +556,48 @@ state, and the tanks/slots/buffer are slices 1–10's declarations on the contro
 hydrating, fertilizing, trees and growing plants are recorded deviations below, not absent
 pin surfaces.
 
+## What slice 12 is (the large furnace family)
+
+`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
+upstream tag `1.16.5-1.21.1` (`EIMachines.java:145-210`, `EIConfig.java` BatchingMachines,
+`LargeElectricFurnaceBlockEntity.java`, the multiplied classes in tesseract-neoforge;
+verified against the jar's blockstates/models/loot/data-map and the guide — see
+`FINDINGS.md` slice 12):
+
+- **the shapes** (MI `ShapeTemplate`, template x −1..1, z 0..2, controller `(0,0,0)` removed):
+  the steam furnace is fire-clay bricks at `y=-1` (hatch-flagged) under bronze plated bricks
+  at `y=0` (controller layer, hollow centre) and `y=1`; the electric furnace is heatproof
+  casing at `y=0` and `y=2` (hatch-flagged) around its coil layer at `y=1` (hollow), in two
+  registered tiers — cupronickel (batch 16) and kanthal (batch 32), both at 75% EU; the
+  macerators are three roofed plated-brick layers (ends full with hatch flags, middle
+  hollow), bronze on steam and steel on electric. This port matches the shapes fresh every
+  tick in its runtime rule (the farmers' discipline) and takes casing blocks at every
+  position, hatch positions included (deviation 31); the matched index is the electric
+  furnace's coil tier.
+- **the batch tick** (`MultipliedCrafterComponent`): the multiplier is the recipe's inputs
+  present divided by one run's amount, capped by the largest batch whose outputs fit, and
+  by the shape's cap (8 steam furnace / steam macerator, 16 electric macerator, 16 or 32
+  electric furnace by coil — the `EIConfig` defaults). One run then takes that many inputs
+  at once and gives that many outputs at the end, for `(long)(totalEu × multiplier × 0.75)`
+  EU in all; the per-tick rate passes base, recipe and ceiling through the same transform
+  (`getRecipeMaxEu`). The steam tiers pay mB of steam out of the controller's locked slot
+  (bronze base/ceiling 2 EU — no steel-upgrade hatch exists here, deviation 31); the
+  electric tiers are slice 1's LV buffer and tick (base 8, ceiling 32). An unformed machine
+  spends nothing and decays its efficiency ticks, as upstream's NOT_MATCHED state does.
+- **the recipes**: the furnace family is `MIMachineRecipeTypes.FURNACE` — its own machine
+  recipes (none in the jar) plus every vanilla smelting recipe converted at 2 EU × the
+  cooking time; the 67 plain-item rows at 26.3 are regenerated from the prepared resources
+  by `tools/gen_furnace_recipes.py` (`--check` green), tag-ingredient rows excluded. The
+  macerators run `MIMachineRecipeTypes.MACERATOR`: the 13 plain deterministic rows of the
+  MI jar's `vanilla_recipes/macerator/` set (2 EU × 100; ancient debris × 800), carried as
+  a table; the tag-input rows and MI's material rows are not carried (deviation 32).
+
+Every input is carryable at `11cd443` (checked before writing code): the shape is a pure
+runtime rule over block reads; the container, the steam tank and the LV buffer are slices
+1–11's declarations on the controller block. No `blocked(<symbol>)` was needed; the hatch
+blocks, the steam steel-upgrade, overclock catalysts/upgrades/redstone/overdrive and the
+GUI shape selection are recorded deviations below, not absent pin surfaces.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -578,6 +636,10 @@ pin surfaces.
 | `block_entity_fluids` (54) | `declare_farmer` | The farmers' tanks: locked steam input ahead of water on steam (16 buckets each), the water tank alone on electric; inputs only (slice 11). |
 | `block_entity_energy` (142) | `declare_farmer` | The electric farmer's 32,000 FE insert-only buffer; the steam tier declares none (slice 11). |
 | `block_entity_tick` (17) | `FarmerPart::block_entity_tick` | One farmer tick: match the shape fresh, pay the tier's EU, run harvesting/planting on their intervals (slice 11). |
+| `block_entity_container` (16) | `declare_batch` | The batch machines' two input and two output slots on the controller (slice 12). |
+| `block_entity_fluids` (54) | `declare_batch` | The steam tiers' one locked steam input tank (16 buckets); the electric tiers declare none (slice 12). |
+| `block_entity_energy` (142) | `declare_batch` | The electric tiers' LV 32,000 FE insert-only buffer; the steam tiers declare none (slice 12). |
+| `block_entity_tick` (17) | `BatchPart::block_entity_tick` | One multiplied tick: match the shape fresh (the index picks the coil tier), then the batch run at the transformed total (slice 12). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -714,6 +776,19 @@ campaign's MI port registers; the creative tab is the entry point. The `farmer_d
 (`is_farmer_dirt`, `farmer_plantable`, `farmer_voidable`) rather than carried as data tags,
 because the tick reads membership through the runtime, not the data pack (deviation 27).
 
+Slice 12 adds the four batch controllers and their five casing/coil blocks the same way:
+furnace-template controller block data (so `facing` names the shape's rotation),
+iron-block-template casings and coils, port-authored block models (casing cubes with the
+jar's `large_furnace` / `large_macerator` front overlays as thin outer quads; the jar's
+overlay files, **1,872 B, byte-identical** — MIT), blockstates, item models and
+definitions, the 26.3-shaped self-drop loot tables, creative-tab entries, lang keys, and
+both tag entries. The casing/coil textures are the MI jar's own (CC0 assets: fire clay
+bricks 215 B, heatproof casing 630 B, the two coil sides 901 / 825 B) with EI's steel
+plated bricks (7,322 B, MIT); the coil cubes use the side texture on every face. The
+controllers' and casings' craft/assembler recipes are **not carried**: they name MI
+components, none of which this campaign's MI port registers; the creative tab is the
+entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -772,7 +847,12 @@ because the tick reads membership through the runtime, not the data pack (deviat
 | the farmers' tilling, hydrating and fertilizing tasks, GUI shape/task/planting-mode selection, redstone control, enchantment module, upgrades, auto-extract | **not ported** — deviations 27–28 (tilling defaults off upstream; the toggles are GUI-only) |
 | **the farmer blocks (steam/electric) and the four casing blocks** | **tested** (slice 11) — both controllers placed, formed and broken into their own items (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for both farmers |
 | the farmers' own craft/assembler recipes | **not carried** — they name MI components (`robot_arm`, `steel_machine_casing`, `large_motor`, `large_pump`, `analog_circuit`, `motor`, `steel_combine`, `bronze_machine_casing_pipe`), none of which this campaign's MI port registers; the creative tab is the entry point |
-| large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
+| **the large furnaces' shapes** (`ShapeTemplate` layers: fire-clay/bronze, heatproof/coil, plated bricks roofed) | **tested** (slice 12, `0.1.11` at `11cd443`) — the pure rule generates every registered shape (25 members each) and matches a built shape per facing; in game all four documented shapes form (controller readout `formed yes`, the electric furnace at shape 0 on cupronickel then shape 1 on kanthal), and the steam furnace missing one fire-clay block reads `formed no`. Unit-tested (`the_batch_shapes_are_the_jars_three_layers`). Hatch blocks in the flagged layers are **not ported** (deviation 31) |
+| **the furnaces' batch cycles** (MI smelting conversion, 2 EU × cooking time; multiplier × 75%) | **tested** (slice 12) — in game the steam furnace smelts a batch of 8 cobblestone for exactly 2,400 mB of steam (parsed 2400 → 0, batch 8) with the products out through the container capability, the electric furnace smelts 6 cobblestone for exactly 18,000 FE on cupronickel and 8 for exactly 24,000 FE on kanthal; the 67 rows are regenerated from the prepared 26.3 smelting recipes (`tools/gen_furnace_recipes.py --check`). Unit-tested (`the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam`, `the_batch_multiplier_is_capped_by_inputs_and_output_room`, `the_electric_furnace_kanthal_tier_batches_thirty_two`). Tag-ingredient smelting rows are **not carried** (deviation 32) |
+| **the macerators' batch cycles** (MI macerator rows, 2 EU × 100 / × 800) | **tested** (slice 12) — in game the electric macerator macerates 16 stone → 16 cobblestone for exactly 24,000 FE (batch 16) and the steam macerator 8 stone for exactly 1,200 mB of steam (batch 8), products out through the container capability. Unit-tested (`the_electric_macerator_batches_sixteen_stone_for_2400_eu`). The 13 plain deterministic vanilla rows are carried; tag-input and MI-material rows are **not carried** (deviation 32) |
+| **the batch machines' mis-shaped / unpowered controls** | **tested** (slice 12) — in game the steam furnace missing one fire-clay block spends no steam and smelts nothing over 45 ticks with 2,400 mB in its tank, then smelts its batch once completed; unit-tested (`a_misshaped_or_unpowered_batch_machine_spends_nothing`) |
+| **the batch blocks (four controllers) and the five casing/coil blocks** | **tested** (slice 12) — all four controllers placed, formed and broken into their own items (26.3 loot); the casings and coils are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for all four controllers |
+| processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -937,10 +1017,53 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     first-suitable-tile order — the electric farmer's default `ALTERNATING_LINES` mode
     coincides with that order for a single plantable type but not for several.
 
+31. **The batch machines declare their slots, tank and buffer on the controller, not on
+    hatches in the shape** (slice 12): upstream's item-input, item-output and fluid/energy
+    hatches sit in the flagged layers (`HatchFlags` in `EIMachines.java:145-210`), each with
+    its own inventory, tank or buffer, and the steam tiers' steel upgrade hatch raises their
+    base EU from 2 to 4. No hatch block exists in this port, so the flagged layers must be
+    casing/coil blocks and the controller carries the equivalent surface (2 inputs, 2
+    outputs; one locked 16-bucket steam slot on the steam tiers; one LV 32,000 FE buffer
+    on the electric tiers) — the shape a player builds differs by those hatch blocks, and
+    a steam tier always runs at the bronze rate. The casing/coil blocks are this package's
+    own (`fire_clay_bricks`, `heatproof_machine_casing`, `cupronickel_coil`,
+    `kanthal_coil`, `steel_plated_bricks`): upstream's are MI's (the steel plated bricks
+    are EI's own upstream, carried here in this namespace), and a package may only own its
+    namespace, as with the steam fluid (deviation 13). The electric furnace's active coil
+    tier is whichever registered shape matches, not a GUI selection (deviation 4's shape);
+    its upgrades, redstone control, overdrive and the steam tiers' overclock catalysts are
+    likewise not ported, so EU costs are the flat transformed rates.
+32. **The batch recipe tables cover the plain deterministic rows only** (slice 12): the
+    furnace's tag-ingredient smelting rows (the three nugget rows) are not carried, as the
+    pure runtime cannot enumerate a tag; the macerators carry the MI jar's 13 plain
+    vanilla rows, so the tag-input rows (`c:dusts/lapis`, `minecraft:wool`) and every
+    MI-material row (ores → crushed/dust, ingot → dust, the dust chains) do nothing here —
+    those items are the parent port's registry, not this package's. The batch sizes are
+    upstream's config defaults (8/8/16, coil tiers 16/32, EU 75%); the config file itself
+    is not read.
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.11 (slice 12, pin `11cd443`)**: the large furnace family — four batching
+  multiblock controllers (`large_steam_furnace`, `large_electric_furnace`,
+  `large_steam_macerator`, `large_electric_macerator`) over three-layer 3×3 shapes
+  matched fresh in the runtime rule (fire-clay/bronze plated layers, heatproof casing
+  around a cupronickel or kanthal coil layer, roofed plated-brick layers; 25 members a
+  shape), five casing/coil blocks in this package's namespace, and the multiplied tick
+  (batch multiplier from inputs present and output room, caps 8/16/16/32 by tier, EU
+  at 75% of the recipe's total). The furnace recipes are MI's smelting conversion (67
+  rows regenerated from the prepared 26.3 smelting recipes at 2 EU × cooking time);
+  the macerators carry the 13 plain deterministic vanilla rows. Proved in game: all
+  four shapes form (parsed `formed yes`), one batch cycle spends its store to 0
+  (steam 2,400 → 0 mB for 8 stone; FE 18,000 → 0 for 6 stone on cupronickel and
+  24,000 → 0 for 8 on kanthal; FE 24,000 → 0 for 16 cobblestone; steam 1,200 → 0 for
+  8 cobblestone) with products out through the container capability, and a steam
+  furnace missing one fire-clay block smelts nothing until completed.
+  `SELFTEST=large_furnace` inverts the steam-furnace batch (`EXIT:1`); the farmer,
+  waste, composter, brewery, extractor, honey and distilled legs stay green in the
+  same run.
 - **0.1.10 (slice 11, pin `11cd443`)**: the farmers in their steam and electric tiers
   (`extended_industrialization:{steam,electric}_farmer`) — the first multiblock family: a
   3×3 casing tower over a dirt disc matched fresh in the runtime rule (smallest shape built:
@@ -1044,6 +1167,49 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.11 (the large furnace family, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the batch runtime tests and no implementation | compile failed, exit 101, 73 errors (`BatchTier`/`batch_shape`/`BatchMachine` not found) (`largefurnace-0.1.11/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **145 passed** (was 137), 0 failed, exit 0 (`largefurnace-0.1.11/sdk-test-final3.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (after `div_ceil`, `largefurnace-0.1.11/sdk-clippy-final2.log`) |
+| format | `cargo fmt --check` (forwarded; fixes applied through scoped local slots, `BUILD_LOCAL=1`, as in 0.1.3–0.1.10) | exit 0 (`largefurnace-0.1.11/sdk-fmt-final2.log`, `sdk-fmt-apply.log`, `sdk-fmt-apply2.log`) |
+| generated tables | `tools/gen_furnace_recipes.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (67 furnace rows; 279 brewery; 122 compost; seven casing plates) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **228,648 B**, SHA-256 `215e3c31…67f8`, 266 entries, no packed `Cargo.lock`, the two builds `cmp` identical (`largefurnace-0.1.11/sdk-build3.log`, `sdk-build4.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.11 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`largefurnace-0.1.11/sdk-check-fits-final.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **31** recipe/loot files, every one in the 26.3 dialect, exit 0 |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-f36aeef2742b` (`largefurnace-0.1.11/launcher-build-final.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.10; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`largefurnace-0.1.11/e2e-0.1.11-default-final.log`); the farmer, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for all four controllers |
+| counterfactual | `SELFTEST=large_furnace tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the steam furnace smelted 8 cobblestone for exactly 2400 mB of steam, so the assertion is alive` + `EXIT:1` (`largefurnace-0.1.11/e2e-0.1.11-selftest-large_furnace.log`) |
+
+Batch-machine lines quoted from `e2e-0.1.11-default-final.log`:
+
+```
+  mis-shaped steam furnace after 45 ticks: … steam 2400/16000 mB …, formed no, shape -, batch 0, slots [0=minecraft:cobblestone x8, …], …
+  completed steam furnace: … formed yes, shape 0, batch 8, …
+  one batch cycle's steam spent to 0 and 8 stone out (parsed steam 2400 -> 0, batch 8, slot 2 = minecraft:stone x8)
+  after the electric-furnace batch: … 0/32000 FE (0 EU), formed yes, shape 0, batch 6, slots […, 2=minecraft:stone x6, …], …
+  one batch cycle's FE spent to 0 and 6 stone out (parsed FE 18000 -> 0, batch 6)
+  kanthal electric furnace: … formed yes, shape 1, batch 8, …
+  after the kanthal batch: … 0/32000 FE (0 EU), formed yes, shape 1, batch 8, slots […, 2=minecraft:stone x8, …], …
+  after the electric-macerator batch: … 0/32000 FE (0 EU), formed yes, shape 0, batch 16, slots […, 2=minecraft:cobblestone x16, …], …
+  one batch cycle's FE spent to 0 and 16 cobblestone out (parsed FE 24000 -> 0, batch 16)
+  after the steam-macerator batch: … steam 0/16000 mB …, formed yes, shape 0, batch 8, slots […, 2=minecraft:cobblestone x8, …], …
+  one batch cycle's steam spent to 0 and 8 cobblestone out (parsed steam 1200 -> 0, batch 8)
+  break large_steam_furnace at 34,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:large_steam_furnace":1},…,"ticks":35}
+```
+
+One red leg only the game found, kept: the first default run read `batch 0` on the finished
+steam furnace (`largefurnace-0.1.11/e2e-0.1.11-default-red-batch0.log`, FAIL + EXIT:1) — the
+run itself was exact (steam 2400 → 0, 8 stone out, batch 8 mid-run), but the info readout
+round-trips through saved state and `from_saved` zeroed the multiplier once no recipe was
+active. It now keeps the last finished run's multiplier for the readout (the next start
+always recalculates it), pinned by a round-trip assertion in
+`the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam`. The leg is `--headless`;
+no screenshot exists, and every claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.10 (the farmers, pin `11cd443`)
 
@@ -1500,22 +1666,25 @@ port's own counter.
 
 ## Next slice
 
-**The large furnace family** (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_electric_macerator}`, `EIMachines.java:146-…`),
-from the coverage table's remaining multiblock families ("large electric furnace/macerator …
-not ported") — the farmer slice built the shape-matcher framework (fresh match per tick,
-controller-as-surface), and these are its recipe-bearing reuse: `ShapeTemplate` layers of
-fire-clay bricks with item/fluid hatch flags around a bronze-plated-bricks controller layer,
-a multiplied/batch `CrafterComponent` tick at the config's batch size and EU percentage.
-Why it fits next: the casings already exist in this package (`bronze_plated_bricks` from
-slice 11; fire-clay bricks are the one new content block), the furnace recipe family is
-vanilla smelting (deterministic 1:1), and the steam/electric EU sources are slices 1–10's.
-First step: jar inventory from tag `1.16.5-1.21.1` (the exact shape layers and hatch flags,
-the batching config defaults — batch size and EU percentage — and the controller ids),
-confirming each surface at the pin and naming any absent part `blocked(<symbol>)` before
-writing code. The in-game assertion, in the same e2e leg: build the documented shape from
-the mod's own blocks, assert it forms (controller readout parsed `formed yes`), run one
-batch cycle on exactly one cycle's steam/FE, assert the store spent to 0 and the smelted
+**The processing array** (`extended_industrialization:processing_array`,
+`EIMachines.java:140-143`), from the coverage table's remaining multiblock families — the
+farmers built the fresh-match shape framework and slice 12 its recipe-bearing multiplied
+tick; the array is the electric half's other reuse: a `BasicMultiblockMachineBlockEntity`
+whose interface block takes whole machine blocks and runs their recipes in batches limited
+by its size and the machines placed into it (`ProcessingArrayBlockEntity.registerReiShapes`,
+two registered shapes, guide: "the size of batches the Processing Array can run is limited
+by its size and the amount of machines placed into it", EU multiplier config
+`processingArrayEU` 1.0). Why it fits next: the shape matcher and the multiplied tick both
+exist now, and its recipe families are the single-block machines this package already runs
+(canning recipes at LV rates). First step: jar inventory from tag `1.16.5-1.21.1` (both
+registered shapes, the interface hatch's flags and machine-block placement rule, the batch
+limit formula), confirming each surface at the pin and naming any absent part
+`blocked(<symbol>)` per part before writing code — the array binds to *machine blocks*, so
+the inventory must say which of this port's machine blocks its interface accepts and gate
+the rest. The in-game assertion, in the same e2e leg: build the documented (small) shape,
+assert it forms (controller readout parsed `formed yes`), place a canning machine in the
+interface, run one batch on exactly one cycle's FE, assert the store spent to 0 and the
 products out through the container capability (parsed slot counts); a mis-shaped control
-(one layer block removed) does not form and smelts nothing; `SELFTEST=large_furnace`
-inverts the product assertion to `FAIL`/`EXIT:1`. Behind it: the processing array, the
-beacon, the chainer and the tesla family.
+(one layer block removed) does not form and runs nothing; `SELFTEST=processing_array`
+inverts the product assertion to `FAIL`/`EXIT:1`. Behind it: the electric beacon, the
+machine chainer and the tesla family.

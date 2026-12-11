@@ -5964,6 +5964,1464 @@ impl Brewery {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The large furnace family (slice 12)
+// ---------------------------------------------------------------------------
+
+/// The EU percentage every multiplied machine registers by default (`EIConfig.java`
+/// BatchingMachines: 0.75 for the steam furnace, the steam macerator and the electric
+/// macerator; the electric furnace's coil tiers carry 0.75 in the jar's data map).
+pub const BATCH_EU_PERCENT: f32 = 0.75;
+/// The steam batch machines' one fluid tank: the locked steam input the tier's EU is drawn
+/// from, declared on the controller in place of the shape's fluid hatches (see `notes.md`).
+pub const BATCH_STEAM_TANK_MB: i32 = 16_000;
+
+/// The EU cost transformer (`EuCostTransformers.percentage` in tesseract): the recipe's EU
+/// (a tick, or the run's total) times the run's batch multiplier times the percentage,
+/// truncated to a long, exactly as the Java float arithmetic casts.
+pub fn batch_transform(eu: i64, multiplier: u32) -> i64 {
+    (eu as f32 * multiplier as f32 * batch_eu_percent()) as i64
+}
+
+/// The registered EU percentage (`EIConfig` batching defaults, 0.75 on every machine here).
+pub const fn batch_eu_percent() -> f32 {
+    BATCH_EU_PERCENT
+}
+
+/// Which recipe family a batch machine runs (`MIMachineRecipeTypes.FURNACE`/`MACERATOR`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    /// Vanilla smelting converted at 2 EU (`RecipeConversions.ofSmelting`).
+    Furnace,
+    /// MI macerator recipes (the jar's vanilla set carried here).
+    Macerator,
+}
+
+/// A large batching multiblock (`EIMachines.java:145-210`): the steam and electric furnaces
+/// and macerators. The electric furnace's shape is tiered by its coil layer (cupronickel,
+/// then kanthal); the others register one shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchTier {
+    /// `large_steam_furnace`: fire-clay bricks under bronze plated bricks, batch 8.
+    SteamFurnace,
+    /// `large_electric_furnace`: heatproof casing around a coil layer, batch 16 or 32.
+    ElectricFurnace,
+    /// `large_steam_macerator`: three bronze-plated-brick layers, batch 8.
+    SteamMacerator,
+    /// `large_electric_macerator`: three steel-plated-brick layers, batch 16.
+    ElectricMacerator,
+}
+
+impl BatchTier {
+    /// Every tier, in registration order.
+    pub const ALL: [Self; 4] = [
+        Self::SteamFurnace,
+        Self::ElectricFurnace,
+        Self::SteamMacerator,
+        Self::ElectricMacerator,
+    ];
+
+    /// The tier with this block id, if one of the four carries it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+
+    /// The block id (`EIMachines.java:154,168,179,197`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SteamFurnace => "extended_industrialization:large_steam_furnace",
+            Self::ElectricFurnace => "extended_industrialization:large_electric_furnace",
+            Self::SteamMacerator => "extended_industrialization:large_steam_macerator",
+            Self::ElectricMacerator => "extended_industrialization:large_electric_macerator",
+        }
+    }
+
+    /// Whether the tier pays its EU in millibuckets of steam out of its fluid input
+    /// (`SteamHelper.consumeSteamEu`, 1 mB = 1 EU) rather than FE.
+    pub const fn is_steam(self) -> bool {
+        matches!(self, Self::SteamFurnace | Self::SteamMacerator)
+    }
+
+    /// The recipe family the tier runs.
+    pub const fn kind(self) -> BatchKind {
+        match self {
+            Self::SteamFurnace | Self::ElectricFurnace => BatchKind::Furnace,
+            Self::SteamMacerator | Self::ElectricMacerator => BatchKind::Macerator,
+        }
+    }
+
+    /// How many shapes the tier registers: the electric furnace's two coil tiers, one else.
+    pub const fn shape_count(self) -> usize {
+        match self {
+            Self::ElectricFurnace => 2,
+            _ => 1,
+        }
+    }
+
+    /// The batch size of one shape (`EIConfig` defaults 8/8/16; the electric furnace's
+    /// data-map tiers 16 cupronickel, 32 kanthal).
+    pub const fn max_multiplier(self, shape_index: usize) -> u32 {
+        match self {
+            Self::SteamFurnace | Self::SteamMacerator => 8,
+            Self::ElectricMacerator => 16,
+            Self::ElectricFurnace => {
+                if shape_index == 0 {
+                    16
+                } else {
+                    32
+                }
+            }
+        }
+    }
+
+    /// The tier's base rate (`MachineTier` `baseEu`; the steam abstract's bronze 2 EU).
+    pub const fn base_eu(self) -> i32 {
+        match self {
+            Self::SteamFurnace | Self::SteamMacerator => 2,
+            _ => BASE_EU,
+        }
+    }
+
+    /// The tier's ceiling (`MachineTier` `maxEu`; the steam abstract's base again).
+    pub const fn max_eu(self) -> i32 {
+        match self {
+            Self::SteamFurnace | Self::SteamMacerator => 2,
+            _ => MAX_EU,
+        }
+    }
+
+    /// The FE buffer's capacity: the LV tier's 3,200 EU on the electric machines, none else.
+    pub const fn capacity_fe(self) -> i32 {
+        match self {
+            Self::SteamFurnace | Self::SteamMacerator => 0,
+            _ => CAPACITY_FE,
+        }
+    }
+
+    /// Tank capacities in saved order: the locked steam input alone on a steam tier; the
+    /// electric machines' recipes carry no fluids, so they declare no tank.
+    pub const fn tank_capacities(self) -> &'static [i32] {
+        match self {
+            Self::SteamFurnace | Self::SteamMacerator => &[BATCH_STEAM_TANK_MB],
+            _ => &[],
+        }
+    }
+
+    /// The steam tank's index, on a steam tier.
+    pub const fn steam_tank(self) -> Option<usize> {
+        match self {
+            Self::SteamFurnace | Self::SteamMacerator => Some(0),
+            _ => None,
+        }
+    }
+}
+
+/// One block of a batch shape, at its template offset from the controller
+/// (`ShapeTemplate` coordinates: x -1..=1, z 0..=2, controller `(0, 0, 0)` removed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchMember {
+    /// The template offset `(x, y, z)`.
+    pub offset: [i32; 3],
+    /// The block id the member must be (this package's namespace for upstream MI casings).
+    pub block: &'static str,
+}
+
+fn batch_layer(members: &mut Vec<BatchMember>, y: i32, block: &'static str, hollow: bool) {
+    for x in -1..=1 {
+        for z in 0..=2 {
+            if hollow && x == 0 && z == 1 {
+                continue;
+            }
+            if x == 0 && y == 0 && z == 0 {
+                continue;
+            }
+            members.push(BatchMember {
+                offset: [x, y, z],
+                block,
+            });
+        }
+    }
+}
+
+/// A batch shape's template (`EIMachines.java:145-210`): the steam furnace's fire-clay layer
+/// under two bronze-plated layers (the controller layer hollow), the electric furnace's
+/// heatproof layers around a hollow coil layer, and the macerators' three roofed layers of
+/// plated bricks (ends full, middle hollow). Hatch-flagged positions upstream take hatches
+/// or casing; this port matches casing only (see `notes.md`).
+pub fn batch_shape(tier: BatchTier, shape_index: usize) -> Vec<BatchMember> {
+    let mut members = Vec::new();
+    match tier {
+        BatchTier::SteamFurnace => {
+            batch_layer(
+                &mut members,
+                -1,
+                "extended_industrialization:fire_clay_bricks",
+                false,
+            );
+            batch_layer(
+                &mut members,
+                0,
+                "extended_industrialization:bronze_plated_bricks",
+                true,
+            );
+            batch_layer(
+                &mut members,
+                1,
+                "extended_industrialization:bronze_plated_bricks",
+                false,
+            );
+        }
+        BatchTier::ElectricFurnace => {
+            let coil = if shape_index == 0 {
+                "extended_industrialization:cupronickel_coil"
+            } else {
+                "extended_industrialization:kanthal_coil"
+            };
+            batch_layer(
+                &mut members,
+                0,
+                "extended_industrialization:heatproof_machine_casing",
+                false,
+            );
+            batch_layer(&mut members, 1, coil, true);
+            batch_layer(
+                &mut members,
+                2,
+                "extended_industrialization:heatproof_machine_casing",
+                false,
+            );
+        }
+        BatchTier::SteamMacerator => {
+            batch_layer(
+                &mut members,
+                -1,
+                "extended_industrialization:bronze_plated_bricks",
+                false,
+            );
+            batch_layer(
+                &mut members,
+                0,
+                "extended_industrialization:bronze_plated_bricks",
+                true,
+            );
+            batch_layer(
+                &mut members,
+                1,
+                "extended_industrialization:bronze_plated_bricks",
+                false,
+            );
+        }
+        BatchTier::ElectricMacerator => {
+            batch_layer(
+                &mut members,
+                -1,
+                "extended_industrialization:steel_plated_bricks",
+                false,
+            );
+            batch_layer(
+                &mut members,
+                0,
+                "extended_industrialization:steel_plated_bricks",
+                true,
+            );
+            batch_layer(
+                &mut members,
+                1,
+                "extended_industrialization:steel_plated_bricks",
+                false,
+            );
+        }
+    }
+    members
+}
+
+/// Whether the blocks `block_at` reports complete one batch shape, block for block (MI's
+/// `ShapeMatcher` rotation, the farmers' rule).
+pub fn batch_shape_matches(
+    tier: BatchTier,
+    shape_index: usize,
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> bool {
+    batch_shape(tier, shape_index).into_iter().all(|member| {
+        let pos = farmer_to_world(controller, facing, member.offset);
+        block_at(pos).as_deref() == Some(member.block)
+    })
+}
+
+/// The index of the first registered shape `block_at` completes, if any (the electric
+/// furnace's cupronickel shape is index 0, its kanthal shape 1).
+pub fn batch_formed_shape(
+    tier: BatchTier,
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> Option<usize> {
+    (0..tier.shape_count())
+        .find(|&index| batch_shape_matches(tier, index, facing, controller, block_at))
+}
+
+/// One batch recipe: one item input (times the batch multiplier) in, one item output out,
+/// at `eu` a tick for `duration` ticks before the multiplier and percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchRecipe {
+    /// The recipe's id, saved in the block entity's compound.
+    pub id: &'static str,
+    /// The item one run takes.
+    pub input: &'static str,
+    /// How many of it one run takes.
+    pub input_amount: u32,
+    /// The item one run gives.
+    pub output: &'static str,
+    /// How many of it one run gives.
+    pub output_amount: u32,
+    /// EU a tick before the tier's base rate, multiplier and percentage (`eu`).
+    pub eu: i32,
+    /// Ticks at `eu` before the overclock (`duration`).
+    pub duration: i32,
+}
+
+impl BatchRecipe {
+    /// The energy one single run costs, `eu * duration`, before batching.
+    pub fn total_eu(&self) -> i64 {
+        i64::from(self.eu) * i64::from(self.duration)
+    }
+}
+
+/// The furnace family: every vanilla smelting recipe at 26.3 converted at 2 EU with the
+/// smelting cooking time (`RecipeConversions.ofSmelting`, MI's `FurnaceMachineRecipeType`
+/// list is its own machine recipes — none in the jar — plus these rows), regenerated by
+/// `tools/gen_furnace_recipes.py`. Tag-ingredient smelting rows are not carried.
+pub const GENERATED_FURNACE: &[BatchRecipe] = &[
+    // GENERATED_FURNACE_BEGIN
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/baked_potato",
+        input: "minecraft:potato",
+        input_amount: 1,
+        output: "minecraft:baked_potato",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/black_glazed_terracotta",
+        input: "minecraft:black_terracotta",
+        input_amount: 1,
+        output: "minecraft:black_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/blue_glazed_terracotta",
+        input: "minecraft:blue_terracotta",
+        input_amount: 1,
+        output: "minecraft:blue_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/brick",
+        input: "minecraft:clay_ball",
+        input_amount: 1,
+        output: "minecraft:brick",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/brown_glazed_terracotta",
+        input: "minecraft:brown_terracotta",
+        input_amount: 1,
+        output: "minecraft:brown_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/coal_from_smelting_coal_ore",
+        input: "minecraft:coal_ore",
+        input_amount: 1,
+        output: "minecraft:coal",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/coal_from_smelting_deepslate_coal_ore",
+        input: "minecraft:deepslate_coal_ore",
+        input_amount: 1,
+        output: "minecraft:coal",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_beef",
+        input: "minecraft:beef",
+        input_amount: 1,
+        output: "minecraft:cooked_beef",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_chicken",
+        input: "minecraft:chicken",
+        input_amount: 1,
+        output: "minecraft:cooked_chicken",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_cod",
+        input: "minecraft:cod",
+        input_amount: 1,
+        output: "minecraft:cooked_cod",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_mutton",
+        input: "minecraft:mutton",
+        input_amount: 1,
+        output: "minecraft:cooked_mutton",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_porkchop",
+        input: "minecraft:porkchop",
+        input_amount: 1,
+        output: "minecraft:cooked_porkchop",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_rabbit",
+        input: "minecraft:rabbit",
+        input_amount: 1,
+        output: "minecraft:cooked_rabbit",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cooked_salmon",
+        input: "minecraft:salmon",
+        input_amount: 1,
+        output: "minecraft:cooked_salmon",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/copper_ingot_from_smelting_copper_ore",
+        input: "minecraft:copper_ore",
+        input_amount: 1,
+        output: "minecraft:copper_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/copper_ingot_from_smelting_deepslate_copper_ore",
+        input: "minecraft:deepslate_copper_ore",
+        input_amount: 1,
+        output: "minecraft:copper_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/copper_ingot_from_smelting_raw_copper",
+        input: "minecraft:raw_copper",
+        input_amount: 1,
+        output: "minecraft:copper_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cracked_deepslate_bricks",
+        input: "minecraft:deepslate_bricks",
+        input_amount: 1,
+        output: "minecraft:cracked_deepslate_bricks",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cracked_deepslate_tiles",
+        input: "minecraft:deepslate_tiles",
+        input_amount: 1,
+        output: "minecraft:cracked_deepslate_tiles",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cracked_nether_bricks",
+        input: "minecraft:nether_bricks",
+        input_amount: 1,
+        output: "minecraft:cracked_nether_bricks",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cracked_polished_blackstone_bricks",
+        input: "minecraft:polished_blackstone_bricks",
+        input_amount: 1,
+        output: "minecraft:cracked_polished_blackstone_bricks",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cracked_stone_bricks",
+        input: "minecraft:stone_bricks",
+        input_amount: 1,
+        output: "minecraft:cracked_stone_bricks",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/cyan_glazed_terracotta",
+        input: "minecraft:cyan_terracotta",
+        input_amount: 1,
+        output: "minecraft:cyan_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/deepslate",
+        input: "minecraft:cobbled_deepslate",
+        input_amount: 1,
+        output: "minecraft:deepslate",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/diamond_from_smelting_deepslate_diamond_ore",
+        input: "minecraft:deepslate_diamond_ore",
+        input_amount: 1,
+        output: "minecraft:diamond",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/diamond_from_smelting_diamond_ore",
+        input: "minecraft:diamond_ore",
+        input_amount: 1,
+        output: "minecraft:diamond",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/dried_kelp_from_smelting",
+        input: "minecraft:kelp",
+        input_amount: 1,
+        output: "minecraft:dried_kelp",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/emerald_from_smelting_deepslate_emerald_ore",
+        input: "minecraft:deepslate_emerald_ore",
+        input_amount: 1,
+        output: "minecraft:emerald",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/emerald_from_smelting_emerald_ore",
+        input: "minecraft:emerald_ore",
+        input_amount: 1,
+        output: "minecraft:emerald",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_deepslate_gold_ore",
+        input: "minecraft:deepslate_gold_ore",
+        input_amount: 1,
+        output: "minecraft:gold_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_gold_ore",
+        input: "minecraft:gold_ore",
+        input_amount: 1,
+        output: "minecraft:gold_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_nether_gold_ore",
+        input: "minecraft:nether_gold_ore",
+        input_amount: 1,
+        output: "minecraft:gold_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_raw_gold",
+        input: "minecraft:raw_gold",
+        input_amount: 1,
+        output: "minecraft:gold_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/gray_glazed_terracotta",
+        input: "minecraft:gray_terracotta",
+        input_amount: 1,
+        output: "minecraft:gray_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/green_dye",
+        input: "minecraft:cactus",
+        input_amount: 1,
+        output: "minecraft:green_dye",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/green_glazed_terracotta",
+        input: "minecraft:green_terracotta",
+        input_amount: 1,
+        output: "minecraft:green_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/iron_ingot_from_smelting_deepslate_iron_ore",
+        input: "minecraft:deepslate_iron_ore",
+        input_amount: 1,
+        output: "minecraft:iron_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/iron_ingot_from_smelting_iron_ore",
+        input: "minecraft:iron_ore",
+        input_amount: 1,
+        output: "minecraft:iron_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/iron_ingot_from_smelting_raw_iron",
+        input: "minecraft:raw_iron",
+        input_amount: 1,
+        output: "minecraft:iron_ingot",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/lapis_lazuli_from_smelting_deepslate_lapis_ore",
+        input: "minecraft:deepslate_lapis_ore",
+        input_amount: 1,
+        output: "minecraft:lapis_lazuli",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/lapis_lazuli_from_smelting_lapis_ore",
+        input: "minecraft:lapis_ore",
+        input_amount: 1,
+        output: "minecraft:lapis_lazuli",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/light_blue_glazed_terracotta",
+        input: "minecraft:light_blue_terracotta",
+        input_amount: 1,
+        output: "minecraft:light_blue_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/light_gray_glazed_terracotta",
+        input: "minecraft:light_gray_terracotta",
+        input_amount: 1,
+        output: "minecraft:light_gray_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/lime_dye_from_smelting",
+        input: "minecraft:sea_pickle",
+        input_amount: 1,
+        output: "minecraft:lime_dye",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/lime_glazed_terracotta",
+        input: "minecraft:lime_terracotta",
+        input_amount: 1,
+        output: "minecraft:lime_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/magenta_glazed_terracotta",
+        input: "minecraft:magenta_terracotta",
+        input_amount: 1,
+        output: "minecraft:magenta_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/nether_brick",
+        input: "minecraft:netherrack",
+        input_amount: 1,
+        output: "minecraft:nether_brick",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/netherite_scrap",
+        input: "minecraft:ancient_debris",
+        input_amount: 1,
+        output: "minecraft:netherite_scrap",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/orange_glazed_terracotta",
+        input: "minecraft:orange_terracotta",
+        input_amount: 1,
+        output: "minecraft:orange_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/pink_glazed_terracotta",
+        input: "minecraft:pink_terracotta",
+        input_amount: 1,
+        output: "minecraft:pink_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/popped_chorus_fruit",
+        input: "minecraft:chorus_fruit",
+        input_amount: 1,
+        output: "minecraft:popped_chorus_fruit",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/purple_glazed_terracotta",
+        input: "minecraft:purple_terracotta",
+        input_amount: 1,
+        output: "minecraft:purple_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/quartz",
+        input: "minecraft:nether_quartz_ore",
+        input_amount: 1,
+        output: "minecraft:quartz",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/red_glazed_terracotta",
+        input: "minecraft:red_terracotta",
+        input_amount: 1,
+        output: "minecraft:red_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/redstone_from_smelting_deepslate_redstone_ore",
+        input: "minecraft:deepslate_redstone_ore",
+        input_amount: 1,
+        output: "minecraft:redstone",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/redstone_from_smelting_redstone_ore",
+        input: "minecraft:redstone_ore",
+        input_amount: 1,
+        output: "minecraft:redstone",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/resin_brick",
+        input: "minecraft:resin_clump",
+        input_amount: 1,
+        output: "minecraft:resin_brick",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/smooth_basalt",
+        input: "minecraft:basalt",
+        input_amount: 1,
+        output: "minecraft:smooth_basalt",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/smooth_quartz",
+        input: "minecraft:quartz_block",
+        input_amount: 1,
+        output: "minecraft:smooth_quartz",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/smooth_red_sandstone",
+        input: "minecraft:red_sandstone",
+        input_amount: 1,
+        output: "minecraft:smooth_red_sandstone",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/smooth_sandstone",
+        input: "minecraft:sandstone",
+        input_amount: 1,
+        output: "minecraft:smooth_sandstone",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/smooth_stone",
+        input: "minecraft:stone",
+        input_amount: 1,
+        output: "minecraft:smooth_stone",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/sponge",
+        input: "minecraft:wet_sponge",
+        input_amount: 1,
+        output: "minecraft:sponge",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/stone",
+        input: "minecraft:cobblestone",
+        input_amount: 1,
+        output: "minecraft:stone",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/terracotta",
+        input: "minecraft:clay",
+        input_amount: 1,
+        output: "minecraft:terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/white_glazed_terracotta",
+        input: "minecraft:white_terracotta",
+        input_amount: 1,
+        output: "minecraft:white_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:furnace/generated/minecraft/yellow_glazed_terracotta",
+        input: "minecraft:yellow_terracotta",
+        input_amount: 1,
+        output: "minecraft:yellow_glazed_terracotta",
+        output_amount: 1,
+        eu: 2,
+        duration: 200,
+    },
+    // GENERATED_FURNACE_END
+];
+
+/// The macerator rows carried: the MI jar's `vanilla_recipes/macerator/` set over plain
+/// vanilla items (2 EU a run; 100 ticks, the ancient-debris row 800), every output certain.
+/// Tag-input rows (`c:dusts/lapis`, `minecraft:wool`) and the rows over this mod's own
+/// dusts are not carried (see `notes.md`).
+pub const MACERATOR_RECIPES: &[BatchRecipe] = &[
+    BatchRecipe {
+        id: "extended_industrialization:macerator/blaze_dust",
+        input: "minecraft:blaze_rod",
+        input_amount: 1,
+        output: "minecraft:blaze_powder",
+        output_amount: 4,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/bone_meal_from_block",
+        input: "minecraft:bone_block",
+        input_amount: 1,
+        output: "minecraft:bone_meal",
+        output_amount: 9,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/bone_meal_from_bone",
+        input: "minecraft:bone",
+        input_amount: 1,
+        output: "minecraft:bone_meal",
+        output_amount: 6,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/clay_ball",
+        input: "minecraft:clay",
+        input_amount: 1,
+        output: "minecraft:clay_ball",
+        output_amount: 4,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/cobbled_deepslate",
+        input: "minecraft:deepslate",
+        input_amount: 1,
+        output: "minecraft:cobbled_deepslate",
+        output_amount: 1,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/gilded_blackstone",
+        input: "minecraft:gilded_blackstone",
+        input_amount: 1,
+        output: "minecraft:gold_nugget",
+        output_amount: 8,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/glowstone_dust",
+        input: "minecraft:glowstone",
+        input_amount: 1,
+        output: "minecraft:glowstone_dust",
+        output_amount: 4,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/cobblestone_to_gravel",
+        input: "minecraft:cobblestone",
+        input_amount: 1,
+        output: "minecraft:gravel",
+        output_amount: 1,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/netherite_scrap",
+        input: "minecraft:ancient_debris",
+        input_amount: 1,
+        output: "minecraft:netherite_scrap",
+        output_amount: 2,
+        eu: 2,
+        duration: 800,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/red_sandstone_to_sand",
+        input: "minecraft:red_sandstone",
+        input_amount: 1,
+        output: "minecraft:red_sand",
+        output_amount: 4,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/gravel_to_sand",
+        input: "minecraft:gravel",
+        input_amount: 1,
+        output: "minecraft:sand",
+        output_amount: 1,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/sandstone_to_sand",
+        input: "minecraft:sandstone",
+        input_amount: 1,
+        output: "minecraft:sand",
+        output_amount: 4,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/stone_to_cobblestone",
+        input: "minecraft:stone",
+        input_amount: 1,
+        output: "minecraft:cobblestone",
+        output_amount: 1,
+        eu: 2,
+        duration: 100,
+    },
+    BatchRecipe {
+        id: "extended_industrialization:macerator/sugar",
+        input: "minecraft:sugar_cane",
+        input_amount: 1,
+        output: "minecraft:sugar",
+        output_amount: 3,
+        eu: 2,
+        duration: 100,
+    },
+];
+
+/// The recipe table of one family.
+pub fn batch_recipes(kind: BatchKind) -> &'static [BatchRecipe] {
+    match kind {
+        BatchKind::Furnace => GENERATED_FURNACE,
+        BatchKind::Macerator => MACERATOR_RECIPES,
+    }
+}
+
+/// The recipe of `kind` with this id, if either table still holds it.
+pub fn batch_recipe_id(kind: BatchKind, id: &str) -> Option<&'static BatchRecipe> {
+    batch_recipes(kind).iter().find(|recipe| recipe.id == id)
+}
+
+/// The batch multiplier upstream computes for a recipe (`MultipliedCrafterComponent`):
+/// capped by the inputs present and by the largest batch whose outputs all fit, never
+/// above the shape's maximum. `None` when no batch can start (no input, or nothing fits).
+fn batch_multiplier(recipe: &BatchRecipe, ports: &dyn Ports, max_multiplier: u32) -> Option<u32> {
+    if max_multiplier <= 1 {
+        return Some(1);
+    }
+    let input_multiplier = (ports.count(&ItemSpec::plain(recipe.input))
+        / recipe.input_amount.max(1))
+    .min(max_multiplier);
+    if input_multiplier == 0 {
+        return None;
+    }
+    // `calculateItemOutputRecipeMultiplier`: binary search for the largest fitting batch.
+    let mut multiplier = 1u32;
+    let mut maximum = max_multiplier;
+    while multiplier < maximum {
+        let middle = (multiplier + maximum).div_ceil(2);
+        let wanted = recipe.output_amount.saturating_mul(middle);
+        if ports.room(&ItemSpec::plain(recipe.output), wanted) >= wanted {
+            multiplier = middle;
+        } else {
+            maximum = middle - 1;
+        }
+    }
+    let chosen = input_multiplier.min(multiplier).max(1);
+    // Upstream's floor of 1 still has to pass `canStartRecipe`'s output simulation: a batch
+    // whose outputs do not fit even once does not start.
+    let wanted = recipe.output_amount.saturating_mul(chosen);
+    if ports.room(&ItemSpec::plain(recipe.output), wanted) < wanted {
+        return None;
+    }
+    Some(chosen)
+}
+
+/// `getRecipeMaxEu` under the multiplied transformer: the base and recipe rates and the
+/// tier ceiling all pass through the multiplier and percentage; the total is the
+/// transformed one.
+pub fn batch_recipe_max_eu(
+    tier: BatchTier,
+    recipe_eu: i32,
+    total_eu: i64,
+    efficiency: i32,
+    multiplier: u32,
+) -> i64 {
+    let base = batch_transform(i64::from(tier.base_eu()), multiplier)
+        .max(batch_transform(i64::from(recipe_eu), multiplier));
+    let overclocked = base + i64::from(efficiency) * total_eu / OVERCLOCK_DIVISOR;
+    total_eu.min(overclocked.min(batch_transform(i64::from(tier.max_eu()), multiplier)))
+}
+
+/// `getRecipeMaxEfficiencyTicks` under the transformer.
+pub fn batch_max_efficiency_ticks(
+    tier: BatchTier,
+    recipe_eu: i32,
+    total_eu: i64,
+    multiplier: u32,
+) -> i32 {
+    let target = total_eu.min(batch_transform(i64::from(tier.max_eu()), multiplier));
+    if batch_recipe_max_eu(tier, recipe_eu, total_eu, 0, multiplier) >= target {
+        return 0;
+    }
+    let base = batch_transform(i64::from(tier.base_eu()), multiplier)
+        .max(batch_transform(i64::from(recipe_eu), multiplier));
+    let product = (target - base) * OVERCLOCK_DIVISOR;
+    let ticks = (product + total_eu - 1) / total_eu.max(1);
+    i32::try_from(ticks).unwrap_or(i32::MAX)
+}
+
+/// What a batch machine saves, so a reload resumes the run (the multiplier upstream saves
+/// as `recipeMultiplier`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BatchSaved {
+    /// Stored FE (the electric tiers only).
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all (transformed).
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// The active run's batch multiplier.
+    pub multiplier: u32,
+}
+
+/// What `/extended_industrialization info` prints for a batch machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchStatus {
+    /// Stored FE.
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// The active run's batch multiplier.
+    pub multiplier: u32,
+    /// Progress through the active run, in thousandths.
+    pub progress_permille: u16,
+}
+
+/// What one batch tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BatchTick {
+    /// EU the tick consumed (FE on the electric tiers, mB of steam on a steam tier).
+    pub energy_used_eu: i64,
+    /// The recipe that finished this tick, if one did.
+    pub crafted: Option<&'static str>,
+    /// Whether the machine ran this tick.
+    pub active: bool,
+}
+
+/// A batch machine's state: its tier, its FE buffer (electric only), the run in progress
+/// with its multiplier, and the overclock ticks. The slots and tanks belong to the block
+/// entity, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchMachine {
+    /// The tier this machine was built at.
+    pub tier: BatchTier,
+    /// Stored FE (the block entity's saved `energy`); always 0 on a steam tier.
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id; a warm machine stays locked to it.
+    pub active: Option<&'static str>,
+    /// The active run's batch multiplier.
+    pub multiplier: u32,
+}
+
+impl Default for BatchMachine {
+    fn default() -> Self {
+        Self::new(BatchTier::ElectricFurnace)
+    }
+}
+
+impl BatchMachine {
+    /// A fresh batch machine of this tier.
+    pub fn new(tier: BatchTier) -> Self {
+        Self {
+            tier,
+            energy: 0,
+            used_eu: 0,
+            recipe_energy: 0,
+            recipe_max_eu: 0,
+            efficiency: 0,
+            max_efficiency: 0,
+            active: None,
+            multiplier: 0,
+        }
+    }
+
+    /// The machine a saved compound describes; a recipe the tables no longer hold resets
+    /// the run, as upstream resets `usedEnergy` for a lost recipe.
+    pub fn from_saved(tier: BatchTier, saved: &BatchSaved) -> Self {
+        let active = saved.active.and_then(|id| batch_recipe_id(tier.kind(), id));
+        let (used_eu, recipe_energy, recipe_max_eu, multiplier) = match active {
+            Some(_) => (
+                saved.used_eu.max(0),
+                saved.recipe_energy.max(0),
+                saved.recipe_max_eu.max(0),
+                saved.multiplier.max(1),
+            ),
+            // Keep the last finished run's multiplier for the readout; the next start
+            // always recalculates it from the inputs present.
+            None => (0, 0, 0, saved.multiplier),
+        };
+        Self {
+            tier,
+            energy: saved.energy.clamp(0, tier.capacity_fe()),
+            used_eu,
+            recipe_energy,
+            recipe_max_eu,
+            efficiency: saved.efficiency.max(0),
+            max_efficiency: saved.max_efficiency.max(0),
+            active: active.map(|recipe| recipe.id),
+            multiplier,
+        }
+    }
+
+    /// What to save.
+    pub fn saved(&self) -> BatchSaved {
+        BatchSaved {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            multiplier: self.multiplier,
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took (nothing on a
+    /// steam tier, which has no buffer).
+    pub fn insert_fe(&mut self, amount: i32) -> i32 {
+        let taken = amount.clamp(0, self.tier.capacity_fe() - self.energy);
+        self.energy += taken;
+        taken
+    }
+
+    /// Whether the tier's store holds at least 1 EU (`consumeEu(1, SIMULATE) == 1`).
+    fn has_one_eu(&self, ports: &dyn Ports) -> bool {
+        match self.tier.steam_tank() {
+            Some(tank) => ports.fluid(tank, STEAM) >= 1,
+            None => self.energy >= FE_PER_EU,
+        }
+    }
+
+    /// What the info command prints.
+    pub fn status(&self) -> BatchStatus {
+        let progress = if self.recipe_energy > 0 {
+            (self.used_eu * 1_000 / self.recipe_energy).clamp(0, 1_000)
+        } else {
+            0
+        };
+        BatchStatus {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            multiplier: self.multiplier,
+            progress_permille: u16::try_from(progress).unwrap_or(0),
+        }
+    }
+
+    /// One server tick (`AbstractMultipliedCraftingMultiblockBlockEntity.tick`): with no
+    /// matched shape nothing is spent and the efficiency ticks decay; matched, a run starts
+    /// when the store holds at least 1 EU and a recipe fits at some batch multiplier, takes
+    /// that many inputs at once, and finishes that many outputs at the transformed total.
+    pub fn tick(&mut self, ports: &mut dyn Ports, formed_shape: Option<usize>) -> BatchTick {
+        let tier = self.tier;
+        let Some(shape_index) = formed_shape else {
+            if self.efficiency > 0 {
+                self.efficiency -= 1;
+            }
+            if self.efficiency == 0 && self.used_eu == 0 {
+                self.active = None;
+            }
+            return BatchTick::default();
+        };
+        let max_multiplier = tier.max_multiplier(shape_index);
+        let mut started = false;
+
+        // START.
+        if self.used_eu == 0 && self.has_one_eu(ports) {
+            let locked = if self.efficiency > 0 {
+                self.active.and_then(|id| batch_recipe_id(tier.kind(), id))
+            } else {
+                None
+            };
+            let candidate = locked
+                .and_then(|recipe| {
+                    batch_multiplier(recipe, ports, max_multiplier)
+                        .map(|multiplier| (recipe, multiplier))
+                })
+                .or_else(|| {
+                    batch_recipes(tier.kind())
+                        .iter()
+                        .filter(|recipe| recipe.eu <= tier.max_eu())
+                        .find_map(|recipe| {
+                            batch_multiplier(recipe, ports, max_multiplier)
+                                .map(|multiplier| (recipe, multiplier))
+                        })
+                });
+            if let Some((found, multiplier)) = candidate {
+                let total = batch_transform(found.total_eu(), multiplier);
+                if self.active != Some(found.id) || self.efficiency == 0 {
+                    self.max_efficiency =
+                        batch_max_efficiency_ticks(tier, found.eu, total, multiplier);
+                    self.efficiency = self.efficiency.min(self.max_efficiency);
+                }
+                ports.take(
+                    &ItemSpec::plain(found.input),
+                    found.input_amount.saturating_mul(multiplier),
+                );
+                self.active = Some(found.id);
+                self.used_eu = 0;
+                self.multiplier = multiplier;
+                self.recipe_energy = total;
+                self.recipe_max_eu =
+                    batch_recipe_max_eu(tier, found.eu, total, self.efficiency, multiplier);
+                started = true;
+            }
+        }
+
+        // PROCESS.
+        let mut energy_used_eu = 0;
+        let mut finished = false;
+        let mut crafted = None;
+        if let Some(found) = self.active.and_then(|id| batch_recipe_id(tier.kind(), id)) {
+            self.recipe_max_eu = batch_recipe_max_eu(
+                tier,
+                found.eu,
+                self.recipe_energy,
+                self.efficiency,
+                self.multiplier,
+            );
+            if self.used_eu > 0 || started {
+                let needed_eu = (self.recipe_energy - self.used_eu)
+                    .max(0)
+                    .min(self.recipe_max_eu);
+                let moved_eu = match tier.steam_tank() {
+                    Some(tank) => i64::from(ports.take_fluid(
+                        tank,
+                        STEAM,
+                        i32::try_from(needed_eu).unwrap_or(i32::MAX),
+                    )),
+                    None => {
+                        let moved = (needed_eu * i64::from(FE_PER_EU)).min(i64::from(self.energy))
+                            / i64::from(FE_PER_EU);
+                        self.energy -= i32::try_from(moved * i64::from(FE_PER_EU)).unwrap_or(0);
+                        moved
+                    }
+                };
+                self.used_eu += moved_eu;
+                energy_used_eu = moved_eu;
+                if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
+                    let leftover = ports.put(
+                        &ItemSpec::plain(found.output),
+                        found.output_amount.saturating_mul(self.multiplier),
+                    );
+                    debug_assert_eq!(leftover, 0, "a batch output without room is lost");
+                    self.used_eu = 0;
+                    finished = true;
+                    crafted = Some(found.id);
+                }
+            }
+        }
+        let active = energy_used_eu > 0;
+
+        // EFFICIENCY.
+        if finished {
+            if self.efficiency < self.max_efficiency {
+                self.efficiency += 1;
+            }
+        } else if energy_used_eu < self.recipe_max_eu && self.efficiency > 0 {
+            self.efficiency -= 1;
+        }
+        if self.efficiency == 0 && self.used_eu == 0 {
+            self.active = None;
+        }
+
+        BatchTick {
+            energy_used_eu,
+            crafted,
+            active,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8754,6 +10212,283 @@ mod tests {
             "the cactus came out of the inputs"
         );
         assert_eq!(bench.steam, 1280 - 320, "10 ticks at 32 mB of steam");
+    }
+
+    #[test]
+    fn the_batch_tiers_are_the_jars_four_with_their_batching_config() {
+        // `EIMachines.java:145-210` + `EIConfig.java` BatchingMachines defaults: batch
+        // sizes 8/8/16, EU percentage 0.75 on every multiplied machine; the electric
+        // furnace's batch comes from its coil tier (cupronickel 16, kanthal 32).
+        assert_eq!(
+            BatchTier::SteamFurnace.id(),
+            "extended_industrialization:large_steam_furnace"
+        );
+        assert_eq!(
+            BatchTier::ElectricFurnace.id(),
+            "extended_industrialization:large_electric_furnace"
+        );
+        assert_eq!(
+            BatchTier::SteamMacerator.id(),
+            "extended_industrialization:large_steam_macerator"
+        );
+        assert_eq!(
+            BatchTier::ElectricMacerator.id(),
+            "extended_industrialization:large_electric_macerator"
+        );
+        for tier in BatchTier::ALL {
+            assert_eq!(batch_transform(400, 1), 300, "400 EU at 75%");
+            assert!((batch_eu_percent() - 0.75).abs() < f32::EPSILON);
+            let _ = tier;
+        }
+        assert_eq!(BatchTier::SteamFurnace.max_multiplier(0), 8);
+        assert_eq!(BatchTier::SteamMacerator.max_multiplier(0), 8);
+        assert_eq!(BatchTier::ElectricMacerator.max_multiplier(0), 16);
+        assert_eq!(BatchTier::ElectricFurnace.max_multiplier(0), 16);
+        assert_eq!(BatchTier::ElectricFurnace.max_multiplier(1), 32);
+        assert_eq!(BatchTier::ElectricFurnace.shape_count(), 2);
+        assert_eq!(BatchTier::SteamFurnace.shape_count(), 1);
+        assert!(BatchTier::SteamFurnace.is_steam());
+        assert!(BatchTier::SteamMacerator.is_steam());
+        assert!(!BatchTier::ElectricFurnace.is_steam());
+        assert!(!BatchTier::ElectricMacerator.is_steam());
+        assert_eq!(BatchTier::SteamFurnace.base_eu(), 2);
+        assert_eq!(BatchTier::SteamFurnace.max_eu(), 2);
+        assert_eq!(BatchTier::ElectricMacerator.base_eu(), BASE_EU);
+        assert_eq!(BatchTier::ElectricMacerator.max_eu(), MAX_EU);
+        assert_eq!(BatchTier::SteamFurnace.tank_capacities(), &[16_000][..]);
+        assert!(BatchTier::ElectricFurnace.tank_capacities().is_empty());
+        assert_eq!(
+            BatchTier::from_id(BatchTier::ElectricFurnace.id()),
+            Some(BatchTier::ElectricFurnace)
+        );
+        assert_eq!(
+            BatchTier::from_id("extended_industrialization:steam_farmer"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_batch_shapes_are_the_jars_three_layers() {
+        // `ShapeTemplate.Builder.add3by3` layers over the controller at (0,0,0): 25 members
+        // (9+7+9 on the roofed/steam shapes; the electric furnace's coil layer is hollow).
+        for tier in BatchTier::ALL {
+            for shape in 0..tier.shape_count() {
+                let members = batch_shape(tier, shape);
+                assert_eq!(members.len(), 25, "{tier:?} shape {shape}");
+                assert!(members.iter().all(|m| m.offset != [0, 0, 0]));
+            }
+        }
+        let steam_furnace = batch_shape(BatchTier::SteamFurnace, 0);
+        assert_eq!(
+            steam_furnace
+                .iter()
+                .filter(|m| m.offset[1] == -1
+                    && m.block == "extended_industrialization:fire_clay_bricks")
+                .count(),
+            9
+        );
+        assert_eq!(
+            steam_furnace
+                .iter()
+                .filter(|m| m.offset == [0, 0, 1])
+                .count(),
+            0,
+            "hollow centre at the controller layer"
+        );
+        assert_eq!(
+            steam_furnace
+                .iter()
+                .filter(|m| m.offset == [0, -1, 1])
+                .count(),
+            1,
+            "fire-clay centre filled below"
+        );
+        let electric_furnace = batch_shape(BatchTier::ElectricFurnace, 1);
+        assert_eq!(
+            electric_furnace
+                .iter()
+                .filter(|m| m.block == "extended_industrialization:kanthal_coil")
+                .count(),
+            8
+        );
+        assert_eq!(
+            batch_shape(BatchTier::ElectricFurnace, 0)
+                .iter()
+                .filter(|m| m.block == "extended_industrialization:cupronickel_coil")
+                .count(),
+            8
+        );
+        // A built shape matches facing south and north; one wrong block breaks it, and the
+        // kanthal shape does not match the cupronickel index.
+        let build = |tier: BatchTier, shape: usize, facing: &str| {
+            let controller = [10, 100, 10];
+            let mut world = std::collections::HashMap::new();
+            for member in batch_shape(tier, shape) {
+                let pos = farmer_to_world(controller, facing, member.offset);
+                world.insert(pos, member.block.to_owned());
+            }
+            world
+        };
+        for facing in ["south", "north", "east", "west"] {
+            let world = build(BatchTier::SteamFurnace, 0, facing);
+            let at = |pos: [i32; 3]| world.get(&pos).cloned();
+            assert!(
+                batch_shape_matches(BatchTier::SteamFurnace, 0, facing, [10, 100, 10], &at),
+                "facing {facing}"
+            );
+            assert_eq!(
+                batch_formed_shape(BatchTier::SteamFurnace, facing, [10, 100, 10], &at),
+                Some(0)
+            );
+        }
+        let mut world = build(BatchTier::ElectricFurnace, 1, "south");
+        {
+            let at = |pos: [i32; 3]| world.get(&pos).cloned();
+            assert_eq!(
+                batch_formed_shape(BatchTier::ElectricFurnace, "south", [10, 100, 10], &at),
+                Some(1)
+            );
+            assert!(!batch_shape_matches(
+                BatchTier::ElectricFurnace,
+                0,
+                "south",
+                [10, 100, 10],
+                &at
+            ));
+        }
+        let wrong = farmer_to_world([10, 100, 10], "south", [1, 1, 2]);
+        world.insert(wrong, "minecraft:stone".to_owned());
+        let at = |pos: [i32; 3]| world.get(&pos).cloned();
+        assert_eq!(
+            batch_formed_shape(BatchTier::ElectricFurnace, "south", [10, 100, 10], &at),
+            None
+        );
+    }
+
+    #[test]
+    fn the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam() {
+        // One smelting run: 2 EU x 200 ticks = 400 EU; batch 8 at 75% = 2,400 mB of steam,
+        // 8 cobblestone out, inputs consumed.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:cobblestone"), 8)
+            .with_fluid(0, STEAM, 2400);
+        let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0));
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the batch finished");
+        assert_eq!(machine.multiplier, 8);
+        assert_eq!(
+            bench.fluid(0, STEAM),
+            0,
+            "exactly one batch cycle's steam spent"
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:stone")), 8);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cobblestone")), 0);
+        // The readout after a reload still names the finished run's batch.
+        let reloaded = BatchMachine::from_saved(BatchTier::SteamFurnace, &machine.saved());
+        assert_eq!(reloaded.multiplier, 8);
+    }
+
+    #[test]
+    fn the_batch_multiplier_is_capped_by_inputs_and_output_room() {
+        // 3 cobblestone in: batch 3, total 400 x 3 x 75% = 900 mB.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:cobblestone"), 3)
+            .with_fluid(0, STEAM, 900);
+        let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
+        machine.tick(&mut bench, Some(0));
+        assert_eq!(machine.multiplier, 3);
+        assert_eq!(machine.recipe_energy, 900);
+        // Full outputs: no start at all.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:cobblestone"), 8)
+            .with_fluid(0, STEAM, 2400)
+            .with_output_full(ItemSpec::plain("minecraft:stone"), 64);
+        let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
+        for _ in 0..10 {
+            machine.tick(&mut bench, Some(0));
+        }
+        assert_eq!(machine.active, None);
+        assert_eq!(bench.fluid(0, STEAM), 2400);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cobblestone")), 8);
+    }
+
+    #[test]
+    fn the_electric_macerator_batches_sixteen_stone_for_2400_eu() {
+        // 2 EU x 100 = 200 EU a run; batch 16 at 75% = 2,400 EU = 24,000 FE, 16 cobblestone.
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:stone"), 16);
+        let mut machine = BatchMachine::from_saved(
+            BatchTier::ElectricMacerator,
+            &BatchSaved {
+                energy: 24_000,
+                ..BatchSaved::default()
+            },
+        );
+        let mut crafted = false;
+        for _ in 0..3000 {
+            if machine.tick(&mut bench, Some(0)).crafted.is_some() {
+                crafted = true;
+                break;
+            }
+        }
+        assert!(crafted);
+        assert_eq!(machine.multiplier, 16);
+        assert_eq!(machine.energy, 0, "exactly one batch cycle's FE spent");
+        assert_eq!(
+            bench.output_count(ItemSpec::plain("minecraft:cobblestone")),
+            16
+        );
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:stone")), 0);
+    }
+
+    #[test]
+    fn a_misshaped_or_unpowered_batch_machine_spends_nothing() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:cobblestone"), 8)
+            .with_fluid(0, STEAM, 2400);
+        let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
+        for _ in 0..50 {
+            machine.tick(&mut bench, None);
+        }
+        assert_eq!(machine.active, None);
+        assert_eq!(bench.fluid(0, STEAM), 2400, "unformed spends no steam");
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cobblestone")), 8);
+        // Formed but steam-less: also nothing.
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:cobblestone"), 8);
+        let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
+        for _ in 0..50 {
+            machine.tick(&mut bench, Some(0));
+        }
+        assert_eq!(machine.active, None);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:cobblestone")), 8);
+    }
+
+    #[test]
+    fn the_electric_furnace_kanthal_tier_batches_thirty_two() {
+        // Kanthal shape index 1: max multiplier 32; 32 raw iron start one run whose total is
+        // 400 EU x 32 x 75% = 9,600 EU.
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:raw_iron"), 32);
+        let mut machine = BatchMachine::from_saved(
+            BatchTier::ElectricFurnace,
+            &BatchSaved {
+                energy: 32_000,
+                ..BatchSaved::default()
+            },
+        );
+        machine.tick(&mut bench, Some(1));
+        assert_eq!(machine.multiplier, 32);
+        assert_eq!(machine.recipe_energy, 9_600);
+        assert_eq!(
+            bench.count(&ItemSpec::plain("minecraft:raw_iron")),
+            0,
+            "inputs taken at the start"
+        );
     }
 
     #[test]

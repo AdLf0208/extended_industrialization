@@ -95,6 +95,18 @@
 # wheat seeds roll 1-4 here (`e2e-0.1.10-default-red-wheatseeds.log`), so the in-game
 # tall crop is sugar cane beside water, whose per-block loot is exactly one item.)
 #
+# Large furnace family (slice 12): the batching multiblocks — a 3x3x3 shape per machine
+# (fire-clay / bronze-plated layers on the steam furnace, heatproof casing around a coil
+# layer on the electric furnace, plated-brick layers on the macerators), controller facing
+# south. Formed, one batch cycle multiplies the recipe's inputs and outputs by the batch
+# the inputs and output room allow (caps 8 steam, 16 electric macerator, 16/32 by the
+# electric furnace's coil) at 75% of the EU: the steam furnace smelts 8 cobblestone for
+# exactly 2,400 mB of steam, the electric furnace 6 for exactly 18,000 FE (then 8 on the
+# kanthal tier for 24,000 FE), the electric macerator macerates 16 stone for exactly
+# 24,000 FE and the steam macerator 8 stone for exactly 1,200 mB of steam. A steam furnace
+# missing one fire-clay block does not form, spends nothing and smelts nothing until the
+# block goes in. SELFTEST=large_furnace flips the steam-furnace product assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -267,6 +279,10 @@ farmer_formed_of() { sed -nE 's/.*formed (yes|no),.*/\1/p' <<<"$1"; }
 farmer_process_of() { sed -nE 's/.*process ([0-9]+)\/1200.*/\1/p' <<<"$1"; }
 # farmer_water_of LINE: the millibuckets of water in a farmer's water tank.
 farmer_water_of() { sed -nE 's/.*water ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
+# batch_shape_of LINE: the matched shape index of a batch machine ("-" when unformed).
+batch_shape_of() { sed -nE 's/.*shape ([0-9-]+),.*/\1/p' <<<"$1"; }
+# batch_of LINE: the active run's batch multiplier.
+batch_of() { sed -nE 's/.*batch ([0-9]+),.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -367,7 +383,11 @@ control() {
               extended_industrialization:steel_waste_collector \
               extended_industrialization:electric_waste_collector \
               extended_industrialization:steam_farmer \
-              extended_industrialization:electric_farmer; do
+              extended_industrialization:electric_farmer \
+              extended_industrialization:large_steam_furnace \
+              extended_industrialization:large_electric_furnace \
+              extended_industrialization:large_steam_macerator \
+              extended_industrialization:large_electric_macerator; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -1948,6 +1968,227 @@ echo "  steam farmer after the product was taken out: $line"
 [ "$(slot_of "$line" 2)" = empty ] || fail "the steam-harvested sugar cane did not leave through the container: $line"
 echo "  the steam-harvested product left through the container capability"
 
+echo "== the large furnace family: the documented shapes form and run one batch cycle each =="
+# Each shape is three 3x3 layers over the controller (template x -1..1, z 0..2; facing
+# south the world is x-1..x+1, z-2..z). The steam furnace's fire-clay layer sits below the
+# bronze controller layer (its centre-back hollow), the electric furnace's coil layer
+# between heatproof layers, the macerators' plated-brick layers roofed (ends full, middle
+# hollow). One batch cycle: inputs and outputs multiplied by the batch the inputs and
+# output room allow, at 75% of the recipe EU.
+ctl command "gamerule random_tick_speed 0" >/dev/null
+ctl command "fill 30 102 10 50 107 24 minecraft:air" >/dev/null
+ctl wait 6
+# -- the steam furnace: a mis-shaped control smelts nothing until it forms --
+LSF=extended_industrialization:large_steam_furnace
+LSFX=34; LSFY=104; LSFZ=14
+ctl tp "$LSFX.5" "$LSFY" "$((LSFZ + 3)).5" >/dev/null
+ctl wait 8
+ctl command "fill 33 103 12 35 103 14 extended_industrialization:fire_clay_bricks" >/dev/null
+ctl command "fill 33 104 12 35 104 14 extended_industrialization:bronze_plated_bricks" >/dev/null
+ctl command "setblock 34 104 13 minecraft:air" >/dev/null
+ctl command "fill 33 105 12 35 105 14 extended_industrialization:bronze_plated_bricks" >/dev/null
+# The mis-shape: one fire-clay corner (template (1,-1,2)) is missing.
+ctl command "setblock 35 103 12 minecraft:air" >/dev/null
+ctl command "setblock $LSFX $LSFY $LSFZ $LSF[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$LSFX" "$LSFY" "$LSFZ" | jq -r '.name // .block // empty')
+echo "  block($LSFX,$LSFY,$LSFZ) = $got"
+[ "$got" = "$LSF" ] || fail "expected $LSF at $LSFX,$LSFY,$LSFZ, got '$got'"
+put_slot "$LSFX" "$LSFY" "$LSFZ" 0 minecraft:cobblestone 8
+say "extended_industrialization fluid 2400 $LSFX $LSFY $LSFZ steam"
+REPLY=$(wait_chat "Inserted 2400 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 2400 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the steam furnace's steam tank did not take 2,400 mB: $REPLY"
+line=$(info "$LSFX" "$LSFY" "$LSFZ")
+echo "  mis-shaped steam furnace: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "a steam furnace missing a fire-clay block formed: $line"
+[ "$(steam_of "$line")" = 2400 ] || fail "the mis-shaped steam furnace's tank does not hold 2,400 mB: $line"
+ctl wait 45
+line=$(info "$LSFX" "$LSFY" "$LSFZ")
+echo "  mis-shaped steam furnace after 45 ticks: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "the mis-shaped steam furnace formed in 45 ticks: $line"
+[ "$(steam_of "$line")" = 2400 ] || fail "the mis-shaped steam furnace spent steam: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:cobblestone x8" ] || fail "the mis-shaped steam furnace took inputs: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the mis-shaped steam furnace smelted cobblestone: $line"
+echo "  the mis-shaped control spent nothing and smelted nothing"
+# Complete the shape: one batch of 8 (400 EU x 8 x 75% = 2,400 mB) smelts 8 cobblestone.
+ctl command "setblock 35 103 12 extended_industrialization:fire_clay_bricks" >/dev/null
+ctl wait 8
+line=$(info "$LSFX" "$LSFY" "$LSFZ")
+echo "  completed steam furnace: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the completed steam-furnace shape did not form: $line"
+[ "$(batch_shape_of "$line")" = 0 ] || fail "the steam furnace matched the wrong shape: $line"
+LSF_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$LSFX" "$LSFY" "$LSFZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:stone x8" ]; then
+        LSF_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the steam-furnace batch: $line"
+if [ "$SELFTEST" = large_furnace ]; then
+    [ "$LSF_DONE" = 0 ] \
+        || fail "SELFTEST: the steam furnace smelted 8 cobblestone for exactly 2400 mB of steam, so the assertion is alive"
+fi
+[ "$LSF_DONE" = 1 ] || fail "the steam furnace smelted no batch of 8 cobblestone: $line"
+[ "$(batch_of "$line")" = 8 ] || fail "the steam furnace's batch is not 8: $line"
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steam-furnace batch did not spend exactly 2,400 mB of steam: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the batch inputs were not consumed: $line"
+echo "  one batch cycle's steam spent to 0 and 8 stone out (parsed steam 2400 -> 0, batch 8, slot 2 = minecraft:stone x8)"
+put_slot "$LSFX" "$LSFY" "$LSFZ" 2 minecraft:air
+ctl wait 6
+line=$(info "$LSFX" "$LSFY" "$LSFZ")
+echo "  steam furnace after the product was taken out: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the smelted stone did not leave through the container: $line"
+echo "  the smelted product left through the container capability"
+# -- the electric furnace: cupronickel batch 6, then the kanthal shape --
+LEF=extended_industrialization:large_electric_furnace
+LEFX=40; LEFY=104; LEFZ=14
+ctl tp "$LEFX.5" "$LEFY" "$((LEFZ + 3)).5" >/dev/null
+ctl wait 8
+ctl command "fill 39 104 12 41 104 14 extended_industrialization:heatproof_machine_casing" >/dev/null
+ctl command "fill 39 105 12 41 105 14 extended_industrialization:cupronickel_coil" >/dev/null
+ctl command "setblock 40 105 13 minecraft:air" >/dev/null
+ctl command "fill 39 106 12 41 106 14 extended_industrialization:heatproof_machine_casing" >/dev/null
+ctl command "setblock $LEFX $LEFY $LEFZ $LEF[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$LEFX" "$LEFY" "$LEFZ" | jq -r '.name // .block // empty')
+echo "  block($LEFX,$LEFY,$LEFZ) = $got"
+[ "$got" = "$LEF" ] || fail "expected $LEF at $LEFX,$LEFY,$LEFZ, got '$got'"
+put_slot "$LEFX" "$LEFY" "$LEFZ" 0 minecraft:cobblestone 6
+say "extended_industrialization energy 18000 $LEFX $LEFY $LEFZ"
+REPLY=$(wait_chat "Energy set to 18000 FE.")
+echo "  energy: $REPLY"
+line=$(info "$LEFX" "$LEFY" "$LEFZ")
+echo "  formed electric furnace: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the documented electric-furnace shape did not form: $line"
+[ "$(batch_shape_of "$line")" = 0 ] || fail "the cupronickel shape did not match index 0: $line"
+LEF_DONE=0
+for _ in $(seq 1 60); do
+    line=$(info "$LEFX" "$LEFY" "$LEFZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:stone x6" ]; then
+        LEF_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the electric-furnace batch: $line"
+[ "$LEF_DONE" = 1 ] || fail "the electric furnace smelted no batch of 6 cobblestone: $line"
+[ "$(batch_of "$line")" = 6 ] || fail "the electric furnace's batch is not 6: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the electric-furnace batch did not spend exactly 18,000 FE: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the batch inputs were not consumed: $line"
+echo "  one batch cycle's FE spent to 0 and 6 stone out (parsed FE 18000 -> 0, batch 6)"
+put_slot "$LEFX" "$LEFY" "$LEFZ" 2 minecraft:air
+ctl wait 6
+# Rebuild the coil layer in kanthal: the shape index becomes 1 and 8 cobblestone batch
+# for 400 EU x 8 x 75% = 2,400 EU = 24,000 FE.
+ctl command "fill 39 105 12 41 105 14 extended_industrialization:kanthal_coil" >/dev/null
+ctl command "setblock 40 105 13 minecraft:air" >/dev/null
+put_slot "$LEFX" "$LEFY" "$LEFZ" 0 minecraft:cobblestone 8
+say "extended_industrialization energy 24000 $LEFX $LEFY $LEFZ"
+REPLY=$(wait_chat "Energy set to 24000 FE.")
+echo "  energy: $REPLY"
+line=$(info "$LEFX" "$LEFY" "$LEFZ")
+echo "  kanthal electric furnace: $line"
+[ "$(batch_shape_of "$line")" = 1 ] || fail "the kanthal shape did not match index 1: $line"
+LEF_DONE=0
+for _ in $(seq 1 60); do
+    line=$(info "$LEFX" "$LEFY" "$LEFZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:stone x8" ]; then
+        LEF_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the kanthal batch: $line"
+[ "$LEF_DONE" = 1 ] || fail "the kanthal electric furnace smelted no batch of 8 cobblestone: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the kanthal batch did not spend exactly 24,000 FE: $line"
+echo "  the kanthal tier formed at shape 1 and spent exactly one batch cycle's FE to 0"
+# -- the electric macerator: 16 stone for exactly 24,000 FE --
+LEM=extended_industrialization:large_electric_macerator
+LEMX=46; LEMY=104; LEMZ=14
+ctl tp "$LEMX.5" "$LEMY" "$((LEMZ + 3)).5" >/dev/null
+ctl wait 8
+ctl command "fill 45 103 12 47 103 14 extended_industrialization:steel_plated_bricks" >/dev/null
+ctl command "fill 45 104 12 47 104 14 extended_industrialization:steel_plated_bricks" >/dev/null
+ctl command "setblock 46 104 13 minecraft:air" >/dev/null
+ctl command "fill 45 105 12 47 105 14 extended_industrialization:steel_plated_bricks" >/dev/null
+ctl command "setblock $LEMX $LEMY $LEMZ $LEM[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$LEMX" "$LEMY" "$LEMZ" | jq -r '.name // .block // empty')
+echo "  block($LEMX,$LEMY,$LEMZ) = $got"
+[ "$got" = "$LEM" ] || fail "expected $LEM at $LEMX,$LEMY,$LEMZ, got '$got'"
+put_slot "$LEMX" "$LEMY" "$LEMZ" 0 minecraft:stone 16
+say "extended_industrialization energy 24000 $LEMX $LEMY $LEMZ"
+REPLY=$(wait_chat "Energy set to 24000 FE.")
+echo "  energy: $REPLY"
+line=$(info "$LEMX" "$LEMY" "$LEMZ")
+echo "  formed electric macerator: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the documented electric-macerator shape did not form: $line"
+LEM_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$LEMX" "$LEMY" "$LEMZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:cobblestone x16" ]; then
+        LEM_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the electric-macerator batch: $line"
+[ "$LEM_DONE" = 1 ] || fail "the electric macerator macerated no batch of 16 stone: $line"
+[ "$(batch_of "$line")" = 16 ] || fail "the electric macerator's batch is not 16: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the electric-macerator batch did not spend exactly 24,000 FE (2,400 EU): $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the macerator inputs were not consumed: $line"
+echo "  one batch cycle's FE spent to 0 and 16 cobblestone out (parsed FE 24000 -> 0, batch 16)"
+put_slot "$LEMX" "$LEMY" "$LEMZ" 2 minecraft:air
+ctl wait 6
+line=$(info "$LEMX" "$LEMY" "$LEMZ")
+[ "$(slot_of "$line" 2)" = empty ] || fail "the macerated cobblestone did not leave through the container: $line"
+echo "  the macerated product left through the container capability"
+# -- the steam macerator: 8 stone for exactly 1,200 mB of steam --
+LSM=extended_industrialization:large_steam_macerator
+LSMX=34; LSMY=104; LSMZ=22
+ctl tp "$LSMX.5" "$LSMY" "$((LSMZ + 3)).5" >/dev/null
+ctl wait 8
+ctl command "fill 33 103 20 35 103 22 extended_industrialization:bronze_plated_bricks" >/dev/null
+ctl command "fill 33 104 20 35 104 22 extended_industrialization:bronze_plated_bricks" >/dev/null
+ctl command "setblock 34 104 21 minecraft:air" >/dev/null
+ctl command "fill 33 105 20 35 105 22 extended_industrialization:bronze_plated_bricks" >/dev/null
+ctl command "setblock $LSMX $LSMY $LSMZ $LSM[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$LSMX" "$LSMY" "$LSMZ" | jq -r '.name // .block // empty')
+echo "  block($LSMX,$LSMY,$LSMZ) = $got"
+[ "$got" = "$LSM" ] || fail "expected $LSM at $LSMX,$LSMY,$LSMZ, got '$got'"
+put_slot "$LSMX" "$LSMY" "$LSMZ" 0 minecraft:stone 8
+say "extended_industrialization fluid 1200 $LSMX $LSMY $LSMZ steam"
+REPLY=$(wait_chat "Inserted 1200 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+line=$(info "$LSMX" "$LSMY" "$LSMZ")
+echo "  formed steam macerator: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the documented steam-macerator shape did not form: $line"
+LSM_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$LSMX" "$LSMY" "$LSMZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:cobblestone x8" ]; then
+        LSM_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the steam-macerator batch: $line"
+[ "$LSM_DONE" = 1 ] || fail "the steam macerator macerated no batch of 8 stone: $line"
+[ "$(batch_of "$line")" = 8 ] || fail "the steam macerator's batch is not 8: $line"
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steam-macerator batch did not spend exactly 1,200 mB of steam: $line"
+echo "  one batch cycle's steam spent to 0 and 8 cobblestone out (parsed steam 1200 -> 0, batch 8)"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
@@ -2086,6 +2327,21 @@ jq -e --arg id "extended_industrialization:steam_farmer" \
     '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
     || fail "the broken steam_farmer did not drop its own item: $BROKE"
 echo "  each farmer's loot table dropped one of its own item"
+for pair in "$LSFX:$LSFZ:large_steam_furnace" "$LEFX:$LEFZ:large_electric_furnace" \
+            "$LEMX:$LEMZ:large_electric_macerator" "$LSMX:$LSMZ:large_steam_macerator"; do
+    bx=${pair%%:*}; rest=${pair#*:}; bz=${rest%%:*}; bid=${rest#*:}
+    ctl command "setblock $bx 103 $((bz + 2)) minecraft:stone" >/dev/null
+    ctl command "tp @s $bx.5 104 $((bz + 2)).5" >/dev/null
+    ctl wait 6
+    ctl look-at-block "$bx" 104 "$bz" up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$bx" 104 "$bz" 2>&1 || true)
+    echo "  break $bid at $bx,104,$bz: $BROKE"
+    jq -e --arg id "extended_industrialization:$bid" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken $bid did not drop its own item: $BROKE"
+done
+echo "  each large furnace family's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -2093,4 +2349,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

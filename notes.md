@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–13 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array)
+# Extended Industrialization → Horizon, slices 1–14 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,26 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–13 implemented and verified in game**.
+Status: **slices 1–14 implemented and verified in game**.
+
+- **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
+  controller (`extended_industrialization:electric_beacon`, the jar's
+  `EIMachines.java:216-225` — a multiblock, not the single-block machine the slice
+  brief's pointer described) over the jar's four registered shapes (34 / 83 / 164 / 285
+  members: beacon-base metal layers with a pipe-casing centre column over a steel
+  casing base), reusing slice 11's casing blocks. Matched fresh in the runtime rule
+  (the farmers' discipline); the input slot's potion is consumed (the emptied bottle
+  comes back out), its effects run for half the shortest effect's duration at
+  **256 EU a tick per effect**, and every 80 paid ticks each effect is applied to the
+  players in range (30 / 50 / 70 / 90 by layers) for `(9 + 2·layers)·20` ticks. The
+  vanilla potion table (46 potions) is regenerated from the pin's own potion registry
+  by `tools/gen_beacon_potions.py`. Proved in game (see the slice 14 ladder): the small
+  shape forms (parsed `formed yes`), the applying fill's 32,000 FE spends to 0 with
+  `minecraft:speed` applied to the player in range (read back through `ctl effects`), and the
+  mis-shaped, beam-blocked, unpowered and out-of-range controls spend or apply nothing
+  as upstream's tick defines. `SELFTEST=beacon` inverts the applied effect (`EXIT:1`);
+  the processing-array, farmer, large-furnace, waste, composter, brewery, extractor,
+  honey and distilled legs stay green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -667,6 +686,49 @@ block. No `blocked(<symbol>)` was needed; the hatch blocks, GUI shape/machine se
 upgrades/redstone/overdrive and the bending/alloy families are recorded deviations/gates
 below, not absent pin surfaces.
 
+## What slice 14 is (the electric beacon)
+
+`extended_industrialization:electric_beacon`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java:216-225`, `ElectricBeaconMachineBlockEntity` +
+`ElectricBeaconShapeMatcher`, `BeaconBeamComponent`, `BeaconEffectComponent`; verified
+against the jar's blockstate/model/loot/guide — see `FINDINGS.md` slice 14):
+
+- **the shapes**: the jar registers **four** pyramid templates (the brief's
+  "single-family block" pointer corrected by the artefact): for index `i`, `size = i+1`
+  metal layers of `(2l+3)^2` blocks centred on the controller's column over a steel
+  casing base layer — 34 / 83 / 164 / 285 members. The centre column of the metal
+  layers is pipe casing; every other metal position takes a `beacon_base_blocks` metal
+  (iron, gold, emerald, diamond, netherite). This port matches the shapes fresh every
+  tick in its runtime rule (the farmers' discipline), smallest first; the casing blocks
+  are slice 11's own (`steel_machine_casing`, `steel_machine_casing_pipe` — upstream's
+  are MI's). The square centred pyramid reads the same under MI's facing rotation, so
+  the rule matches world offsets directly.
+- **the tick** (`ElectricBeaconMachineBlockEntity.tick`): with the shape valid and the
+  beam clear to the sky, the potion is consumed **before** EU is asked for (one potion
+  in, one glass bottle out; effects filtered of instant/blacklist — the jar's blacklist
+  tag ships no file, so it is empty — 1..3 effects, run length half the shortest), then
+  **256 EU a tick per effect** is drawn from the buffer (a partial payment is drained
+  and the tick counts unpaid, the remaining ticks frozen). Every 80 paid ticks each
+  effect lands on the players in the inflated box (range 30/50/70/90 by layers) for
+  `(9 + 2·layers)·20` ticks, ambient and visible.
+- **the surface**: upstream's `ITEM_INPUT`/`ITEM_OUTPUT`/`ENERGY_INPUT` hatches sit in
+  the casing layer; this port declares the equivalent on the controller (deviation 35):
+  one potion input slot, one bottle output slot, one LV 32,000 FE insert-only buffer,
+  no tanks (upstream has none either). The beam's sky test is the pin's `can_see_sky`
+  read one above the controller (deviation 36). One LV buffer holds 12 paid ticks at
+  256 EU/t — less than the 80-tick application interval upstream's hatch array covers —
+  so an in-game application cycle is a full buffer spent to 0 across the boundary, not
+  one 80-tick cycle (`80 × 256` EU); the per-tick cost itself is exact and unit-tested.
+
+Every input is carryable at `11cd443` (checked before writing code): the shape is a pure
+runtime rule over block reads; the potion is read off the input stack's
+`potion_contents.potion` against the generated vanilla table; applying an effect is
+`LivingRef::add_effect` (`ActiveEffect`, ambient/visible/icon) to the players the level's
+entity query finds in the range box; the beam is a sky read. No `blocked(<symbol>)` was
+needed; the hatch blocks, beam renderer/tints, GUI, redstone control, sounds, the
+fully-netherite advancement and the item rarity are recorded deviations below, not
+absent pin surfaces.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -713,6 +775,9 @@ below, not absent pin surfaces.
 | `block_entity_fluids` (54) | `declare_array` | The array's 16,000 mB recipe-input and recipe-output tanks (slice 13). |
 | `block_entity_energy` (142) | `declare_array` | The array's LV 32,000 FE insert-only buffer (slice 13). |
 | `block_entity_tick` (17) | `ArrayPart::block_entity_tick` | One array tick: match the shape fresh, read the placed machine from slot 4, then the multiplied run at `processingArrayEU` 1.0 (slice 13). |
+| `block_entity_container` (16) | `declare_beacon` | The beacon's potion input slot and bottle output slot on the controller (slice 14). |
+| `block_entity_energy` (142) | `declare_beacon` | The beacon's LV 32,000 FE insert-only buffer (slice 14). |
+| `block_entity_tick` (17) | `BeaconPart::block_entity_tick` | One beacon tick: match the pyramid fresh, read the sky for the beam, consume the potion, pay 256 EU per effect, apply every 80 (slice 14). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -875,6 +940,18 @@ components (`robot_arm`, `digital_circuit`, `assembler`, `clean_stainless_steel_
 in MI's namespace), none of which this campaign's MI port registers; the creative tab is the
 entry point.
 
+Slice 14 adds the electric beacon the same way: furnace-template controller block data at
+light 15 with occlusion off (upstream's `lightLevel 15` / `noOcclusion`; the shape is
+centred and square, so no facing is read), a port-authored block model recreating the jar's
+three elements (glass shell referencing the vanilla glass texture, the steel base on this
+package's steel casing texture, the inner cube on the jar's own `electric_beacon` texture —
+**302 B, byte-identical** — MIT), blockstate, item model and definition, the 26.3-shaped
+self-drop loot table (the jar's carries the 1.21.1 plural condition, repaired as every
+earlier table here), creative-tab entry, lang keys, and both tag entries. Its craft and
+assembler recipes are **not carried**: they name MI components (`advanced_machine_casing`,
+`pump`, `steel_large_plate`, `c:plates/emerald`), none of which this campaign's MI port
+registers; the creative tab is the entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -945,7 +1022,11 @@ entry point.
 | **the array's acceptance gate** (which machine blocks its slot takes) | **tested** (slice 13) — the electric canning machine, electric composter and electric brewery are accepted (`the_array_accepts_the_electric_crafting_machines_this_port_registers`, which also refuses steam tiers, panels, boilers, farmers, batch controllers and unknown ids); the bending machine and alloy smelter families are **gated** — not ported in this package (their items are MI's), so the gate returns no family for them (deviation 34). The jar's default blacklist tag is empty (no data file), so no blacklist blocks acceptance here |
 | **the array's mis-shaped / machineless controls** | **tested** (slice 13) — in game the array missing one top casing corner spends no FE, takes no inputs and runs nothing over 45 ticks with a canning machine in its slot, then forms and batches once completed (parsed `formed yes`); unit-tested (`a_misshaped_or_machineless_array_spends_nothing`) |
 | **the processing array block and its two casing blocks** | **tested** (slice 13) — the controller is placed, formed and broken into its own item (26.3 loot; the placed canning machine spills from slot 4 as the engine spills container slots, deviation 9's shape); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the array |
-| electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
+| **the electric beacon's shapes** (four registered pyramids: metal layers + pipe centre column over a steel casing base; 34/83/164/285 members) | **tested** (slice 14, `0.1.13` at `11cd443`) — the pure rule generates every registered shape and matches a built shape block-for-block (gold counting as a beacon metal); in game the documented small shape forms (controller readout `formed yes`, shape 0). Unit-tested (`the_beacon_shapes_are_the_jars_pyramid`, `a_complete_beacon_shape_matches_and_a_wrong_block_breaks_it`). Hatch blocks in the casing layer are **not ported** (deviation 35) |
+| **the beacon's potion cycle** (consume potion → glass bottle out; 256 EU/t per effect; effects applied every 80 ticks for `(9 + 2·layers)·20`) | **tested** (slice 14) — in game the applying fill's 32,000 FE spends to 0 with `minecraft:speed` applied to the player in range (read back through `ctl effects`: parsed FE 32000 → 0, slot 1 = `minecraft:glass_bottle x1`, the swiftness potion consumed); unit-tested at the exact per-tick cost too (`a_powered_beacon_consumes_one_potion_and_pays_256_eu_per_effect` — 2,560 FE for one paid tick, the effect landing on the boundary tick — and `the_beacon_refuses_water_and_instant_potions_and_charges_per_effect` — turtle master at 512 EU/t for 200 ticks). The 46-row vanilla potion table is regenerated from the pin's potion registry (`tools/gen_beacon_potions.py --check`); modded potions are **not carried** (deviation 37) |
+| **the beacon's controls** (mis-shaped, beam-blocked, unpowered, out-of-range) | **tested** (slice 14) — in game: missing one metal block spends and takes nothing (`formed no` over 45 ticks at 32,000 FE); a stone in the beam column reads `beam no`, spends nothing and never looks at the potion; unpowered (beam clear, 0 FE) loads the 1,800-tick run upstream's tick order produces but spends, applies and counts down nothing; a player 40 blocks out (range 30) gets nothing across a full application boundary while the beacon keeps paying. Unit-tested (`an_unpowered_beacon_takes_the_potion_but_spends_and_applies_nothing`, `a_blocked_or_unformed_beacon_takes_spends_and_applies_nothing`) |
+| **the electric beacon block** | **tested** (slice 14) — placed, formed and broken into its own item (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the beacon. Its beam renderer, tinted sections, GUI and the fully-netherite advancement trigger are **not ported** (deviation 36) |
+| large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -1160,10 +1241,57 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     are proved at the runtime level only (coverage table); the in-game array leg carries
     the canning family.
 
+35. **The beacon declares its slots and buffer on the controller, not on hatches in the
+    shape** (slice 14): upstream's item-input, item-output and energy-input hatches sit in
+    the casing layer (`HatchTypes` in the static builder), each hatch carrying its own
+    inventory or buffer. No hatch block exists in this port, so the bottom layer must be
+    casing blocks (this package's `steel_machine_casing`, slice 11's) and the controller
+    carries the equivalent surface (one potion input, one bottle output, one LV 32,000 FE
+    buffer) — the shape a player builds differs by those hatch blocks, and a pipe or
+    hopper connects to the controller. The active shape is whichever registered pyramid
+    matches, smallest first, not upstream's GUI `ShapeSelection`. The block's item rarity
+    (RARE upstream) is not set. One LV buffer is also less energy than upstream's hatch
+    array: 12 paid ticks at 256 EU/t against the 80-tick application interval, so the
+    e2e proves an application cycle as a full buffer spent to 0 (the per-tick cost is
+    exact and unit-tested).
+36. **The beacon's beam is a sky read, with no renderer** (slice 14): upstream scans the
+    column above the controller to the WORLD_SURFACE heightmap and tints the beam through
+    coloured blocks (`BeaconBeamComponent`), rendering sections client-side, with beacon
+    ambient/activate sounds. This port reads `can_see_sky` one above the controller —
+    an opaque block anywhere in the column blocks in both, and glass passes in both — so
+    a light-dampening canopy (leaves) that upstream's light-block test and the sky read
+    disagree on is the recorded difference, and the tinted sections, renderer and sounds
+    are not ported. The redstone control (default ignore), the GUI effects view and the
+    fully-netherite advancement trigger are likewise not ported.
+37. **The beacon's potion table covers vanilla potions only** (slice 14): the 46 vanilla
+    potions are regenerated from the pin's own potion registry
+    (`tools/gen_beacon_potions.py`), effects, amplifiers and durations as the game holds
+    them. Upstream reads every effect a stack's `potion_contents` resolves to — a modded
+    potion's custom effects included — so a mod potion this table does not hold is not
+    consumed here, and a loaded run's effects are saved by id, ids the table does not
+    carry being dropped on reload.
+
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.13 (slice 14, pin `11cd443`)**: the electric beacon — a pyramid multiblock
+  controller (`electric_beacon`) over the jar's four registered shapes (34/83/164/285
+  members: beacon-base metal layers with a pipe-casing centre column over a steel casing
+  base) matched fresh in the runtime rule, reusing slice 11's casing blocks, and the
+  potion tick: one input slot and one bottle output slot on the controller with an LV
+  32,000 FE buffer, a potion consumed for its effects (instant effects skipped, at most
+  three, run length half the shortest effect — the 46-row vanilla table regenerated from
+  the pin's potion registry by `tools/gen_beacon_potions.py`) at 256 EU a tick per
+  effect, applied to the players in range (30/50/70/90 by layers) every 80 paid ticks.
+  Proved in game: the small shape forms (parsed `formed yes`), the mis-shaped,
+  beam-blocked, unpowered and out-of-range controls spend or apply nothing as upstream's
+  tick defines, and the applying fill's 32,000 FE spends to 0 with `minecraft:speed`
+  applied to the player in range (read back through `ctl effects`, the emptied bottle out
+  through the container). `SELFTEST=beacon` inverts the applied effect (`EXIT:1`); the
+  processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey
+  and distilled legs stay green in the same run.
 - **0.1.12 (slice 13, pin `11cd443`)**: the processing array — an electric multiplied
   multiblock controller (`processing_array`) over the jar's four registered shapes
   (depths 3/5/7/9, 26–80 members: clean stainless casing, centre pipe column, glass
@@ -1299,6 +1427,52 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.13 (the electric beacon, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the beacon runtime tests, the beacon declaration test and no implementation | compile failed, exit 101, 54 errors (`Beacon`/`beacon_shape`/`beacon_container` not found) (`beacon-0.1.13/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.12; the generator learned rustfmt's whole-array expansion so `--check` holds after formatting) | **164 passed** (was 154), 0 failed, clippy exit 0, fmt exit 0 (`beacon-0.1.13/sdk-ladder-final.log`) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; seven casing plates) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **262,769 B**, SHA-256 `a0ed2633…c079c`, 295 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`beacon-0.1.13/sdk-build-final2.log`; the first attempt, `sdk-build-final.log`, built fine and failed only on a `cp` to a remote `/tmp` path that does not exist there) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.13 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`beacon-0.1.13/sdk-check-fits-final.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **35** recipe/loot files, every one in the 26.3 dialect, exit 0 |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0 (`beacon-0.1.13/launcher-build-final.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.12; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`beacon-0.1.13/e2e-0.1.13-default.log`); the processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the beacon |
+| counterfactual | `SELFTEST=beacon tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the beacon applied minecraft:speed to the player and its fill spent to 0, so the assertion is alive` + `EXIT:1` (`beacon-0.1.13/e2e-0.1.13-selftest-beacon.log`) |
+
+Beacon lines quoted from `e2e-0.1.13-default.log`:
+
+```
+  mis-shaped beacon after 45 ticks: … 32000/32000 FE (3200 EU), formed no, shape -, beam yes, effects [none], remaining 0/0, …, slots [0=minecraft:potion(minecraft:swiftness) x1, 1=empty], …
+  completed electric beacon under a stone: … 0/32000 FE (0 EU), formed yes, shape 0, beam no, …, range 30, …
+  powered beam-blocked beacon after 45 ticks: … 32000/32000 FE (3200 EU), formed yes, shape 0, beam no, …, slots [0=minecraft:potion(minecraft:swiftness) x1, 1=empty], …
+  unpowered beacon after 45 ticks: … 0/32000 FE (0 EU), formed yes, shape 0, beam yes, effects [minecraft:speed amp0], remaining 1800/1800, 2560 FE/t, range 30, slots [0=empty, 1=minecraft:glass_bottle x1], …
+  the unpowered control spent and applied nothing
+  player effects: {"effects":{"active":[{"amplifier":0,"duration":200,"id":"speed"}],"thrown":[]},"health":20.0}
+  after the powered run: … 0/32000 FE (0 EU), …, effects [minecraft:speed amp0], remaining 1788/1800, …
+  the applying fill spent to 0 and minecraft:speed read back on the player (parsed FE 32000 -> 0, slot 1 = minecraft:glass_bottle x1)
+  player x after the out-of-range tp: 98.5
+  the out-of-range control paid across a boundary and applied nothing
+  break electric_beacon at 58,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_beacon":1},…,"ticks":35}
+```
+
+Five red legs, all harness defects, kept (the port was green throughout the last
+three): the first read the blocked-beam control after the completed shape had already
+paid 32,000 FE with a clear beam (`e2e-0.1.13-default-red-beamorder.log`) — the stone
+now goes in before the shape completes and the buffer is drained while mis-shaped; two
+top-up forms phase-locked off the 80-tick boundary (a fixed period, then a `t=`-stepped
+one, `…-red-phase.log` / `…-red-phase2.log`, remaining 1760/1800 both) — the buffer is
+now kept filled until a boundary is paid; the applied effect survived a bare
+`effect clear` into the out-of-range phase (`…-red-residual.log`, duration 212 → 145) —
+the harness now polls until the effect list is empty; `ctl tp` left the player in range
+(`…-red-tp.log`, speed re-applied at duration 141) — the console tp slice 11 measured,
+with the parsed position asserted; and terrain grass stood in the break sight line
+(`…-red-grass.log`). The leg is `--headless`; no screenshot exists, and every claim is a
+parsed `ctl` readout.
 
 ### Ladder — 0.1.12 (the processing array, pin `11cd443`)
 
@@ -1839,18 +2013,18 @@ port's own counter.
 
 ## Next slice
 
-**The electric beacon**, from the coverage table's remaining families (the recorded order
-after the processing array: electric beacon, then the machine chainer, then the tesla
-family). Why it fits next: it is the `machines` tier's remaining electric single-family
-block on frameworks this package already runs — an LV buffer and tick, a block-read
-neighbourhood rule and a parsed readout — and it needs no recipe table, no shape matcher
-and no new fluid. First step: jar inventory from tag `1.16.5-1.21.1` (the block's
-registration in `EIMachines.java`, its tanks/slots/buffer or lack of them, its tick rule,
-its range/target rule and EU cost, its blockstate/model/loot and overlays), confirming
-each surface at the pin and naming any absent part `blocked(<symbol>)` per part before
-writing code. The in-game assertion, in the same e2e leg: place the documented block,
-run exactly one cycle's FE through it, assert the store spent to 0 (parsed) and the
-effect the inventory names read back through `ctl` (the target's parsed state/effect,
-not the absence of an error); an unpowered/mis-aimed control the inventory defines
-spends nothing and applies nothing; `SELFTEST=beacon` inverts the effect assertion to
-`FAIL`/`EXIT:1`. Behind it: the machine chainer and the tesla family.
+**The machine chainer**, from the coverage table's remaining families (the recorded order
+after the electric beacon: machine chainer, then the tesla family). Why it fits next: it
+is the `machines` tier's remaining electric single-family framework on surfaces this
+package already runs — an LV buffer and tick, block-read neighbourhood rules and a parsed
+readout over the machines it links — needing no recipe table or new fluid. First step:
+jar inventory from tag `1.16.5-1.21.1` (registration in `EIMachines.java`, its
+tanks/slots/buffer or lack of them, its link/tick rule and EU cost, its
+blockstate/model/loot and overlays), confirming each surface at the pin and naming any
+absent part `blocked(<symbol>)` per part before writing code. The in-game assertion, in
+the same e2e leg: place the documented block(s), run exactly one cycle's FE through the
+chained machine, assert the store spent to 0 (parsed) and the chained effect read back
+through `ctl` (the target machine's parsed state, not the absence of an error); an
+unpowered/unlinked control the inventory defines spends and applies nothing;
+`SELFTEST=chainer` inverts the effect assertion to `FAIL`/`EXIT:1`. Behind it: the tesla
+family, then the large configurable chest and the universal transformer.

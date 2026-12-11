@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "extended_industrialization:block/electric_beacon"
+  }
+}

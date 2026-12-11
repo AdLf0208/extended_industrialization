@@ -8204,6 +8204,780 @@ impl ArrayMachine {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The electric beacon (slice 14)
+// ---------------------------------------------------------------------------
+
+/// The electric beacon's block id (`EIMachines.java:216`).
+pub const BEACON_ID: &str = "extended_industrialization:electric_beacon";
+/// The buffer this port declares on the controller: upstream's energy arrives through
+/// the matched `ENERGY_INPUT` hatches in the casing layer; here it is the LV buffer
+/// every earlier electric machine declares (3200 EU = 32,000 FE).
+pub const BEACON_BUFFER_FE: i32 = 32_000;
+/// EU a tick per active effect (`getEuCostPerEffect`): 256, so a one-effect beacon
+/// pays 2,560 FE a tick.
+pub const BEACON_EU_PER_EFFECT: i32 = 256;
+/// The registered shapes (`ElectricBeaconMachineBlockEntity.MAX_LAYERS`).
+pub const BEACON_SHAPE_COUNT: usize = 4;
+/// Effects a potion may carry and still be consumed (`BeaconEffectComponent.MAX_EFFECTS`;
+/// its comment says the GUI shows at most three).
+pub const BEACON_MAX_EFFECTS: usize = 3;
+/// Ticks between effect applications (`tick`'s `gameTime % (4 * 20)`).
+pub const BEACON_APPLY_INTERVAL_TICKS: i64 = 80;
+/// An infinite potion effect counts as this many ticks before the halving
+/// (`calculateEffectResult`: 10 minutes).
+const BEACON_INFINITE_TICKS: i32 = 10 * 60 * 20;
+/// The casing the shape's bottom layer is built from, in this package's namespace
+/// (upstream MI's `steel_machine_casing`; a package may only own its namespace, slice 11).
+pub const BEACON_CASING_ID: &str = "extended_industrialization:steel_machine_casing";
+/// The pipe casing at the shape's centre column, likewise (MI's
+/// `steel_machine_casing_pipe`).
+pub const BEACON_PIPE_ID: &str = "extended_industrialization:steel_machine_casing_pipe";
+
+/// What one position of a beacon shape must hold (`ElectricBeaconMachineBlockEntity`'s
+/// static builder): steel casing on the bottom layer (its hatch-flagged positions),
+/// pipe casing down the centre column, a beacon-base metal everywhere else. Hatch
+/// flags upstream sit on the casing positions (`ENERGY_INPUT`, `ITEM_INPUT`,
+/// `ITEM_OUTPUT`); this port carries the equivalent slots and buffer on the
+/// controller, as the farmers and batch machines do (see `notes.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeaconBlock {
+    /// The steel machine casing of this package.
+    Casing,
+    /// The steel machine casing pipe of this package, the centre column.
+    Pipe,
+    /// A beacon-base metal (`SimpleMember.forBlockTag(Blocks.IRON_BLOCK,
+    /// BEACON_BASE_BLOCKS)`): the 26.3 tag's five metal blocks.
+    Metal,
+}
+
+/// One block of a beacon shape, at its offset from the controller (the shape is a
+/// pyramid centred on the controller's column: square layers at `y = -1, -2, ...`,
+/// the top one 3x3, each below one wider, the bottom one casing). Being centred and
+/// square it reads the same under MI's facing rotation, so offsets are world offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeaconMember {
+    /// The offset `(x, y, z)` from the controller.
+    pub offset: [i32; 3],
+    /// What must stand there.
+    pub block: BeaconBlock,
+}
+
+/// Whether a vanilla metal block can fill a beacon shape's metal position (the
+/// `minecraft:beacon_base_blocks` tag at 26.3).
+pub fn is_beacon_metal(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:iron_block"
+            | "minecraft:gold_block"
+            | "minecraft:emerald_block"
+            | "minecraft:diamond_block"
+            | "minecraft:netherite_block"
+    )
+}
+
+/// A beacon shape's template for one registered index (`size = index + 1` layers of
+/// metal over a casing base: layer `l` is `(2l+3)^2` blocks at `y = -l-1`, its centre
+/// the pipe casing except on the bottom layer, which is casing throughout).
+pub fn beacon_shape(shape_index: usize) -> Vec<BeaconMember> {
+    let size = shape_index as i32 + 1;
+    let mut members = Vec::new();
+    for layer in 0..=size {
+        let y = -layer - 1;
+        let is_bottom = layer == size;
+        let layer_size = layer + 1;
+        for x in -layer_size..=layer_size {
+            for z in -layer_size..=layer_size {
+                let block = if is_bottom {
+                    BeaconBlock::Casing
+                } else if x == 0 && z == 0 {
+                    BeaconBlock::Pipe
+                } else {
+                    BeaconBlock::Metal
+                };
+                members.push(BeaconMember {
+                    offset: [x, y, z],
+                    block,
+                });
+            }
+        }
+    }
+    members
+}
+
+/// Whether the blocks `block_at` reports complete one beacon shape.
+pub fn beacon_shape_matches(
+    shape_index: usize,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> bool {
+    beacon_shape(shape_index).into_iter().all(|member| {
+        let pos = [
+            controller[0] + member.offset[0],
+            controller[1] + member.offset[1],
+            controller[2] + member.offset[2],
+        ];
+        let got = block_at(pos);
+        match member.block {
+            BeaconBlock::Casing => got.as_deref() == Some(BEACON_CASING_ID),
+            BeaconBlock::Pipe => got.as_deref() == Some(BEACON_PIPE_ID),
+            BeaconBlock::Metal => got.as_deref().is_some_and(is_beacon_metal),
+        }
+    })
+}
+
+/// The index of the first registered shape `block_at` completes, if any (the smallest
+/// first, as the crystallised GUI selection would find it; the shape a player builds
+/// is the one that matches).
+pub fn beacon_formed_shape(
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> Option<usize> {
+    (0..BEACON_SHAPE_COUNT).find(|&index| beacon_shape_matches(index, controller, block_at))
+}
+
+/// The effect range for a pyramid of `layers` metal layers (`rangeFunction`:
+/// `layers * 20 + 10`, so 30/50/70/90 for shapes 0-3; the guide's table agrees).
+pub const fn beacon_range(layers: i32) -> i32 {
+    layers * 20 + 10
+}
+
+/// How long an applied effect lasts on a player, in ticks (`tryApplyEffects`:
+/// `(9 + layers * 2) * 20`, so 220/260/300/340).
+pub const fn beacon_player_duration(layers: i32) -> i32 {
+    (9 + layers * 2) * 20
+}
+
+/// One effect a vanilla potion carries: its id, amplifier and duration in ticks
+/// (-1 is infinite, as vanilla spells it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeaconPotionEffect {
+    /// The effect id, namespaced.
+    pub id: &'static str,
+    /// The amplifier, from 0.
+    pub amplifier: i32,
+    /// The duration in ticks, -1 for infinite.
+    pub duration: i32,
+}
+
+/// One vanilla potion and the effects it carries (`Potions` at the pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeaconPotion {
+    /// The potion id, namespaced (`minecraft:potion_contents.potion`).
+    pub id: &'static str,
+    /// Its effects.
+    pub effects: &'static [BeaconPotionEffect],
+}
+
+/// The vanilla potions (`tools/gen_beacon_potions.py` regenerates these rows from the
+/// pin's own potion table; modded potions are not carried — see `notes.md`).
+pub const BEACON_POTIONS: &[BeaconPotion] = &[
+    // GENERATED_BEACON_BEGIN
+    BeaconPotion {
+        id: "minecraft:water",
+        effects: &[],
+    },
+    BeaconPotion {
+        id: "minecraft:mundane",
+        effects: &[],
+    },
+    BeaconPotion {
+        id: "minecraft:thick",
+        effects: &[],
+    },
+    BeaconPotion {
+        id: "minecraft:awkward",
+        effects: &[],
+    },
+    BeaconPotion {
+        id: "minecraft:night_vision",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:night_vision",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_night_vision",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:night_vision",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:invisibility",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:invisibility",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_invisibility",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:invisibility",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:leaping",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:jump_boost",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_leaping",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:jump_boost",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_leaping",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:jump_boost",
+            amplifier: 1,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:fire_resistance",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:fire_resistance",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_fire_resistance",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:fire_resistance",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:swiftness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:speed",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_swiftness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:speed",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_swiftness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:speed",
+            amplifier: 1,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:slowness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:slowness",
+            amplifier: 0,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_slowness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:slowness",
+            amplifier: 0,
+            duration: 4800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_slowness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:slowness",
+            amplifier: 3,
+            duration: 400,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:turtle_master",
+        effects: &[
+            BeaconPotionEffect {
+                id: "minecraft:slowness",
+                amplifier: 3,
+                duration: 400,
+            },
+            BeaconPotionEffect {
+                id: "minecraft:resistance",
+                amplifier: 2,
+                duration: 400,
+            },
+        ],
+    },
+    BeaconPotion {
+        id: "minecraft:long_turtle_master",
+        effects: &[
+            BeaconPotionEffect {
+                id: "minecraft:slowness",
+                amplifier: 3,
+                duration: 800,
+            },
+            BeaconPotionEffect {
+                id: "minecraft:resistance",
+                amplifier: 2,
+                duration: 800,
+            },
+        ],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_turtle_master",
+        effects: &[
+            BeaconPotionEffect {
+                id: "minecraft:slowness",
+                amplifier: 5,
+                duration: 400,
+            },
+            BeaconPotionEffect {
+                id: "minecraft:resistance",
+                amplifier: 3,
+                duration: 400,
+            },
+        ],
+    },
+    BeaconPotion {
+        id: "minecraft:water_breathing",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:water_breathing",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_water_breathing",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:water_breathing",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:healing",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:instant_health",
+            amplifier: 0,
+            duration: 1,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_healing",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:instant_health",
+            amplifier: 1,
+            duration: 1,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:harming",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:instant_damage",
+            amplifier: 0,
+            duration: 1,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_harming",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:instant_damage",
+            amplifier: 1,
+            duration: 1,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:poison",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:poison",
+            amplifier: 0,
+            duration: 900,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_poison",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:poison",
+            amplifier: 0,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_poison",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:poison",
+            amplifier: 1,
+            duration: 432,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:regeneration",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:regeneration",
+            amplifier: 0,
+            duration: 900,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_regeneration",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:regeneration",
+            amplifier: 0,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_regeneration",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:regeneration",
+            amplifier: 1,
+            duration: 450,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strength",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:strength",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_strength",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:strength",
+            amplifier: 0,
+            duration: 9600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:strong_strength",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:strength",
+            amplifier: 1,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:weakness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:weakness",
+            amplifier: 0,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_weakness",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:weakness",
+            amplifier: 0,
+            duration: 4800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:luck",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:luck",
+            amplifier: 0,
+            duration: 6000,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:slow_falling",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:slow_falling",
+            amplifier: 0,
+            duration: 1800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:long_slow_falling",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:slow_falling",
+            amplifier: 0,
+            duration: 4800,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:wind_charged",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:wind_charged",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:weaving",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:weaving",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:oozing",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:oozing",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    BeaconPotion {
+        id: "minecraft:infested",
+        effects: &[BeaconPotionEffect {
+            id: "minecraft:infested",
+            amplifier: 0,
+            duration: 3600,
+        }],
+    },
+    // GENERATED_BEACON_END
+];
+
+/// The vanilla potion with this id (bare and namespaced spellings both resolve), if
+/// the table holds it.
+pub fn beacon_potion(id: &str) -> Option<&'static BeaconPotion> {
+    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
+    BEACON_POTIONS
+        .iter()
+        .find(|potion| potion.id == format!("minecraft:{bare}"))
+}
+
+/// Whether an effect is instantaneous (`MobEffect.isInstantenous`, the pin's table
+/// marks `instant_health`, `instant_damage` and `saturation`): the beacon skips
+/// those (`calculateEffectResult`).
+pub fn is_beacon_instant_effect(id: &str) -> bool {
+    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
+    matches!(bare, "instant_health" | "instant_damage" | "saturation")
+}
+
+/// What a potion gives the beacon (`calculateEffectResult`): its non-instantous,
+/// non-blacklisted effects (this mod's `electric_beacon/blacklist` tag ships no file
+/// in the jar, so the blacklist is empty) and the run length in ticks — half the
+/// shortest effect's duration (`durationMultiplier` 0.5), an infinite effect counting
+/// as ten minutes. `None` when nothing usable remains or there are more than
+/// [`BEACON_MAX_EFFECTS`] effects, in which case the potion is not consumed.
+fn beacon_effects_of(potion: &BeaconPotion) -> Option<(Vec<(&'static str, i32)>, i32)> {
+    let mut effects: Vec<(&'static str, i32)> = Vec::new();
+    let mut ticks = 0;
+    for effect in potion.effects {
+        if is_beacon_instant_effect(effect.id) {
+            continue;
+        }
+        effects.push((effect.id, effect.amplifier));
+        let duration = if effect.duration < 0 {
+            BEACON_INFINITE_TICKS
+        } else {
+            effect.duration
+        };
+        if ticks == 0 || duration < ticks {
+            ticks = duration;
+        }
+    }
+    if effects.is_empty() || effects.len() > BEACON_MAX_EFFECTS {
+        return None;
+    }
+    // ceil(ticks * 0.5) for ticks >= 0.
+    Some((effects, (ticks + 1) / 2))
+}
+
+/// What a beacon's tick reads and writes outside its own state: whether its shape
+/// holds and the beam reaches the sky, the world time, the potion in its input slot
+/// and the emptied bottle's way out, and the players it applies effects to.
+pub trait BeaconPorts {
+    /// The matched shape index (`tick`'s `isShapeValid` and `getActiveShapeIndex`).
+    fn formed_index(&self) -> Option<usize>;
+    /// Whether the beam column above the controller is clear to the sky
+    /// (`BeaconBeamComponent.isActive`: no opaque block in the column).
+    fn beam_clear(&self) -> bool;
+    /// The world game time (`level.getGameTime()`), for the 80-tick application.
+    fn game_time(&self) -> i64;
+    /// The potion the input slot's stack names (`potion_contents.potion`), if it
+    /// names a potion the table holds.
+    fn potion(&self) -> Option<String>;
+    /// Takes one potion out of the input slot (`takeItemInput`).
+    fn take_potion(&mut self);
+    /// Whether a glass bottle fits the output slot (`putItemOutput`, simulated).
+    fn glass_room(&self) -> bool;
+    /// Puts one glass bottle in the output slot.
+    fn put_glass_bottle(&mut self);
+    /// Applies `effects` for `duration_ticks` to every player in range
+    /// (`tryApplyEffects`' 80-tick application).
+    fn apply_effects(&mut self, effects: &[(&'static str, i32)], duration_ticks: i32);
+}
+
+/// What one beacon tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BeaconTick {
+    /// Whether the tick consumed a potion.
+    pub consumed_potion: bool,
+    /// EU the tick consumed (its buffer drained by that much FE).
+    pub eu_used: i64,
+    /// Whether the tick applied its effects to the players in range.
+    pub applied: bool,
+    /// Whether the beacon counts active this tick (beam clear and the tick paid,
+    /// as upstream's `updateActive`).
+    pub active: bool,
+}
+
+/// A beacon's saved state: its buffer, its loaded effects and their tick budget
+/// (`beacon_effects`/`total_beacon_effect_ticks`/`remaining_beacon_effect_ticks`
+/// upstream, in this package's own spelling).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BeaconSaved {
+    pub energy: i32,
+    pub effects: Vec<(&'static str, i32)>,
+    pub total_ticks: i32,
+    pub remaining_ticks: i32,
+}
+
+/// What `/extended_industrialization info` prints for a beacon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeaconStatus {
+    pub energy: i32,
+    pub eu: i32,
+    pub formed: Option<usize>,
+    pub beam_clear: bool,
+    pub effects: Vec<(&'static str, i32)>,
+    pub remaining_ticks: i32,
+    pub total_ticks: i32,
+    pub eu_per_tick: i32,
+    pub range: i32,
+}
+
+/// An electric beacon's state: its FE buffer and the potion run it is working through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beacon {
+    pub energy: i32,
+    /// The loaded effects, as `(id, amplifier)` pairs.
+    pub effects: Vec<(&'static str, i32)>,
+    pub total_ticks: i32,
+    pub remaining_ticks: i32,
+}
+
+impl Beacon {
+    /// The beacon a saved state describes, clamped to what upstream can reach.
+    pub fn from_saved(saved: &BeaconSaved) -> Self {
+        let mut effects = saved.effects.clone();
+        effects.truncate(BEACON_MAX_EFFECTS);
+        Self {
+            energy: saved.energy.clamp(0, BEACON_BUFFER_FE),
+            effects,
+            total_ticks: saved.total_ticks.max(0),
+            remaining_ticks: saved.remaining_ticks.max(0),
+        }
+    }
+
+    /// The state to save back.
+    pub fn saved(&self) -> BeaconSaved {
+        BeaconSaved {
+            energy: self.energy,
+            effects: self.effects.clone(),
+            total_ticks: self.total_ticks,
+            remaining_ticks: self.remaining_ticks,
+        }
+    }
+
+    /// What `amount` FE more would leave in the buffer (the harness control's
+    /// arithmetic, as the other machines').
+    pub fn insert_fe(&self, amount: i32) -> i32 {
+        self.energy
+            .saturating_add(amount.max(0))
+            .clamp(0, BEACON_BUFFER_FE)
+    }
+
+    /// EU a tick at the current effects (`getEuCost`): 256 per effect.
+    pub fn eu_per_tick(&self) -> i32 {
+        BEACON_EU_PER_EFFECT * self.effects.len() as i32
+    }
+
+    /// What the readout says now.
+    pub fn status(&self, formed: Option<usize>, beam_clear: bool) -> BeaconStatus {
+        BeaconStatus {
+            energy: self.energy,
+            eu: self.energy / FE_PER_EU,
+            formed,
+            beam_clear,
+            effects: self.effects.clone(),
+            remaining_ticks: self.remaining_ticks,
+            total_ticks: self.total_ticks,
+            eu_per_tick: self.eu_per_tick(),
+            range: formed.map_or(0, |index| beacon_range(index as i32 + 1)),
+        }
+    }
+
+    /// `ElectricBeaconMachineBlockEntity.tick` with `BeaconEffectComponent`: with a
+    /// formed shape and a clear beam, consume a potion when the last run ends, pay
+    /// 256 EU per effect a tick out of the buffer (a partial payment is drained and
+    /// the tick counts unpaid), apply the effects to the players in range every 80
+    /// ticks for the layer's duration, and count the run down only on paid ticks.
+    /// The redstone control (default ignore) and the beam renderer are not ported.
+    pub fn tick(&mut self, ports: &mut dyn BeaconPorts) -> BeaconTick {
+        let mut tick = BeaconTick::default();
+        let Some(shape_index) = ports.formed_index() else {
+            return tick;
+        };
+        if !ports.beam_clear() {
+            return tick;
+        }
+        if self.remaining_ticks <= 0 {
+            let loaded = ports
+                .potion()
+                .and_then(|id| beacon_potion(&id).copied())
+                .and_then(|potion| beacon_effects_of(&potion));
+            match loaded {
+                Some((effects, ticks)) if ports.glass_room() => {
+                    ports.take_potion();
+                    ports.put_glass_bottle();
+                    self.effects = effects;
+                    self.total_ticks = ticks;
+                    self.remaining_ticks = ticks;
+                    tick.consumed_potion = true;
+                }
+                _ => {
+                    self.effects.clear();
+                    self.total_ticks = 0;
+                    self.remaining_ticks = 0;
+                }
+            }
+        }
+        let cost_eu = i64::from(self.eu_per_tick());
+        let cost_fe = cost_eu * i64::from(FE_PER_EU);
+        let available = i64::from(self.energy.max(0));
+        let drained = available.min(cost_fe);
+        self.energy -= drained as i32;
+        tick.eu_used = drained / i64::from(FE_PER_EU);
+        if drained != cost_fe {
+            return tick;
+        }
+        tick.active = true;
+        if !self.effects.is_empty() {
+            if ports.game_time() % BEACON_APPLY_INTERVAL_TICKS == 0 {
+                let layers = shape_index as i32 + 1;
+                ports.apply_effects(&self.effects, beacon_player_duration(layers));
+                tick.applied = true;
+            }
+            self.remaining_ticks -= 1;
+        }
+        tick
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11629,5 +12403,318 @@ mod tests {
         }
         assert_eq!(machine.active, None);
         assert_eq!(machine.energy, 2000);
+    }
+
+    // --- Slice 14: the electric beacon ---------------------------------------
+
+    /// A bench for the beacon: its shape and beam, the potion in its input slot, the
+    /// glass bottles it puts out, and every effect application it makes.
+    #[derive(Debug)]
+    struct BeaconBench {
+        formed: Option<usize>,
+        beam: bool,
+        time: i64,
+        potion: Option<String>,
+        bottles: i32,
+        applied: Vec<(Vec<(&'static str, i32)>, i32)>,
+    }
+
+    impl BeaconBench {
+        fn new(energy_potion: Option<&str>) -> Self {
+            Self {
+                formed: Some(0),
+                beam: true,
+                time: 100,
+                potion: energy_potion.map(str::to_owned),
+                bottles: 0,
+                applied: Vec::new(),
+            }
+        }
+    }
+
+    impl BeaconPorts for BeaconBench {
+        fn formed_index(&self) -> Option<usize> {
+            self.formed
+        }
+
+        fn beam_clear(&self) -> bool {
+            self.beam
+        }
+
+        fn game_time(&self) -> i64 {
+            self.time
+        }
+
+        fn potion(&self) -> Option<String> {
+            self.potion.clone()
+        }
+
+        fn take_potion(&mut self) {
+            self.potion = None;
+        }
+
+        fn glass_room(&self) -> bool {
+            true
+        }
+
+        fn put_glass_bottle(&mut self) {
+            self.bottles += 1;
+        }
+
+        fn apply_effects(&mut self, effects: &[(&'static str, i32)], duration_ticks: i32) {
+            self.applied.push((effects.to_vec(), duration_ticks));
+        }
+    }
+
+    #[test]
+    fn the_beacon_shapes_are_the_jars_pyramid() {
+        // ElectricBeaconMachineBlockEntity's static builder: four shapes, layer
+        // `layer` of size `index + 1` is a (2*layer+3)-wide square at y = -layer-1,
+        // the bottom layer steel casing (hatch-flagged upstream), the centre column
+        // pipe casing, everything else a beacon-base metal block.
+        let counts: Vec<usize> = (0..BEACON_SHAPE_COUNT)
+            .map(|i| beacon_shape(i).len())
+            .collect();
+        assert_eq!(counts, vec![34, 83, 164, 285]);
+        let shape = beacon_shape(0);
+        let at = |offset: [i32; 3]| {
+            shape
+                .iter()
+                .find(|member| member.offset == offset)
+                .map(|member| member.block)
+        };
+        assert_eq!(at([0, -1, 0]), Some(BeaconBlock::Pipe));
+        assert_eq!(at([1, -1, 1]), Some(BeaconBlock::Metal));
+        assert_eq!(at([-1, -1, -1]), Some(BeaconBlock::Metal));
+        assert_eq!(at([0, -2, 0]), Some(BeaconBlock::Casing));
+        assert_eq!(at([2, -2, -2]), Some(BeaconBlock::Casing));
+        assert_eq!(at([2, -1, 0]), None, "the top layer is only 3x3");
+        assert_eq!(BEACON_ID, "extended_industrialization:electric_beacon");
+        assert_eq!(BEACON_BUFFER_FE, 32_000, "one LV buffer on the controller");
+        assert_eq!(BEACON_EU_PER_EFFECT, 256);
+    }
+
+    #[test]
+    fn a_complete_beacon_shape_matches_and_a_wrong_block_breaks_it() {
+        let controller = [10, 104, 10];
+        let mut world: std::collections::HashMap<[i32; 3], String> =
+            std::collections::HashMap::new();
+        for member in beacon_shape(0) {
+            let id = match member.block {
+                BeaconBlock::Casing => "extended_industrialization:steel_machine_casing",
+                BeaconBlock::Pipe => "extended_industrialization:steel_machine_casing_pipe",
+                BeaconBlock::Metal => "minecraft:iron_block",
+            };
+            let pos = [
+                controller[0] + member.offset[0],
+                controller[1] + member.offset[1],
+                controller[2] + member.offset[2],
+            ];
+            world.insert(pos, id.to_owned());
+        }
+        let read = |pos: [i32; 3], world: &std::collections::HashMap<[i32; 3], String>| {
+            world.get(&pos).cloned()
+        };
+        assert_eq!(
+            beacon_formed_shape(controller, &|pos| read(pos, &world)),
+            Some(0)
+        );
+        // Every beacon-base metal counts (the 26.3 `beacon_base_blocks` tag).
+        world.insert([11, 103, 11], "minecraft:gold_block".to_owned());
+        assert_eq!(
+            beacon_formed_shape(controller, &|pos| read(pos, &world)),
+            Some(0)
+        );
+        // One wrong block in the casing layer breaks the shape.
+        world.insert([12, 102, 10], "minecraft:stone".to_owned());
+        assert_eq!(
+            beacon_formed_shape(controller, &|pos| read(pos, &world)),
+            None
+        );
+        assert!(is_beacon_metal("minecraft:netherite_block"));
+        assert!(!is_beacon_metal("minecraft:iron_bars"));
+    }
+
+    #[test]
+    fn the_beacon_range_and_player_duration_follow_the_layers() {
+        // rangeFunction (layers * 20) + 10; the applied duration (9 + layers * 2) * 20,
+        // layers being the shape index + 1 (`tick` passes `getActiveShapeIndex() + 1`).
+        for (index, range, duration) in [(0, 30, 220), (1, 50, 260), (2, 70, 300), (3, 90, 340)] {
+            let layers = index + 1;
+            assert_eq!(beacon_range(layers), range, "shape {index}");
+            assert_eq!(beacon_player_duration(layers), duration, "shape {index}");
+        }
+        assert_eq!(BEACON_APPLY_INTERVAL_TICKS, 80, "every 4 * 20 ticks");
+    }
+
+    #[test]
+    fn a_powered_beacon_consumes_one_potion_and_pays_256_eu_per_effect() {
+        // One effect: 256 EU a tick. The potion is taken and a glass bottle put out on
+        // the tick the run starts; the effect lands on players only on the 80-tick
+        // boundary, for the layer's duration, and that tick's payment decrements the
+        // remaining ticks.
+        let mut bench = BeaconBench::new(Some("minecraft:swiftness"));
+        let mut beacon = Beacon::from_saved(&BeaconSaved {
+            energy: 2_560,
+            ..BeaconSaved::default()
+        });
+        let tick = beacon.tick(&mut bench);
+        assert!(tick.consumed_potion);
+        assert!(tick.active);
+        assert!(!tick.applied, "t=100 is no 80-tick boundary");
+        assert_eq!(tick.eu_used, 256);
+        assert_eq!(beacon.energy, 0, "one cycle's FE spent to 0");
+        assert_eq!(beacon.effects, vec![("minecraft:speed", 0)]);
+        assert_eq!(
+            beacon.total_ticks, 1_800,
+            "3600 halved (the 0.5 multiplier)"
+        );
+        assert_eq!(beacon.remaining_ticks, 1_799, "the paid tick decrements");
+        assert_eq!(bench.bottles, 1, "the empty bottle comes back out");
+        assert_eq!(bench.potion, None, "the potion was taken");
+        assert!(bench.applied.is_empty());
+        // The next payment, on a boundary tick, applies the effect for 220 ticks.
+        bench.time = 160;
+        beacon.energy = beacon.insert_fe(2_560);
+        let tick = beacon.tick(&mut bench);
+        assert!(!tick.consumed_potion, "the run is already fed");
+        assert!(tick.applied);
+        assert_eq!(beacon.energy, 0);
+        assert_eq!(beacon.remaining_ticks, 1_798);
+        assert_eq!(
+            bench.applied,
+            vec![(vec![("minecraft:speed", 0)], 220)],
+            "shape 0 is one layer: (9 + 2) * 20 ticks on the player"
+        );
+    }
+
+    #[test]
+    fn an_unpowered_beacon_takes_the_potion_but_spends_and_applies_nothing() {
+        // Upstream's tick order: consume the potion first, then try to pay. With no FE
+        // the potion is gone and the effect set, but nothing is spent, nothing is
+        // applied and the remaining ticks do not run down.
+        let mut bench = BeaconBench::new(Some("minecraft:swiftness"));
+        bench.time = 160;
+        let mut beacon = Beacon::from_saved(&BeaconSaved::default());
+        let tick = beacon.tick(&mut bench);
+        assert!(tick.consumed_potion);
+        assert!(!tick.active);
+        assert!(!tick.applied);
+        assert_eq!(tick.eu_used, 0);
+        assert_eq!(beacon.energy, 0);
+        assert_eq!(
+            beacon.remaining_ticks, 1_800,
+            "unpaid ticks do not count down"
+        );
+        assert!(bench.applied.is_empty());
+        // A half payment is drained and still applies nothing (upstream consumes what
+        // it can and only counts the tick paid when the full cost landed).
+        beacon.energy = beacon.insert_fe(1_280);
+        let tick = beacon.tick(&mut bench);
+        assert_eq!(tick.eu_used, 128, "the partial payment was taken");
+        assert_eq!(beacon.energy, 0);
+        assert!(!tick.applied);
+        assert_eq!(beacon.remaining_ticks, 1_800);
+    }
+
+    #[test]
+    fn a_blocked_or_unformed_beacon_takes_spends_and_applies_nothing() {
+        // No shape, or a beam that does not reach the sky: the tick does nothing at
+        // all (the potion is not even looked at).
+        for bench in [
+            BeaconBench {
+                beam: false,
+                ..BeaconBench::new(Some("minecraft:swiftness"))
+            },
+            BeaconBench {
+                formed: None,
+                ..BeaconBench::new(Some("minecraft:swiftness"))
+            },
+        ] {
+            let mut bench = bench;
+            let energy_before = 2_560;
+            let mut beacon = Beacon::from_saved(&BeaconSaved {
+                energy: energy_before,
+                ..BeaconSaved::default()
+            });
+            let tick = beacon.tick(&mut bench);
+            assert!(!tick.active && !tick.consumed_potion && !tick.applied);
+            assert_eq!(beacon.energy, energy_before, "nothing spent");
+            assert_eq!(bench.bottles, 0);
+            assert_eq!(bench.potion.as_deref(), Some("minecraft:swiftness"));
+            assert!(bench.applied.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_beacon_refuses_water_and_instant_potions_and_charges_per_effect() {
+        // Water carries no effects and healing only an instantaneous one: neither is
+        // consumed (`BeaconEffectComponent.calculateEffectResult` filters both out).
+        for potion in ["minecraft:water", "minecraft:healing", "minecraft:awkward"] {
+            let mut bench = BeaconBench::new(Some(potion));
+            let mut beacon = Beacon::from_saved(&BeaconSaved {
+                energy: 5_120,
+                ..BeaconSaved::default()
+            });
+            let tick = beacon.tick(&mut bench);
+            assert!(!tick.consumed_potion, "{potion} must not be taken");
+            assert_eq!(beacon.energy, 5_120, "no effects, no cost");
+            assert_eq!(bench.bottles, 0);
+        }
+        // Turtle master carries two effects: 512 EU a tick, and its run lasts half its
+        // shortest effect (400 ticks -> 200).
+        let mut bench = BeaconBench::new(Some("minecraft:turtle_master"));
+        let mut beacon = Beacon::from_saved(&BeaconSaved {
+            energy: 5_120,
+            ..BeaconSaved::default()
+        });
+        let tick = beacon.tick(&mut bench);
+        assert!(tick.consumed_potion);
+        assert_eq!(tick.eu_used, 512, "256 EU per effect");
+        assert_eq!(beacon.energy, 0);
+        assert_eq!(
+            beacon.effects,
+            vec![("minecraft:slowness", 3), ("minecraft:resistance", 2)]
+        );
+        assert_eq!(beacon.total_ticks, 200, "ceil(400 * 0.5)");
+    }
+
+    #[test]
+    fn the_potion_table_holds_the_pins_vanilla_potions() {
+        // Generated from the pin's own vanilla potion table
+        // (`horizon-client-core/src/potions.rs` `POTIONS`), effects and durations.
+        assert_eq!(BEACON_POTIONS.len(), 46);
+        let swiftness = beacon_potion("minecraft:swiftness").expect("swiftness");
+        assert_eq!(swiftness.effects.len(), 1);
+        assert_eq!(swiftness.effects[0].id, "minecraft:speed");
+        assert_eq!(swiftness.effects[0].amplifier, 0);
+        assert_eq!(swiftness.effects[0].duration, 3_600);
+        let strong = beacon_potion("strong_poison").expect("bare ids resolve too");
+        assert_eq!(strong.effects[0].duration, 432);
+        assert_eq!(strong.effects[0].amplifier, 1);
+        assert!(beacon_potion("minecraft:no_such_potion").is_none());
+        assert!(is_beacon_instant_effect("minecraft:instant_health"));
+        assert!(!is_beacon_instant_effect("minecraft:speed"));
+    }
+
+    #[test]
+    fn a_beacons_saved_state_round_trips_and_clamps() {
+        let beacon = Beacon::from_saved(&BeaconSaved {
+            energy: 99_999,
+            effects: vec![("minecraft:speed", 1)],
+            total_ticks: 900,
+            remaining_ticks: 450,
+        });
+        assert_eq!(beacon.energy, BEACON_BUFFER_FE, "clamped to the buffer");
+        let saved = beacon.saved();
+        assert_eq!(saved.energy, BEACON_BUFFER_FE);
+        assert_eq!(saved.effects, vec![("minecraft:speed", 1)]);
+        assert_eq!(saved.total_ticks, 900);
+        assert_eq!(saved.remaining_ticks, 450);
+        assert_eq!(beacon.eu_per_tick(), 256);
+        assert_eq!(
+            Beacon::from_saved(&BeaconSaved::default()).effects,
+            Vec::new()
+        );
     }
 }

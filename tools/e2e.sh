@@ -115,6 +115,18 @@
 # does not form, spends nothing and takes nothing until the block goes in.
 # SELFTEST=processing_array flips the filled-bottle assertion.
 #
+# Electric beacon (slice 14): the pyramid multiblock — a 3x3 metal layer (pipe casing
+# at its centre) over a 5x5 steel-casing base at the smallest shape, controller on top.
+# Formed with a clear beam it consumes a potion (the emptied bottle comes back out) and
+# pays 256 EU a tick per effect, applying the effect to the players in range (30 at one
+# layer) every 80 ticks. One LV buffer holds 12 paid ticks at 256 EU/t — less than the
+# 80-tick application interval — so the buffer is kept filled until a boundary is paid,
+# then left to spend to 0: the player reads minecraft:speed back through `ctl effects`
+# with the applying fill parsed 32000 -> 0. Controls: a missing metal block (no
+# shape), a stone over the beam (no beam), no FE at all (the potion is taken upstream's
+# way but nothing is spent, applied or counted down), and a player 40 blocks out (the
+# beacon pays and applies to nobody). SELFTEST=beacon flips the applied-effect assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -291,6 +303,12 @@ farmer_water_of() { sed -nE 's/.*water ([0-9]+) mB of minecraft:water.*/\1/p' <<
 batch_shape_of() { sed -nE 's/.*shape ([0-9-]+),.*/\1/p' <<<"$1"; }
 # batch_of LINE: the active run's batch multiplier.
 batch_of() { sed -nE 's/.*batch ([0-9]+),.*/\1/p' <<<"$1"; }
+# beacon_beam_of LINE: whether the beacon's beam column is clear.
+beacon_beam_of() { sed -nE 's/.*beam (yes|no),.*/\1/p' <<<"$1"; }
+# beacon_remaining_of LINE: the loaded potion run's remaining ticks.
+beacon_remaining_of() { sed -nE 's/.*remaining ([0-9]+)\/[0-9]+,.*/\1/p' <<<"$1"; }
+# beacon_total_of LINE: the loaded potion run's total ticks.
+beacon_total_of() { sed -nE 's/.*remaining [0-9]+\/([0-9]+),.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -396,7 +414,8 @@ control() {
               extended_industrialization:large_electric_furnace \
               extended_industrialization:large_steam_macerator \
               extended_industrialization:large_electric_macerator \
-              extended_industrialization:processing_array; do
+              extended_industrialization:processing_array \
+              extended_industrialization:electric_beacon; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -2282,7 +2301,208 @@ echo "  processing array after the product was taken out: $line"
 [ "$(slot_of "$line" 2)" = empty ] || fail "the filled bottle did not leave through the container: $line"
 echo "  the filled bottle left through the container capability"
 
+echo "== the electric beacon: the documented pyramid forms, and one cycle's FE applies its potion =="
+# The smallest registered shape (one metal layer): a 5x5 steel-casing base at y=102, a
+# 3x3 beacon-metal layer at y=103 with pipe casing at its centre, the controller on top
+# at y=104. The shape is centred and square, so it reads the same from any facing.
+ctl command "fill 54 100 10 62 100 18 minecraft:stone" >/dev/null
+ctl command "fill 56 102 12 60 102 16 extended_industrialization:steel_machine_casing" >/dev/null
+ctl command "fill 57 103 13 59 103 15 minecraft:iron_block" >/dev/null
+ctl command "setblock 58 103 14 extended_industrialization:steel_machine_casing_pipe" >/dev/null
+# The mis-shape: one metal block of the top layer is missing.
+ctl command "setblock 59 103 15 minecraft:air" >/dev/null
+EB=extended_industrialization:electric_beacon
+EBX=58; EBY=104; EBZ=14
+ctl tp "$EBX.5" 101 "$((EBZ + 4)).5" >/dev/null
+ctl wait 8
+ctl command "setblock $EBX $EBY $EBZ $EB[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$EBX" "$EBY" "$EBZ" | jq -r '.name // .block // empty')
+echo "  block($EBX,$EBY,$EBZ) = $got"
+[ "$got" = "$EB" ] || fail "expected $EB at $EBX,$EBY,$EBZ, got '$got'"
+put_slot "$EBX" "$EBY" "$EBZ" 0 'minecraft:potion[minecraft:potion_contents={potion:"minecraft:swiftness"}]'
+say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 32000 FE.")
+echo "  energy: $REPLY"
+ctl effect clear >/dev/null
+ctl wait 4
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  mis-shaped electric beacon: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "a beacon missing a metal block formed: $line"
+ctl wait 45
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  mis-shaped beacon after 45 ticks: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "the mis-shaped beacon formed in 45 ticks: $line"
+[ "$(energy_of "$line")" = 32000 ] || fail "the mis-shaped beacon spent FE: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:potion(minecraft:swiftness) x1" ] \
+    || fail "the mis-shaped beacon took the potion: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the mis-shaped beacon ran a potion: $line"
+echo "  the mis-shaped control spent nothing, took nothing and ran nothing"
+# Drain the buffer while still mis-shaped, and put the beam stone in place before the
+# shape completes: a formed beacon with a clear beam and FE pays at once, so the
+# blocked-beam control must be read with the stone already over it.
+say "extended_industrialization energy 0 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl command "setblock 58 105 14 minecraft:stone" >/dev/null
+# Complete the shape: the documented (smallest) shape forms at index 0, range 30.
+ctl command "setblock 59 103 15 minecraft:iron_block" >/dev/null
+ctl wait 8
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  completed electric beacon under a stone: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the completed beacon shape did not form: $line"
+[ "$(batch_shape_of "$line")" = 0 ] || fail "the beacon matched the wrong shape: $line"
+[ "$(beacon_beam_of "$line")" = no ] || fail "a beacon with a stone over it read a clear beam: $line"
+ctl wait 45
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  beam-blocked beacon after 45 ticks: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "the beam-blocked beacon spent FE: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:potion(minecraft:swiftness) x1" ] \
+    || fail "the beam-blocked beacon took the potion: $line"
+# Fully powered behind the stone: still nothing spent, taken or applied.
+say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 32000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  powered beam-blocked beacon after 45 ticks: $line"
+[ "$(beacon_beam_of "$line")" = no ] || fail "the powered beacon read a clear beam: $line"
+[ "$(energy_of "$line")" = 32000 ] || fail "the beam-blocked beacon spent FE: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:potion(minecraft:swiftness) x1" ] \
+    || fail "the powered beam-blocked beacon took the potion: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the beam-blocked beacon ran a potion: $line"
+echo "  the blocked-beam control spent nothing, took nothing and applied nothing"
+# Back to empty while still blocked, so unblocking starts the unpowered control with
+# no paid tick ever banked (remaining == total is then exact).
+say "extended_industrialization energy 0 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl command "setblock 58 105 14 minecraft:air" >/dev/null
+ctl wait 8
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  unblocked beacon: $line"
+[ "$(beacon_beam_of "$line")" = yes ] || fail "the unblocked beacon's beam did not read clear: $line"
+# The unpowered control: beam clear, shape formed, buffer empty. Upstream takes the
+# potion before asking for EU, so the run loads (1800 ticks) but nothing is spent,
+# applied or counted down.
+say "extended_industrialization energy 0 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  unpowered beacon after 45 ticks: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "the unpowered beacon spent FE: $line"
+[ "$(beacon_remaining_of "$line")" = "$(beacon_total_of "$line")" ] \
+    || fail "the unpowered beacon's run counted down: $line"
+[ -n "$(beacon_total_of "$line")" ] && [ "$(beacon_total_of "$line")" != 0 ] \
+    || fail "the unpowered beacon never loaded the potion run: $line"
+EFF=$(ctl effects)
+echo "  player effects (unpowered): $EFF"
+case "$EFF" in
+    *speed*) fail "the unpowered beacon applied speed to the player: $EFF" ;;
+esac
+echo "  the unpowered control spent and applied nothing"
+# The powered run: the effect lands only on an 80-tick boundary the beacon pays for,
+# and one LV buffer holds just 12 paid ticks at 256 EU/t, so keep the buffer filled
+# until an application boundary is paid (then stop topping up and let that fill spend
+# to 0). Two red legs measured why the one-top-at-a-time form cannot be the harness:
+# a fixed-period top-up phase-locked off the boundary and a t=-stepped one missed it
+# under command latency (`e2e-0.1.13-default-red-phase{,2}.log`, remaining 1760/1800).
+EB_DONE=0
+EFF=
+EB_FILL=0
+for _ in $(seq 1 60); do
+    line=$(info "$EBX" "$EBY" "$EBZ")
+    if [ "$(energy_of "$line")" = 0 ]; then
+        say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
+        REPLY=$(wait_chat "Energy set to 32000 FE.")
+        EB_FILL=32000
+    fi
+    ctl wait 4
+    EFF=$(ctl effects)
+    case "$EFF" in
+        *speed*) EB_DONE=1; break ;;
+    esac
+done
+# Let the applying fill spend out: no more top-ups, the buffer drains 2560 a paid tick.
+for _ in $(seq 1 25); do
+    line=$(info "$EBX" "$EBY" "$EBZ")
+    [ "$(energy_of "$line")" = 0 ] && break
+    ctl wait 4
+done
+EFF=$(ctl effects)
+echo "  after the powered run: $line"
+echo "  player effects: $EFF"
+if [ "$SELFTEST" = beacon ]; then
+    [ "$EB_DONE" = 0 ] \
+        || fail "SELFTEST: the beacon applied minecraft:speed to the player and its fill spent to 0, so the assertion is alive"
+fi
+[ "$EB_DONE" = 1 ] || fail "the beacon applied no effect to the player in range: $line"
+[ "$EB_FILL" = 32000 ] || fail "the applying run never filled the buffer: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the applying fill did not spend to 0: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the potion was not consumed: $line"
+[ "$(slot_of "$line" 1)" = "minecraft:glass_bottle x1" ] \
+    || fail "the emptied bottle did not come back out: $line"
+case "$EFF" in
+    *speed*) ;;
+    *) fail "the player's effects do not name speed: $EFF" ;;
+esac
+echo "  the applying fill spent to 0 and minecraft:speed read back on the player (parsed FE 32000 -> 0, slot 1 = minecraft:glass_bottle x1)"
+# The out-of-range control: 40 blocks east is past the 30-block range. The beacon keeps
+# paying across a full application boundary and applies to nobody. First the applied
+# effect must actually be gone (a bare clear left it ageing in the 0.1.13 red leg:
+# duration 212 -> 145 across the out-of-range run, `e2e-0.1.13-default-red-residual.log`).
+ctl effect clear >/dev/null
+ctl wait 4
+for _ in $(seq 1 30); do
+    EFF=$(ctl effects)
+    case "$EFF" in
+        *speed*) ctl effect clear >/dev/null; ctl wait 10 ;;
+        *) break ;;
+    esac
+done
+EFF=$(ctl effects)
+echo "  player effects before the out-of-range run: $EFF"
+case "$EFF" in
+    *speed*) fail "the applied speed never cleared before the out-of-range control: $EFF" ;;
+esac
+ctl command "fill 94 100 10 102 100 18 minecraft:stone" >/dev/null
+# The vanilla console tp, not `ctl tp`: slice 11 measured `ctl tp` leaving the player
+# at the previous site when the destination chunk had unloaded (the 0.1.13 red leg
+# `e2e-0.1.13-default-red-tp.log` re-applied speed to a player `ctl tp` never moved).
+ctl command "tp @s 98.5 101 14.5" >/dev/null
+ctl wait 8
+PX=$(ctl state | jq -r '.player.position[0] // 0')
+echo "  player x after the out-of-range tp: $PX"
+awk -v x="$PX" 'BEGIN { exit !(x > 90) }' \
+    || fail "the player is not out of the beacon's range after the tp (x=$PX)"
+for _ in 1 2 3 4 5 6; do
+    say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
+    REPLY=$(wait_chat "Energy set to 32000 FE.")
+    ctl wait 15
+done
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  beacon after the out-of-range run: $line"
+EFF=$(ctl effects)
+echo "  player effects (out of range): $EFF"
+case "$EFF" in
+    *speed*) fail "the beacon applied speed to a player 40 blocks out: $EFF" ;;
+esac
+[ "$(energy_of "$line")" = 0 ] || fail "the beacon did not keep paying with the player out of range: $line"
+echo "  the out-of-range control paid across a boundary and applied nothing"
+put_slot "$EBX" "$EBY" "$EBZ" 1 minecraft:air
+ctl wait 6
+line=$(info "$EBX" "$EBY" "$EBZ")
+echo "  beacon after the bottle was taken out: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the emptied bottle did not leave through the container: $line"
+echo "  the emptied bottle left through the container capability"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
+# Terrain grass grew into the sight line to the beacon (the 0.1.13 red leg
+# `e2e-0.1.13-default-red-grass.log`: short_grass at [58,105,15] in the way).
+ctl command "fill 57 105 13 59 106 15 minecraft:air" >/dev/null
+ctl wait 4
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
 ctl tp 0.5 100 3.5 >/dev/null
@@ -2422,7 +2642,7 @@ jq -e --arg id "extended_industrialization:steam_farmer" \
 echo "  each farmer's loot table dropped one of its own item"
 for pair in "$LSFX:$LSFZ:large_steam_furnace" "$LEFX:$LEFZ:large_electric_furnace" \
             "$LEMX:$LEMZ:large_electric_macerator" "$LSMX:$LSMZ:large_steam_macerator" \
-            "$PAX:$PAZ:processing_array"; do
+            "$PAX:$PAZ:processing_array" "$EBX:$EBZ:electric_beacon"; do
     bx=${pair%%:*}; rest=${pair#*:}; bz=${rest%%:*}; bid=${rest#*:}
     ctl command "setblock $bx 103 $((bz + 2)) minecraft:stone" >/dev/null
     ctl command "tp @s $bx.5 104 $((bz + 2)).5" >/dev/null
@@ -2443,4 +2663,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

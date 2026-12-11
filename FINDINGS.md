@@ -337,3 +337,39 @@ tanks, recipe slots and the LV buffer sit on the controller in place of the shap
 slot and shape selection, upgrades/redstone/overdrive (the slot panel the array re-registers
 when upgrades are disallowed) and the bending/alloy families (not ported in this package at
 all) are recorded deviations/gates below.
+
+## Slice 14 — the electric beacon (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the
+`electric_beacon` blockstate/model/loot table, its `electric_beacon` texture, the
+craft/assembler recipes, the guide) and the tag source (`EIMachines.java:216-225`,
+`ElectricBeaconMachineBlockEntity.java`, `ElectricBeaconShapeMatcher.java`,
+`BeaconBeamComponent.java`, `BeaconEffectComponent.java`, `EIConfig`-free constants in the
+two components; the vanilla potion table in the pin's own
+`horizon-client-core/src/potions.rs`):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("electric_beacon", …, ElectricBeaconMachineBlockEntity::new)` with `ElectricBeaconMachineBlock` (render shape MODEL), `lightLevel 15`, `noOcclusion`, item rarity RARE; a `BasicMultiblockMachineBlockEntity` — **not** a single-block machine (the slice brief's "single-family block" pointer corrected by the artefact) | `EIMachines.java:216-225`; `ElectricBeaconMachineBlock.java` |
+| shapes | **four** pyramid templates (`MAX_LAYERS` 4): for index `i`, `size = i + 1`, layers `layer = 0..=size` at `y = -layer-1`, each a `(2*layer+3)^2` square centred on the controller column (3x3 at the top, one wider a layer) — 34 / 83 / 164 / 285 members | `ElectricBeaconMachineBlockEntity` static builder:289-321 |
+| members | bottom layer (`layer == size`): MI `steel_machine_casing` with `ENERGY_INPUT + ITEM_INPUT + ITEM_OUTPUT` hatch flags; other layers: centre column MI `steel_machine_casing_pipe`, everything else a `beacon_base_blocks`-tag metal (`SimpleMember.forBlockTag(Blocks.IRON_BLOCK, …)`) | the static builder |
+| beam | `BeaconBeamComponent.calculateBeamSections`: from `controllerPos.above()` to the WORLD_SURFACE heightmap; a block with no beacon colour multiplier and light-blocking ≥ 15 (not bedrock) empties the sections — the beacon is inactive. Coloured blocks tint sections (renderer) | `BeaconBeamComponent.java:51-97` |
+| tick | shape valid + redstone allows + beam active: `effect.tryConsumePotion(inventory)` **first**, then `consumeEu(getEuCost())` over the matched energy hatches; `active = eu == euCost` (a partial payment is drained and the tick does not count) | `ElectricBeaconMachineBlockEntity.tick:200-249` |
+| EU cost | `getEuCostPerEffect() = 256`, cost = 256 × active effects **a tick**; the guide: "256 EU/t per effect" (a speed potion lasts 4 minutes for 256 EU/t, turtle master 20 s at 512) | `:136-144`; jar guide `machines/beacon.md` |
+| potion rule | input stack carrying `potion_contents` with effects: skip instantaneous and `electric_beacon/blacklist`-tagged effects (the jar ships **no** blacklist tag file, so the blacklist is empty); 1..3 effects (`MAX_EFFECTS`, though the comment says no larger than 6); run ticks = `ceil(minDuration * 0.5)` (infinite = 10 min); take one potion, put one glass bottle out | `BeaconEffectComponent.java:76-211` |
+| application | every `gameTime % (4 * 20) == 0` tick while paid: players in `AABB(controller).inflate(range).expandTowards(0, height, 0)`, `range = layers * 20 + 10` (30/50/70/90, `layers = shapeIndex + 1`), each effect `(effect, (9 + layers*2) * 20 ticks, amplifier, ambient, visible)`; `remainingEffectTicks` decrements only on paid ticks with effects loaded | `:100-123`; guide table |
+| full netherite | an advancement trigger when the largest shape's iron positions are all netherite (not carried) | `:171-198` |
+| recipes (own block) | craft (advanced machine casing, emerald plates, glass, nether star, pump, steel large plate) and assembler rows naming MI components — not carried, as for slices 1–13; the creative tab is the entry point | jar data `recipe/machines/electric_beacon/` |
+
+At the pin every input the ported half names is carryable on the farmers'/slice-11
+discipline: the shape is a pure runtime rule over block reads (fresh match per tick; the
+square centred pyramid reads the same under MI's facing rotation, so offsets are world
+offsets); the beam's opaque-column test is the pin's sky read one above the controller
+(coloured glass passes light in both — the tinted sections and the beam renderer are not
+ported); applying an effect is `LivingRef::add_effect` with an `ActiveEffect` (ambient,
+visible, icon), the targets the level's entities in the inflated box filtered to players;
+the potion rule reads `potion_contents.potion` off the input stack against the generated
+vanilla table. Slots and the LV buffer sit on the controller in place of the shape's
+hatches (deviation 35) — no `blocked(<symbol>)` was needed. Upstream's hatch blocks, the
+GUI shape/effects view, the redstone control, the advancement trigger, sounds and the
+beam renderer are recorded deviations below.

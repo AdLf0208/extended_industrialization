@@ -9,7 +9,7 @@
 use std::array;
 
 use mod_api::{
-    self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
+    self, ActiveEffect, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, BlockUpdateFlags, Command,
     CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction, ENERGY,
     FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, Identifier,
@@ -19,19 +19,21 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    ARRAY_MACHINE_ID, ArrayFamily, ArrayMachine, ArraySaved, BATCH_STEAM_TANK_MB, BEEHIVE_IDS,
-    BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved, BatchTier, Boiler, BoilerPorts, BoilerSpec,
-    BoilerTier, Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, COMPOSTED_MANURE, Calcification,
-    Canning, CellInSlot, CellSpec, Composter, ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE,
+    ARRAY_MACHINE_ID, ArrayFamily, ArrayMachine, ArraySaved, BATCH_STEAM_TANK_MB, BEACON_BUFFER_FE,
+    BEACON_ID, BEACON_POTIONS, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
+    BatchTier, Beacon, BeaconPorts, BeaconSaved, Boiler, BoilerPorts, BoilerSpec, BoilerTier,
+    Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, COMPOSTED_MANURE, Calcification, Canning,
+    CellInSlot, CellSpec, Composter, ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE,
     EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest,
-    FarmerHarvestKind, FarmerPorts, FarmerTier, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec,
-    MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
-    SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status,
-    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
+    FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK,
+    ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec,
+    PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved,
+    Sky, Status, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
     TANK_CAPACITY_MB, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
-    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, boiler,
-    brewery_recipe_id, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
-    farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
+    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
+    beacon_potion, beacon_range, boiler, brewery_recipe_id, composter_recipe_id, farmer_can_plant,
+    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel,
+    recipe, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -110,6 +112,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
         declare_batch(r, tier);
     }
     declare_array(r);
+    declare_beacon(r);
 }
 
 /// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
@@ -3179,6 +3182,352 @@ fn array_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<
 }
 
 // ---------------------------------------------------------------------------
+// The electric beacon (slice 14)
+// ---------------------------------------------------------------------------
+
+/// The beacon's slots: the potion input ahead of the emptied bottle's output slot.
+const BEACON_SLOTS: usize = 2;
+
+/// The electric beacon (`EIMachines.java:216`): its own block entity type and Part, one
+/// input slot for the potion it consumes and one output slot for the emptied bottle,
+/// and the LV insert-only buffer. Upstream these slots and the energy arrive through
+/// the `ITEM_INPUT`/`ITEM_OUTPUT`/`ENERGY_INPUT` hatches matched into the casing
+/// layer; this port declares them on the controller, as the farmers and batch
+/// machines do (see `notes.md`). It has no tanks upstream, and declares none.
+fn declare_beacon(r: &mut dyn Registrar) {
+    let block = r.block_key(BEACON_ID);
+    let kind = r
+        .block_entity_type("electric_beacon_block_entity")
+        .blocks(&["electric_beacon"])
+        .build();
+    let _ = r.block_entity_part(&kind, BeaconPart);
+    r.block_container(&block, beacon_container());
+    r.block_energy(&block, beacon_battery());
+}
+
+/// The beacon's container: the potion input (slot 0) and the bottle output (slot 1),
+/// every face reaching each, so a hopper feeds potions in and takes bottles out.
+pub(crate) fn beacon_container() -> ModContainer {
+    let all: Vec<usize> = (0..BEACON_SLOTS).collect();
+    ModContainer {
+        slots: BEACON_SLOTS,
+        faces: array::from_fn(|_| all.clone()),
+        inputs: vec![0],
+        outputs: vec![1],
+        menu: None,
+    }
+}
+
+/// The beacon's buffer: the LV machines' 32,000 FE, insertable on every face and
+/// drained by nothing through the capability (upstream's energy hatches feed it in).
+pub(crate) fn beacon_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: BEACON_BUFFER_FE,
+        max_insert: BEACON_BUFFER_FE,
+        max_extract: 0,
+        insert_faces: [true; 6],
+        extract_faces: [false; 6],
+    }
+}
+
+/// The static id of a saved beacon effect, recovered from the generated potion table
+/// (an effect no vanilla potion carries does not survive a reload here; see
+/// `notes.md`). Saved effects are `id:amplifier` pairs joined by commas.
+fn beacon_effect_static(id: &str) -> Option<&'static str> {
+    BEACON_POTIONS
+        .iter()
+        .flat_map(|potion| potion.effects.iter().map(|effect| effect.id))
+        .find(|known| *known == id)
+}
+
+fn beacon_state(nbt: &Compound) -> BeaconSaved {
+    let effects = match nbt.get(&"beaconEffects".into()) {
+        Some(Tag::String(value)) => value
+            .to_string_lossy()
+            .split(',')
+            .filter_map(|pair| {
+                let (id, amplifier) = pair.rsplit_once(':')?;
+                Some((
+                    beacon_effect_static(id)?,
+                    amplifier.parse::<i32>().ok()?.clamp(0, 255),
+                ))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    BeaconSaved {
+        energy: be_int(nbt, "energy"),
+        effects,
+        total_ticks: be_int(nbt, "beaconTotalTicks"),
+        remaining_ticks: be_int(nbt, "beaconRemainingTicks"),
+    }
+}
+
+fn store_beacon(nbt: &mut Compound, beacon: &Beacon) {
+    let saved = beacon.saved();
+    set_be_int(nbt, "energy", saved.energy);
+    set_be_int(nbt, "beaconTotalTicks", saved.total_ticks);
+    set_be_int(nbt, "beaconRemainingTicks", saved.remaining_ticks);
+    let text = saved
+        .effects
+        .iter()
+        .map(|(id, amplifier)| format!("{id}:{amplifier}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    nbt.insert("beaconEffects".into(), Tag::String(text.as_str().into()));
+}
+
+/// A beacon's tick view: its two slots, whether its shape holds and its beam is clear,
+/// the world time, and the players an application reaches.
+struct BeaconView<'a> {
+    host: &'a mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    items: &'a mut Vec<Option<ItemStack>>,
+    formed: Option<usize>,
+    beam: bool,
+    time: i64,
+}
+
+impl BeaconPorts for BeaconView<'_> {
+    fn formed_index(&self) -> Option<usize> {
+        self.formed
+    }
+
+    fn beam_clear(&self) -> bool {
+        self.beam
+    }
+
+    fn game_time(&self) -> i64 {
+        self.time
+    }
+
+    fn potion(&self) -> Option<String> {
+        let stack = self.items.first().and_then(Option::as_ref)?;
+        let id = potion_of(stack)?;
+        beacon_potion(&id).map(|_| id)
+    }
+
+    fn take_potion(&mut self) {
+        let Some(stack) = self.items.first().and_then(Option::as_ref).cloned() else {
+            return;
+        };
+        let held = stack.count();
+        self.items[0] = if held <= 1 {
+            ItemStack::new(stack.item(), 0)
+        } else {
+            let mut kept = stack.clone();
+            let _ = kept.set_count(held - 1);
+            Some(kept)
+        };
+    }
+
+    fn glass_room(&self) -> bool {
+        match self.items.get(1).and_then(Option::as_ref) {
+            None => true,
+            Some(stack) => {
+                stack.item().id(&*self.host) == GLASS_BOTTLE && stack.count() < STACK_SIZE
+            }
+        }
+    }
+
+    fn put_glass_bottle(&mut self) {
+        let host: &dyn Host = &*self.host;
+        match self.items.get_mut(1).and_then(Option::as_mut) {
+            Some(stack) if stack.item().id(host) == GLASS_BOTTLE => {
+                let _ = stack.grow(1);
+            }
+            Some(_) => {}
+            None => {
+                if let Some(stack) = stack_of(host, &ItemSpec::plain(GLASS_BOTTLE), 1) {
+                    self.items[1] = Some(stack);
+                }
+            }
+        }
+    }
+
+    fn apply_effects(&mut self, effects: &[(&'static str, i32)], duration_ticks: i32) {
+        // `tryApplyEffects`: the players in the inflated box (the controller's unit
+        // cube inflated by the range, stretched to the top of the world), each effect
+        // ambient and visible for the layer's duration.
+        let Some(shape_index) = self.formed else {
+            return;
+        };
+        let range = beacon_range(shape_index as i32 + 1) as f64;
+        let min = [
+            f64::from(self.pos[0]) - range,
+            f64::from(self.pos[1]) - range,
+            f64::from(self.pos[2]) - range,
+        ];
+        let max = [
+            f64::from(self.pos[0] + 1) + range,
+            f64::from(self.pos[1] + 1) + range + 1024.0,
+            f64::from(self.pos[2] + 1) + range,
+        ];
+        let mut targets: Vec<mod_api::LivingRef> = Vec::new();
+        {
+            let host: &dyn Host = &*self.host;
+            let Some(entities) = self.level.entities_in(host, min, max) else {
+                return;
+            };
+            for entity in entities {
+                let is_player = entity
+                    .kind(host)
+                    .is_some_and(|kind| kind.id(host) == "minecraft:player");
+                if is_player && let Some(living) = host.living(entity) {
+                    targets.push(living);
+                }
+            }
+        }
+        for living in targets {
+            for (id, amplifier) in effects {
+                let Some(key) = self.host.effect_key(id) else {
+                    continue;
+                };
+                let effect = ActiveEffect::new(key, duration_ticks, *amplifier, true, true, true);
+                let _ = living.add_effect(&mut *self.host, &effect);
+            }
+        }
+    }
+}
+
+/// The electric beacon's block-entity Part: upstream's tick — match the shape fresh,
+/// ask the sky whether the beam column is clear, then the pure rule consumes the
+/// potion, pays its EU and applies its effects.
+struct BeaconPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for BeaconPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for BeaconPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        if fields.items.len() < BEACON_SLOTS {
+            fields.items.resize(BEACON_SLOTS, None);
+        }
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let formed = beacon_formed_shape(pos, &|at| block_id_at(base, level, at));
+        // The beam's sky test (`BeaconBeamComponent`): an opaque block anywhere in the
+        // column above stops it; at the pin that is the sky read one above the
+        // controller (colored glass passes in both).
+        let beam = level
+            .can_see_sky(base, [pos[0], pos[1] + 1, pos[2]])
+            .unwrap_or(false);
+        let time = level.game_time(base).unwrap_or(0);
+        let before = Beacon::from_saved(&beacon_state(&fields.nbt));
+        let mut after = before.clone();
+        {
+            let mut view = BeaconView {
+                host,
+                level,
+                pos,
+                items: &mut fields.items,
+                formed,
+                beam,
+                time,
+            };
+            after.tick(&mut view);
+        }
+        if after != before {
+            store_beacon(&mut fields.nbt, &after);
+        } else if slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The electric beacon at `pos`, when the block there is one, and its entity.
+fn beacon_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<BlockEntityRef> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    if id != BEACON_ID {
+        return None;
+    }
+    host.block_entity(level, pos)
+}
+
+/// An electric beacon's info line: its buffer, whether its shape holds and which
+/// index matched, whether the beam is clear, the loaded effects and their remaining
+/// ticks, its slots and the range.
+fn beacon_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let level = entity.level(host);
+    let formed =
+        level.and_then(|level| beacon_formed_shape(pos, &|at| block_id_at(host, level, at)));
+    let beam = level
+        .and_then(|level| level.can_see_sky(host, [pos[0], pos[1] + 1, pos[2]]))
+        .unwrap_or(false);
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let beacon = Beacon::from_saved(&beacon_state(&nbt));
+    let status = beacon.status(formed, beam);
+    let effects = if status.effects.is_empty() {
+        "none".to_owned()
+    } else {
+        status
+            .effects
+            .iter()
+            .map(|(id, amplifier)| format!("{id} amp{amplifier}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let slots: Vec<String> = (0..BEACON_SLOTS)
+        .map(
+            |index| match entity.item_slot(host, index as u32).ok().flatten() {
+                Some(stack) => format!("{index}={}", slot_text(host, &stack)),
+                None => format!("{index}=empty"),
+            },
+        )
+        .collect();
+    let shape = formed.map_or_else(|| "-".to_owned(), |index| index.to_string());
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), formed {}, shape {}, beam {}, effects [{}], remaining {}/{}, {} FE/t, range {}, slots [{}], t={now}",
+        BEACON_ID,
+        pos[0],
+        pos[1],
+        pos[2],
+        status.energy,
+        BEACON_BUFFER_FE,
+        status.eu,
+        yes_no(status.formed.is_some()),
+        shape,
+        yes_no(status.beam_clear),
+        effects,
+        status.remaining_ticks,
+        status.total_ticks,
+        status.eu_per_tick * FE_PER_EU,
+        status.range,
+        slots.join(", "),
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -3778,9 +4127,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = beacon_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match beacon_line(base, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator or a processing array).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array or an electric beacon).",
     );
 }
 
@@ -3893,10 +4250,18 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let mut machine = array_state(&nbt, None);
         machine.energy = 0;
         (entity, machine.insert_fe(amount.max(0)))
+    } else if let Some(entity) = beacon_at(base, command, pos) {
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut beacon = Beacon::from_saved(&beacon_state(&nbt));
+        beacon.energy = 0;
+        (entity, beacon.insert_fe(amount.max(0)))
     } else {
         say(
             host,
-            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector, an electric farmer, an electric large furnace or macerator or an electric processing array; nothing was changed.",
+            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector, an electric farmer, an electric large furnace or macerator, an electric processing array or an electric beacon; nothing was changed.",
         );
         return;
     };
@@ -5324,5 +5689,24 @@ mod tests {
             &[TANK_CAPACITY_MB, TANK_CAPACITY_MB][..]
         );
         assert_eq!(ARRAY_MACHINE_SLOT, 4);
+    }
+
+    #[test]
+    fn the_beacon_declares_its_potion_slot_bottle_slot_and_buffer() {
+        // The controller carries what upstream's matched hatches carry (item input for
+        // the potion, item output for the emptied bottle) and one LV buffer.
+        let container = beacon_container();
+        assert_eq!(container.slots, 2);
+        assert_eq!(container.inputs, vec![0]);
+        assert_eq!(container.outputs, vec![1]);
+        let battery = beacon_battery();
+        assert_eq!(battery.capacity, BEACON_BUFFER_FE);
+        assert_eq!(battery.max_insert, BEACON_BUFFER_FE);
+        assert_eq!(
+            battery.max_extract, 0,
+            "insert-only, like every LV buffer here"
+        );
+        assert!(battery.insert_faces.iter().all(|face| *face));
+        assert!(battery.extract_faces.iter().all(|face| !*face));
     }
 }

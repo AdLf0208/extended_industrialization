@@ -458,3 +458,37 @@ type has no registration surface in the content API
 (`blocked(no damage-type registration)`). The handheld/player receivers ride
 on the same calibrator component write, so they are gated with it. The
 particle generator and the arc renderer are client-only (separable, recorded).
+
+## Slice 17 — the large configurable chest (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the
+`large_configurable_chest` blockstate/model/loot table, the `large_steel_crate`
+casing texture, the craft/packer recipes) and the tag source
+(`EIMachines.java:394-397`, `LargeConfigurableChestMachineBlockEntity.java`; MI's
+`ConfigurableItemStack`/`AbstractConfigurableStack`/`MIStorage`/`OrientationComponent`
+and its identical 27-slot `ConfigurableChestMachineBlockEntity` read in the
+`modern_industrialization` clone at `a02b76f` as analysis only):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("large_configurable_chest", …, LargeConfigurableChestMachineBlockEntity::new)` with `builtinModel(Casings.LARGE_STEEL_CRATE, front(false).active(false))` and `registerItemApi` only — no fluid/energy registration | `EIMachines.java:394-397` |
+| slots | **54** × `ConfigurableItemStack.standardIOSlot(true)` (`playerInsert` + `pipesInsert` + `pipesExtract`), GUI `SlotPositions` 9x6 at (8,30), background height 180+54; MI's own chest is the same at 27 | `LargeConfigurableChestMachineBlockEntity.java:32-38`; `ConfigurableChestMachineBlockEntity.java:49-57` |
+| per-slot config | `pipesInsert`/`pipesExtract` (both on fresh), `playerLockable`/`playerLocked` + `lockedInstance`, `adjCap` default 64 clamped 0..64 — all saved per slot with the item key and amount | `AbstractConfigurableStack.java:51-57,74-87,345-361`; `ConfigurableItemStack.java:83-91,147-162,179-186` |
+| insert/extract filter | `MIStorage.insert` filters `canPipesInsert` (and capacity `min(adjCap, maxStack) - amount`); `AbstractConfigurableStack.extract` returns 0 unless `pipesExtract`; direction is never consulted | `MIStorage.java:101-108`; `AbstractConfigurableStack.java:282-297` |
+| sidedness | `registerItemApi` hands back the one inventory handler for every direction — there are **no per-face modes** and no input/output slot routing | `MachineBlockEntity.java:259-264` |
+| orientation | `OrientationComponent.Params(true /*hasOutput*/, true /*hasExtractItems*/, false)`: `facingDirection`, one `outputDirection` (default NORTH, set from the placer's view on placement; sneak-wrench sets it to the clicked face), `extractItems`/`extractFluids` toggles — all saved | `OrientationComponent.java:40-64,95-121` |
+| tick | shuffle-free push: if `orientation.extractItems`, `inventory.autoExtractItems(level, pos, outputDirection)` — `TransferHelper.moveAll` into the neighbour's item handler when it is not full, every tick | `LargeConfigurableChestMachineBlockEntity.java:58-70`; `MIInventory.java:89-102` |
+| casing/model | `Casings.LARGE_STEEL_CRATE = registerCubeAll("large_steel_crate", …)` (EI's own 996 B texture, `cube_all`); jar block model is MI's `machine` loader over it with default auto/output overlays | `EIMachines.java:87`; jar `models/block/large_configurable_chest.json`, `models/machine_casing/large_steel_crate.json` |
+| own recipes | craft (MI configurable_chest ×2 over an MI conveyor) and packer (4 EU × 100) rows naming MI items — not carried, as for slices 1-16; the creative tab is the entry point | jar data `recipe/machines/large_configurable_chest/` |
+
+At the pin the ported half is carryable: the 54-slot all-faces container is a
+static `ModContainer`; the per-slot insert toggle + adjusted capacity ride
+`can_place_item` (the pin's `Container.canPlaceItem` hook, asked by every
+insertion path including the `ITEMS` capability); the auto-extract push is an
+`ITEMS` capability insert in a transaction; the output face/toggle and slot
+configs are saved NBT behind the `chestslot`/`chestout` harness commands. Three
+parts have no pin surface and are gated per part: per-face modes
+(`blocked(no per-face container admission hook)` — and upstream has none),
+the extract toggle on the external capability path
+(`blocked(no can-take/extract admission hook)`), and lock-by-item
+(`blocked(no item-id resolution in can_place_item)` — no host, opaque key).

@@ -55,6 +55,7 @@
     "extended_industrialization:aluminum_tesla_winding",
     "extended_industrialization:annealed_copper_tesla_winding",
     "extended_industrialization:superconductor_tesla_winding",
-    "extended_industrialization:polished_silver_machine_casing"
+    "extended_industrialization:polished_silver_machine_casing",
+    "extended_industrialization:large_configurable_chest"
   ]
 }

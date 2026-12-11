@@ -10,12 +10,12 @@ use std::array;
 
 use mod_api::{
     self, ActiveEffect, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
-    BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, BlockUpdateFlags, Command,
-    CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction, ENERGY,
-    FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, Identifier,
-    InteractionResult, ItemKey, ItemStack, LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
-    Text, UseItemOnEvent,
+    BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, BlockUpdateFlags, CanPlaceItemEvent,
+    Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction,
+    ENERGY, FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, ITEMS,
+    Identifier, InteractionResult, ItemKey, ItemResource, ItemStack, LevelSide, ModContainer,
+    ModEnergyBuffer, ModFluidTanks, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
 };
 
 use crate::runtime::{
@@ -23,22 +23,23 @@ use crate::runtime::{
     BEACON_ID, BEACON_POTIONS, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
     BatchTier, Beacon, BeaconPorts, BeaconSaved, Boiler, BoilerPorts, BoilerSpec, BoilerTier,
     Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, CHAINER_BUFFER_FE, CHAINER_ID,
-    CHAINER_MAX_TRANSFER_FE, COMPOSTED_MANURE, Calcification, Canning, CellInSlot, CellSpec,
-    Chainer, ChainerLinks, ChainerPorts, ChainerSaved, ChainerTarget, Composter, ComposterSaved,
-    ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor,
-    ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier,
-    GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK,
-    PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM,
-    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor,
-    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB,
-    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
-    TESLA_TOWER_TIERS, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
-    WATER, WasteCollector, WastePorts, WasteTier, Water, Weather, array_formed_shape,
-    array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape, beacon_potion,
-    beacon_range, boiler, brewery_recipe_id, chainer_scan, composter_recipe_id, farmer_can_plant,
-    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel,
-    recipe, tesla_check, tesla_coil, tesla_receiver_tier, tesla_tower_formed_shape,
-    tesla_tower_source, tesla_tower_tx, waste_area,
+    CHAINER_MAX_TRANSFER_FE, CHEST_ID, CHEST_SLOTS, COMPOSTED_MANURE, Calcification, Canning,
+    CellInSlot, CellSpec, Chainer, ChainerLinks, ChainerPorts, ChainerSaved, ChainerTarget,
+    ChestConfig, ChestMode, ChestSaved, Composter, ComposterSaved, ComposterTier,
+    EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU,
+    Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY,
+    INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS,
+    Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID,
+    STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor, SteamExtractorPorts,
+    SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, TESLA_COIL_ID, TESLA_COIL_RANGE,
+    TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TeslaPorts,
+    TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, WATER, WasteCollector,
+    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape,
+    batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id,
+    chainer_scan, chest_extractable_slots, chest_face_offset, composter_recipe_id,
+    farmer_can_plant, farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles,
+    hive_pos, panel, recipe, tesla_check, tesla_coil, tesla_receiver_tier,
+    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -125,6 +126,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     for tier in TeslaTier::ALL {
         declare_tesla_hatch(r, tier);
     }
+    declare_chest(r);
 }
 
 /// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
@@ -275,6 +277,22 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         "extended_industrialization calcify <ticks:integer> <pos:block_pos>",
         2,
     ));
+    event.commands.push(Command::op(
+        "extended_industrialization chestslot <slot:integer> <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization chestout <pos:block_pos> <face:word> <extract:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization itemput <amount:integer> <pos:block_pos> <face:word> <item:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization itemtake <amount:integer> <pos:block_pos> <face:word> <item:word>",
+        2,
+    ));
 }
 
 /// The `/extended_industrialization` command bodies (upstream registers no command of its own;
@@ -307,6 +325,22 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("calcify") => {
             set_calcification(host, event.command);
+            Flow::Cancel
+        }
+        Some("chestslot") => {
+            set_chest_slot(host, event.command);
+            Flow::Cancel
+        }
+        Some("chestout") => {
+            set_chest_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("itemput") => {
+            put_item(host, event.command);
+            Flow::Cancel
+        }
+        Some("itemtake") => {
+            take_item(host, event.command);
             Flow::Cancel
         }
         _ => Flow::Continue,
@@ -4078,6 +4112,493 @@ impl BlockEntityPart for ReceiverPart {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The large configurable chest (slice 17)
+// ---------------------------------------------------------------------------
+
+/// The chest's container: 54 slots, every face reaching every slot, every
+/// slot both an input and an output — `registerItemApi`'s one handler for
+/// every direction, with every slot's `pipesInsert`/`pipesExtract` on (the
+/// per-slot toggles ride in the saved config, enforced in `can_place_item`
+/// and in the tick below, since the declaration itself is static).
+pub(crate) fn chest_container() -> ModContainer {
+    let all: Vec<usize> = (0..CHEST_SLOTS).collect();
+    ModContainer {
+        slots: CHEST_SLOTS,
+        faces: array::from_fn(|_| all.clone()),
+        inputs: all.clone(),
+        outputs: all,
+        menu: None,
+    }
+}
+
+/// The large configurable chest: its own block entity type and Part, and
+/// the 54-slot container only — upstream registers the item API alone (no
+/// tanks, no energy buffer).
+fn declare_chest(r: &mut dyn Registrar) {
+    let block = r.block_key(CHEST_ID);
+    let kind = r
+        .block_entity_type("large_configurable_chest_block_entity")
+        .blocks(&["large_configurable_chest"])
+        .build();
+    let _ = r.block_entity_part(&kind, ChestPart);
+    r.block_container(&block, chest_container());
+}
+
+/// The chest configuration a saved compound describes: the output face,
+/// the auto-extract toggle and each slot's pipe bits and adjusted capacity
+/// under `chestOut`/`chestExtract`/`chestBits{i}`/`chestCap{i}`. A slot the
+/// compound never wrote keeps upstream's fresh default (open, cap 64).
+fn chest_config(nbt: &Compound) -> ChestConfig {
+    let mut saved = ChestSaved::default();
+    if let Some(Tag::String(face)) = nbt.get(&"chestOut".into()) {
+        saved.output_face = face.to_string_lossy();
+    }
+    saved.extract_items = be_int(nbt, "chestExtract") != 0;
+    for index in 0..CHEST_SLOTS {
+        if let Some(Tag::Int(bits)) = nbt.get(&format!("chestBits{index}").as_str().into()) {
+            saved.slot_bits[index] = *bits;
+        }
+        if let Some(Tag::Int(cap)) = nbt.get(&format!("chestCap{index}").as_str().into()) {
+            saved.slot_caps[index] = *cap;
+        }
+    }
+    ChestConfig::from_saved(&saved)
+}
+
+/// Writes the chest configuration into a compound under its saved keys.
+fn store_chest_config(nbt: &mut Compound, config: &ChestConfig) {
+    let saved = config.saved();
+    nbt.insert(
+        "chestOut".into(),
+        Tag::String(saved.output_face.as_str().into()),
+    );
+    set_be_int(nbt, "chestExtract", i32::from(saved.extract_items));
+    for index in 0..CHEST_SLOTS {
+        set_be_int(nbt, &format!("chestBits{index}"), saved.slot_bits[index]);
+        set_be_int(nbt, &format!("chestCap{index}"), saved.slot_caps[index]);
+    }
+}
+
+/// A large configurable chest's block-entity Part: the tick is upstream's
+/// `autoExtractItems` (push the pipe-extractable stacks into the output
+/// neighbour when the toggle is on), and `can_place_item` is
+/// `MIStorage.insert`'s `canPipesInsert` filter plus the adjusted capacity.
+struct ChestPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for ChestPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ChestPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    /// The chest ticks on the server (`Tickable`).
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    /// One tick: with auto-extract on, push every pipe-extractable stack
+    /// into the item handler of the neighbour on the output face, through
+    /// its side facing this chest — `MIInventory.autoExtractItems`, which
+    /// moves everything the target has room for, every tick.
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        if fields.items.len() < CHEST_SLOTS {
+            fields.items.resize(CHEST_SLOTS, None);
+        }
+        // The 54 slots are sized only on a tick that answers `Changed`
+        // (the canning machine's marker discipline, above).
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let config = chest_config(&fields.nbt);
+        if !config.extract_items {
+            if slots_ready {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+            return;
+        }
+        let Some(level) = in_place_level(host) else {
+            if slots_ready {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+            return;
+        };
+        let Some(target) = chest_face_offset(pos, &config.output_face) else {
+            if slots_ready {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+            return;
+        };
+        let Some(side) = face_of(&config.output_face).map(|face| face.opposite()) else {
+            if slots_ready {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+            return;
+        };
+        let Some(handler) = level.capability(host, &ITEMS, target, Some(side)) else {
+            if slots_ready {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+            return;
+        };
+        if handler.size(host) == 0 {
+            if slots_ready {
+                *event.reply = BlockEntityTickReply::Unchanged;
+            }
+            return;
+        }
+        let occupied: Vec<bool> = fields.items.iter().map(Option::is_some).collect();
+        let mut moved = 0u32;
+        for index in chest_extractable_slots(&config, &occupied) {
+            let Some(stack) = fields.items[index].clone() else {
+                continue;
+            };
+            let resource = ItemResource::of(&stack);
+            let want = stack.count();
+            let got = host
+                .transaction(|host, tx| {
+                    Ok::<u32, ()>(handler.insert_any(host, tx, &resource, want))
+                })
+                .unwrap_or(0);
+            if got == 0 {
+                continue;
+            }
+            fields.items[index] = stack.split(got).remainder;
+            moved = moved.saturating_add(got);
+        }
+        if moved == 0 && slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+
+    /// Whether an automation insert may enter `slot`: the slot's
+    /// `pipesInsert` toggle and its adjusted capacity, as `MIStorage`
+    /// filters. A slot holding another item keeps the engine's default
+    /// refusal (`None`); the lock-by-item half of upstream's slot config
+    /// has no surface here (notes.md deviation 40).
+    fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
+        let slot = event.slot as usize;
+        if slot >= CHEST_SLOTS {
+            return Some(false);
+        }
+        let config = chest_config(&event.entity.nbt);
+        let held = event.entity.items.get(slot).and_then(Option::as_ref);
+        if let Some(held) = held
+            && !held.same_item(event.stack)
+        {
+            return None;
+        }
+        Some(config.slot(slot).admits(held.map_or(0, ItemStack::count)))
+    }
+}
+
+/// The chest at `pos`, when the block there is one, and its entity.
+fn chest_at(host: &dyn Host, command: &CommandInvocation, pos: [i32; 3]) -> Option<BlockEntityRef> {
+    tesla_block_at(host, command, pos, CHEST_ID)
+}
+
+/// A chest's info line: how many slots hold something, the output face and
+/// extract toggle, the insert-closed slots, then every slot's contents.
+fn chest_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let config = chest_config(&nbt);
+    let mut occupied = vec![false; CHEST_SLOTS];
+    let mut slots: Vec<String> = Vec::with_capacity(CHEST_SLOTS);
+    for (index, present) in occupied.iter_mut().enumerate() {
+        match entity.item_slot(host, index as u32).ok().flatten() {
+            Some(stack) => {
+                *present = true;
+                slots.push(format!("{index}={}", slot_text(host, &stack)));
+            }
+            None => slots.push(format!("{index}=empty")),
+        }
+    }
+    let status = config.status(&occupied);
+    let now = entity
+        .level(host)
+        .and_then(|level| level.game_time(host))
+        .unwrap_or(0);
+    let closed: Vec<String> = status.insert_closed.iter().map(usize::to_string).collect();
+    Some(format!(
+        "{CHEST_ID} at {},{},{}: filled {}/{}, output {}, extract {}, insert_closed [{}], slots [{}], t={now}",
+        pos[0],
+        pos[1],
+        pos[2],
+        status.filled,
+        status.slots,
+        status.output_face,
+        yes_no(status.extract_items),
+        closed.join(", "),
+        slots.join(", "),
+    ))
+}
+
+/// `/extended_industrialization chestslot <slot> <x> <y> <z> <mode|cap:N>`:
+/// the harness surface for upstream's per-slot GUI toggles (pipe insert /
+/// extract, adjusted capacity), which this port has no GUI for. The mode
+/// word names the four pipe modes; `cap:N` sets the adjusted capacity.
+fn set_chest_slot(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(slot), Some(mode)) = (
+        block_pos(command, "pos"),
+        integer(command, "slot"),
+        word(command, "mode"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization chestslot <slot> <x> <y> <z> <open|insert|extract|closed|cap:N>",
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = chest_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a large configurable chest; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let mut config = chest_config(&nbt);
+    let index = usize::try_from(slot).unwrap_or(usize::MAX);
+    let reply = if let Some(cap) = mode.strip_prefix("cap:") {
+        match cap.parse::<u32>() {
+            Ok(cap) if config.set_cap(index, cap) => {
+                format!(
+                    "Chest slot {index} capacity set to {}.",
+                    config.slot(index).cap
+                )
+            }
+            _ => {
+                say(
+                    host,
+                    format!("Slot {slot} is out of range (0..{}).", CHEST_SLOTS - 1),
+                );
+                return;
+            }
+        }
+    } else if let Some(mode) = ChestMode::from_word(mode) {
+        if !config.set_mode(index, mode) {
+            say(
+                host,
+                format!("Slot {slot} is out of range (0..{}).", CHEST_SLOTS - 1),
+            );
+            return;
+        }
+        format!("Chest slot {index} set to {}.", mode.word())
+    } else {
+        say(
+            host,
+            format!("Unknown chest slot mode '{mode}': open, insert, extract, closed or cap:N."),
+        );
+        return;
+    };
+    // The write rides the saved patch, as `energy`'s does.
+    let mut patch = Compound::new();
+    store_chest_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(host, reply);
+}
+
+/// `/extended_industrialization chestout <x> <y> <z> <face> <on|off>`: the
+/// harness surface for upstream's sneak-wrench output face and its
+/// auto-extract GUI toggle.
+fn set_chest_output(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(face), Some(extract)) = (
+        block_pos(command, "pos"),
+        word(command, "face"),
+        word(command, "extract"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization chestout <x> <y> <z> <face> <on|off>",
+        );
+        return;
+    };
+    if face_of(face).is_none() {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    }
+    let extract_on = match extract {
+        "on" => true,
+        "off" => false,
+        _ => {
+            say(
+                host,
+                format!("Unknown extract toggle '{extract}': on or off."),
+            );
+            return;
+        }
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = chest_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a large configurable chest; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let mut config = chest_config(&nbt);
+    config.output_face = face.to_owned();
+    config.extract_items = extract_on;
+    let mut patch = Compound::new();
+    store_chest_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!(
+            "Chest output set to {face}, extract {}.",
+            yes_no(extract_on)
+        ),
+    );
+}
+
+/// The item id a harness `itemput`/`itemtake` word names: a full id, or a
+/// bare name in the minecraft namespace.
+fn harness_item_id(word: &str) -> String {
+    if word.contains(':') {
+        word.to_owned()
+    } else {
+        format!("minecraft:{word}")
+    }
+}
+
+/// `/extended_industrialization itemput <amount> <x> <y> <z> <face> <item>`:
+/// the harness control that inserts **through the declared item
+/// capability**, as a pipe or hopper would, so the chest's per-slot refusal
+/// is visible end to end.
+fn put_item(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(amount), Some(face), Some(item)) = (
+        block_pos(command, "pos"),
+        integer(command, "amount"),
+        word(command, "face"),
+        word(command, "item"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization itemput <amount> <x> <y> <z> <face> <item>",
+        );
+        return;
+    };
+    let Some(direction) = face_of(face) else {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    };
+    let id = harness_item_id(item);
+    let base: &dyn Host = host;
+    let Some(key) = item_key(base, &id) else {
+        say(host, format!("Unknown item '{id}'."));
+        return;
+    };
+    let want = u32::try_from(amount.max(0)).unwrap_or(0);
+    if want == 0 {
+        say(host, "Nothing was inserted.");
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        say(host, "No level here.");
+        return;
+    };
+    let Some(handler) = level.capability(host, &ITEMS, pos, Some(direction)) else {
+        say(
+            host,
+            format!("That block has no items on its {face} face; nothing was inserted."),
+        );
+        return;
+    };
+    let resource = ItemResource::of(&ItemStack::of(key));
+    let got = host
+        .transaction(|host, tx| Ok::<u32, ()>(handler.insert_any(host, tx, &resource, want)))
+        .unwrap_or(0);
+    say(
+        host,
+        format!("Inserted {got} of {id} through the {face} face."),
+    );
+}
+
+/// `/extended_industrialization itemtake <amount> <x> <y> <z> <face> <item>`:
+/// the matching capability client — takes items back out through the face,
+/// as a pipe would.
+fn take_item(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(amount), Some(face), Some(item)) = (
+        block_pos(command, "pos"),
+        integer(command, "amount"),
+        word(command, "face"),
+        word(command, "item"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization itemtake <amount> <x> <y> <z> <face> <item>",
+        );
+        return;
+    };
+    let Some(direction) = face_of(face) else {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    };
+    let id = harness_item_id(item);
+    let base: &dyn Host = host;
+    let Some(key) = item_key(base, &id) else {
+        say(host, format!("Unknown item '{id}'."));
+        return;
+    };
+    let want = u32::try_from(amount.max(0)).unwrap_or(0);
+    if want == 0 {
+        say(host, "Nothing was extracted.");
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        say(host, "No level here.");
+        return;
+    };
+    let Some(handler) = level.capability(host, &ITEMS, pos, Some(direction)) else {
+        say(
+            host,
+            format!("That block has no items on its {face} face; nothing was extracted."),
+        );
+        return;
+    };
+    let resource = ItemResource::of(&ItemStack::of(key));
+    let got = host
+        .transaction(|host, tx| Ok::<u32, ()>(handler.extract_any(host, tx, &resource, want)))
+        .unwrap_or(0);
+    say(
+        host,
+        format!("Extracted {got} of {id} through the {face} face."),
+    );
+}
+
 /// The tesla block at `pos` whose block id is `want`, and its entity.
 fn tesla_block_at(
     host: &dyn Host,
@@ -4920,9 +5441,16 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = chest_at(host, command, pos) {
+        match chest_line(host, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon, a machine chainer, a tesla coil, tower or receiver).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon, a machine chainer, a tesla coil, tower or receiver, a large configurable chest).",
     );
 }
 
@@ -5674,6 +6202,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && tesla_block_at(base, command, pos, TESLA_COIL_ID).is_none()
         && tesla_block_at(base, command, pos, TESLA_TOWER_ID).is_none()
         && tesla_receiver_at(base, command, pos).is_none()
+        && chest_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -6565,5 +7094,40 @@ mod tests {
         assert_eq!(battery.max_extract, CHAINER_MAX_TRANSFER_FE);
         assert!(battery.insert_faces.iter().all(|face| *face));
         assert!(battery.extract_faces.iter().all(|face| *face));
+    }
+
+    #[test]
+    fn the_chest_declares_54_slots_open_on_every_face() {
+        // LargeConfigurableChestMachineBlockEntity: 54 standardIOSlot(true)
+        // stacks, one handler on every face (registerItemApi ignores the
+        // direction), so every face reaches every slot for insert and extract.
+        let container = chest_container();
+        assert_eq!(container.slots, CHEST_SLOTS);
+        assert_eq!(CHEST_SLOTS, 54);
+        let all: Vec<usize> = (0..CHEST_SLOTS).collect();
+        assert_eq!(container.inputs, all);
+        assert_eq!(container.outputs, all);
+        assert_eq!(container.faces.len(), 6);
+        for face in &container.faces {
+            assert_eq!(*face, all, "every face reaches every slot");
+        }
+        assert!(container.menu.is_none(), "no GUI in this slice");
+    }
+
+    #[test]
+    fn the_chest_config_round_trip_through_the_saved_compound() {
+        let mut config = crate::runtime::ChestConfig::new();
+        assert!(config.set_mode(0, crate::runtime::ChestMode::Closed));
+        assert!(config.set_cap(2, 5));
+        config.output_face = "east".to_owned();
+        config.extract_items = true;
+        let mut nbt = Compound::new();
+        store_chest_config(&mut nbt, &config);
+        assert_eq!(chest_config(&nbt), config);
+        // A fresh compound is the upstream default: every slot open, output
+        // north, auto-extract off.
+        let fresh = chest_config(&Compound::new());
+        assert_eq!(fresh, crate::runtime::ChestConfig::new());
+        assert_eq!(fresh.slot(0).cap, crate::runtime::CHEST_DEFAULT_CAP);
     }
 }

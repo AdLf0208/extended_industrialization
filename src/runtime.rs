@@ -9910,6 +9910,342 @@ impl TeslaTransmitter {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The large configurable chest (slice 17).
+//
+// Upstream semantics (tag `1.16.5-1.21.1`, see FINDINGS slice 17): the chest
+// is one pool of 54 `ConfigurableItemStack.standardIOSlot(true)` slots —
+// player-insertable, pipe-insertable and pipe-extractable, on every face
+// alike (`MachineBlockEntity.registerItemApi` ignores the direction). What is
+// configurable is per slot: the pipe insert/extract toggles and the adjusted
+// capacity (`adjCap`, default 64, clamped 0..64), saved with the slot. The
+// only directional state is the orientation's single output face, chosen
+// with the sneak-wrench, and the auto-extract toggle: when it is on, the
+// tick pushes the inventory's pipe-extractable stacks into the neighbour on
+// the output face (`MIInventory.autoExtractItems`). MI's own configurable
+// chest is the same machine at 27 slots. There are no per-face slot modes
+// and no input/storage/output routing upstream; the brief's west-in /
+// east-out pointer is corrected by the artefact (see notes.md).
+
+/// The large configurable chest block (`EIMachines.java:394`).
+pub const CHEST_ID: &str = "extended_industrialization:large_configurable_chest";
+/// The slot count (`LargeConfigurableChestMachineBlockEntity`: 54
+/// `standardIOSlot(true)` stacks in a 9x6 grid).
+pub const CHEST_SLOTS: usize = 54;
+/// The adjusted capacity a fresh slot carries (`ConfigurableItemStack`:
+/// `adjustedCapacity` starts at 64, clamped to 0..=64 by the GUI stepper).
+pub const CHEST_DEFAULT_CAP: u32 = 64;
+/// The six face words, in `Direction` number order (down, up, north, south,
+/// west, east) — the order the container's `faces` list uses.
+pub const CHEST_FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+
+/// One slot's pipe configuration (`AbstractConfigurableStack`'s
+/// `pipesInsert`/`pipesExtract` plus the item stack's `adjCap`). The
+/// player-lock half of upstream's slot config is gated at this pin (see
+/// notes.md deviation 40) and is not modelled here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChestSlotConfig {
+    /// `pipesInsert`: a pipe (or the item capability) may put items in.
+    pub pipes_insert: bool,
+    /// `pipesExtract`: a pipe (or the auto-extract tick) may take items out.
+    pub pipes_extract: bool,
+    /// `adjCap`: the most this slot holds, on top of the item's own limit.
+    pub cap: u32,
+}
+
+impl Default for ChestSlotConfig {
+    fn default() -> Self {
+        Self {
+            pipes_insert: true,
+            pipes_extract: true,
+            cap: CHEST_DEFAULT_CAP,
+        }
+    }
+}
+
+impl ChestSlotConfig {
+    /// Whether an automation insert may go into this slot holding
+    /// `held_count` items now: `MIStorage.insert`'s `canPipesInsert` filter
+    /// plus the capacity check (`getRemainingCapacityFor` > 0).
+    #[must_use]
+    pub fn admits(self, held_count: u32) -> bool {
+        self.pipes_insert && held_count < self.cap
+    }
+
+    /// Whether automation may take items out of this slot
+    /// (`AbstractConfigurableStack.extract`'s `pipesExtract` gate).
+    #[must_use]
+    pub const fn extractable(self) -> bool {
+        self.pipes_extract
+    }
+
+    /// The saved bits: bit 0 pipe-insert, bit 1 pipe-extract (the cap rides
+    /// in its own saved word).
+    #[must_use]
+    pub const fn bits(self) -> i32 {
+        (self.pipes_insert as i32) | ((self.pipes_extract as i32) << 1)
+    }
+
+    /// A slot from its saved bits and cap word.
+    #[must_use]
+    pub fn from_bits(bits: i32, cap: i32) -> Self {
+        Self {
+            pipes_insert: bits & 1 != 0,
+            pipes_extract: bits & 2 != 0,
+            cap: cap.clamp(0, i32::try_from(CHEST_DEFAULT_CAP).unwrap_or(64)) as u32,
+        }
+    }
+}
+
+/// The four pipe modes a slot's GUI buttons offer (`SlotConfig`'s
+/// insert/extract toggles): both ways, either way alone, or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChestMode {
+    /// `pipesInsert` and `pipesExtract` both on (the fresh slot).
+    Open,
+    /// `pipesInsert` only.
+    InsertOnly,
+    /// `pipesExtract` only.
+    ExtractOnly,
+    /// Neither way: the slot stores nothing through automation.
+    Closed,
+}
+
+impl ChestMode {
+    /// The mode a `chestslot` command word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "open" => Some(Self::Open),
+            "insert" => Some(Self::InsertOnly),
+            "extract" => Some(Self::ExtractOnly),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    /// The mode's command word.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InsertOnly => "insert",
+            Self::ExtractOnly => "extract",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// The chest's saved configuration (`OrientationComponent` + the per-slot
+/// configs): what the block entity's compound carries between restarts.
+/// `slot_bits` bit 0/1 and `slot_caps` are parallel to the 54 slots; the
+/// glue passes a default-filled array for a slot it never wrote, so a
+/// fresh chest reads back as upstream's fresh one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChestSaved {
+    /// The output face's word (`outputDirection`, default north).
+    pub output_face: String,
+    /// The auto-extract toggle (`extractItems`, default off).
+    pub extract_items: bool,
+    /// Per-slot pipe bits (`pipesInsert` bit 0, `pipesExtract` bit 1).
+    pub slot_bits: [i32; CHEST_SLOTS],
+    /// Per-slot adjusted capacities.
+    pub slot_caps: [i32; CHEST_SLOTS],
+}
+
+impl Default for ChestSaved {
+    fn default() -> Self {
+        Self {
+            output_face: "north".to_owned(),
+            extract_items: false,
+            slot_bits: [3; CHEST_SLOTS],
+            slot_caps: [i32::try_from(CHEST_DEFAULT_CAP).unwrap_or(64); CHEST_SLOTS],
+        }
+    }
+}
+
+/// The chest's configuration in force: 54 slot configs, the output face and
+/// the auto-extract toggle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChestConfig {
+    /// Per-slot pipe configuration, in slot order.
+    pub slots: Vec<ChestSlotConfig>,
+    /// The output face's word: the neighbour the auto-extract tick pushes
+    /// into (`orientation.outputDirection`).
+    pub output_face: String,
+    /// Whether the tick auto-extracts (`orientation.extractItems`).
+    pub extract_items: bool,
+}
+
+impl Default for ChestConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChestConfig {
+    /// A fresh chest: every slot open at capacity 64, output north,
+    /// auto-extract off — upstream's defaults before the GUI is touched.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            slots: vec![ChestSlotConfig::default(); CHEST_SLOTS],
+            output_face: "north".to_owned(),
+            extract_items: false,
+        }
+    }
+
+    /// The configuration a saved compound describes.
+    #[must_use]
+    pub fn from_saved(saved: &ChestSaved) -> Self {
+        Self {
+            slots: (0..CHEST_SLOTS)
+                .map(|index| {
+                    ChestSlotConfig::from_bits(saved.slot_bits[index], saved.slot_caps[index])
+                })
+                .collect(),
+            output_face: if CHEST_FACES.contains(&saved.output_face.as_str()) {
+                saved.output_face.clone()
+            } else {
+                "north".to_owned()
+            },
+            extract_items: saved.extract_items,
+        }
+    }
+
+    /// The saved form of this configuration.
+    #[must_use]
+    pub fn saved(&self) -> ChestSaved {
+        let mut slot_bits = [0; CHEST_SLOTS];
+        let mut slot_caps = [0; CHEST_SLOTS];
+        for (index, slot) in self.slots.iter().enumerate().take(CHEST_SLOTS) {
+            slot_bits[index] = slot.bits();
+            slot_caps[index] = i32::try_from(slot.cap).unwrap_or(64);
+        }
+        ChestSaved {
+            output_face: self.output_face.clone(),
+            extract_items: self.extract_items,
+            slot_bits,
+            slot_caps,
+        }
+    }
+
+    /// One slot's configuration (the default for a slot past the end).
+    #[must_use]
+    pub fn slot(&self, index: usize) -> ChestSlotConfig {
+        self.slots.get(index).copied().unwrap_or_default()
+    }
+
+    /// Set one slot's pipe mode; false when the slot does not exist.
+    pub fn set_mode(&mut self, index: usize, mode: ChestMode) -> bool {
+        let Some(slot) = self.slots.get_mut(index) else {
+            return false;
+        };
+        (slot.pipes_insert, slot.pipes_extract) = match mode {
+            ChestMode::Open => (true, true),
+            ChestMode::InsertOnly => (true, false),
+            ChestMode::ExtractOnly => (false, true),
+            ChestMode::Closed => (false, false),
+        };
+        true
+    }
+
+    /// Set one slot's adjusted capacity, clamped to 0..=64 as upstream's
+    /// GUI stepper clamps it; false when the slot does not exist.
+    pub fn set_cap(&mut self, index: usize, cap: u32) -> bool {
+        let Some(slot) = self.slots.get_mut(index) else {
+            return false;
+        };
+        slot.cap = cap.min(CHEST_DEFAULT_CAP);
+        true
+    }
+
+    /// The slots automation may not insert into (the readout's closed list):
+    /// every slot whose `pipesInsert` is off.
+    #[must_use]
+    pub fn insert_closed(&self) -> Vec<usize> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| !slot.pipes_insert)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// What `/extended_industrialization info` prints for a chest.
+    #[must_use]
+    pub fn status(&self, occupied: &[bool]) -> ChestStatus {
+        ChestStatus {
+            filled: occupied
+                .iter()
+                .take(CHEST_SLOTS)
+                .filter(|present| **present)
+                .count(),
+            slots: CHEST_SLOTS,
+            output_face: self.output_face.clone(),
+            extract_items: self.extract_items,
+            insert_closed: self.insert_closed(),
+        }
+    }
+}
+
+/// What `/extended_industrialization info` prints for a chest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChestStatus {
+    /// How many of the slots hold something.
+    pub filled: usize,
+    /// The slot count.
+    pub slots: usize,
+    /// The output face's word.
+    pub output_face: String,
+    /// Whether the auto-extract tick pushes to the output neighbour.
+    pub extract_items: bool,
+    /// The slots automation may not insert into.
+    pub insert_closed: Vec<usize>,
+}
+
+/// The neighbour position a face word reaches from `pos` (`pos.relative(dir)`),
+/// or none for a word that names no face.
+#[must_use]
+pub fn chest_face_offset(pos: [i32; 3], face: &str) -> Option<[i32; 3]> {
+    let (dx, dy, dz) = match face {
+        "down" => (0, -1, 0),
+        "up" => (0, 1, 0),
+        "north" => (0, 0, -1),
+        "south" => (0, 0, 1),
+        "west" => (-1, 0, 0),
+        "east" => (1, 0, 0),
+        _ => return None,
+    };
+    Some([pos[0] + dx, pos[1] + dy, pos[2] + dz])
+}
+
+/// The face opposite a face word (the side the neighbour is reached
+/// through), or none for a word that names no face.
+#[must_use]
+pub fn chest_opposite_face(face: &str) -> Option<&'static str> {
+    match face {
+        "down" => Some("up"),
+        "up" => Some("down"),
+        "north" => Some("south"),
+        "south" => Some("north"),
+        "west" => Some("east"),
+        "east" => Some("west"),
+        _ => None,
+    }
+}
+
+/// The slots the auto-extract tick may take from: occupied slots whose
+/// `pipesExtract` is on (`MIStorage.extract`'s filter, applied per slot).
+#[must_use]
+pub fn chest_extractable_slots(config: &ChestConfig, occupied: &[bool]) -> Vec<usize> {
+    (0..CHEST_SLOTS)
+        .filter(|index| {
+            occupied.get(*index).copied().unwrap_or(false) && config.slot(*index).extractable()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14266,5 +14602,142 @@ mod tests {
         assert_eq!(tesla_receiver_tier("minecraft:stone"), None);
         assert!(is_tesla_receiver(TESLA_RECEIVER_ID));
         assert!(!is_tesla_receiver(TESLA_TOWER_ID));
+    }
+
+    #[test]
+    fn the_chest_is_54_slots_open_both_ways_by_default() {
+        // LargeConfigurableChestMachineBlockEntity: 54 standardIOSlot(true) stacks
+        // (playerInsert + pipesInsert + pipesExtract), adjCap 64, no auto-extract
+        // until the GUI toggle turns it on.
+        let config = ChestConfig::new();
+        assert_eq!(config.slots.len(), CHEST_SLOTS);
+        assert_eq!(CHEST_SLOTS, 54);
+        assert_eq!(config.output_face, "north");
+        assert!(!config.extract_items);
+        for slot in config.slots.iter() {
+            assert!(slot.pipes_insert);
+            assert!(slot.pipes_extract);
+            assert_eq!(slot.cap, CHEST_DEFAULT_CAP);
+            assert_eq!(CHEST_DEFAULT_CAP, 64);
+        }
+        assert_eq!(
+            CHEST_ID,
+            "extended_industrialization:large_configurable_chest"
+        );
+    }
+
+    #[test]
+    fn chest_modes_close_a_slot_to_pipes_each_way() {
+        let mut config = ChestConfig::new();
+        assert!(config.set_mode(0, ChestMode::InsertOnly));
+        assert!(config.slot(0).admits(0));
+        assert!(!config.slot(0).extractable());
+        assert!(config.set_mode(0, ChestMode::ExtractOnly));
+        assert!(!config.slot(0).admits(0));
+        assert!(config.slot(0).extractable());
+        assert!(config.set_mode(0, ChestMode::Closed));
+        assert!(!config.slot(0).admits(0));
+        assert!(!config.slot(0).extractable());
+        assert!(config.set_mode(0, ChestMode::Open));
+        assert!(config.slot(0).admits(0));
+        assert!(config.slot(0).extractable());
+        assert!(!config.set_mode(CHEST_SLOTS, ChestMode::Closed));
+        assert_eq!(ChestMode::from_word("insert"), Some(ChestMode::InsertOnly));
+        assert_eq!(
+            ChestMode::from_word("extract"),
+            Some(ChestMode::ExtractOnly)
+        );
+        assert_eq!(ChestMode::from_word("closed"), Some(ChestMode::Closed));
+        assert_eq!(ChestMode::from_word("open"), Some(ChestMode::Open));
+        assert_eq!(ChestMode::from_word("sideways"), None);
+    }
+
+    #[test]
+    fn chest_admission_stops_at_the_slots_adjusted_capacity() {
+        let mut config = ChestConfig::new();
+        assert!(config.set_cap(3, 3));
+        assert!(config.slot(3).admits(0));
+        assert!(config.slot(3).admits(2));
+        assert!(!config.slot(3).admits(3));
+        assert!(!config.slot(3).admits(64));
+        assert!(config.set_cap(3, 0));
+        assert!(!config.slot(3).admits(0));
+        assert!(config.set_cap(3, 999));
+        assert_eq!(config.slot(3).cap, 64);
+        assert!(!config.set_cap(CHEST_SLOTS, 1));
+    }
+
+    #[test]
+    fn chest_face_math_names_the_output_neighbour() {
+        assert_eq!(chest_face_offset([10, 100, 10], "west"), Some([9, 100, 10]));
+        assert_eq!(
+            chest_face_offset([10, 100, 10], "east"),
+            Some([11, 100, 10])
+        );
+        assert_eq!(
+            chest_face_offset([10, 100, 10], "north"),
+            Some([10, 100, 9])
+        );
+        assert_eq!(
+            chest_face_offset([10, 100, 10], "south"),
+            Some([10, 100, 11])
+        );
+        assert_eq!(chest_face_offset([10, 100, 10], "up"), Some([10, 101, 10]));
+        assert_eq!(chest_face_offset([10, 100, 10], "down"), Some([10, 99, 10]));
+        assert_eq!(chest_face_offset([10, 100, 10], "sideways"), None);
+        assert_eq!(chest_opposite_face("west"), Some("east"));
+        assert_eq!(chest_opposite_face("east"), Some("west"));
+        assert_eq!(chest_opposite_face("north"), Some("south"));
+        assert_eq!(chest_opposite_face("up"), Some("down"));
+        assert_eq!(chest_opposite_face("sideways"), None);
+    }
+
+    #[test]
+    fn chest_extractable_slots_skip_closed_and_empty_ones() {
+        let mut config = ChestConfig::new();
+        assert!(config.set_mode(1, ChestMode::Closed));
+        assert!(config.set_mode(2, ChestMode::InsertOnly));
+        let mut occupied = vec![false; CHEST_SLOTS];
+        occupied[0] = true;
+        occupied[1] = true;
+        occupied[2] = true;
+        occupied[3] = true;
+        assert_eq!(chest_extractable_slots(&config, &occupied), vec![0, 3]);
+    }
+
+    #[test]
+    fn the_chest_config_round_trip_through_its_saved_form() {
+        let mut config = ChestConfig::new();
+        assert!(config.set_mode(5, ChestMode::Closed));
+        assert!(config.set_cap(5, 7));
+        assert!(config.set_mode(6, ChestMode::InsertOnly));
+        config.output_face = "east".to_owned();
+        config.extract_items = true;
+        let saved = config.saved();
+        assert_eq!(ChestConfig::from_saved(&saved), config);
+        // A slot the saved form never wrote (bits 0 here means closed, the way
+        // the glue passes an unwritten slot) stays closed.
+        let mut blank = ChestSaved::default();
+        blank.slot_bits[0] = 0;
+        blank.slot_caps[0] = 64;
+        assert!(!ChestConfig::from_saved(&blank).slot(0).pipes_insert);
+    }
+
+    #[test]
+    fn chest_status_counts_filled_slots_and_names_the_closed_ones() {
+        let mut config = ChestConfig::new();
+        assert!(config.set_mode(0, ChestMode::Closed));
+        assert!(config.set_mode(9, ChestMode::ExtractOnly));
+        config.output_face = "east".to_owned();
+        config.extract_items = true;
+        let mut occupied = vec![false; CHEST_SLOTS];
+        occupied[0] = true;
+        occupied[4] = true;
+        let status = config.status(&occupied);
+        assert_eq!(status.filled, 2);
+        assert_eq!(status.slots, CHEST_SLOTS);
+        assert_eq!(status.output_face, "east");
+        assert!(status.extract_items);
+        assert_eq!(status.insert_closed, vec![0, 9]);
     }
 }

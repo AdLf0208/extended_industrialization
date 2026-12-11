@@ -138,6 +138,18 @@
 # target gets nothing), and the relay linked with an empty store (unpowered:
 # nothing arrives). SELFTEST=chainer flips the filled-bottle assertion.
 #
+# Large configurable chest (slice 17): one pool of 54 pipe-IO slots open on
+# every face (upstream has no per-face modes and no input/output routing —
+# see notes.md deviation 40), per-slot insert/extract toggles and adjusted
+# capacities saved per slot, and an auto-extract tick that pushes the
+# pipe-extractable stacks into the neighbour on the configured output face.
+# Five cobblestone pushed in through the west face land in slot 0; with the
+# toggle still off the neighbouring chest stays empty; configured east with
+# extract on, the tick empties slot 0 into the neighbour's slot 0. A slot
+# configured closed is refused by the capability (the stack lands in slot
+# 1), an all-closed chest stores nothing, and the stacks leave again
+# through the item capability. SELFTEST=chest flips the moved assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -330,6 +342,19 @@ chainer_fail_of() { sed -nE 's/.*fail ([^,]+),.*/\1/p' <<<"$1"; }
 tesla_link_of() { sed -nE 's/.*link ([a-z_]+),.*/\1/p' <<<"$1"; }
 # tesla_receivers_of LINE: how many receivers a transmitter would feed now.
 tesla_receivers_of() { sed -nE 's/.*receivers ([0-9]+),.*/\1/p' <<<"$1"; }
+# chest_filled_of LINE: how many of the chest's 54 slots hold something.
+chest_filled_of() { sed -nE 's/.*filled ([0-9]+)\/54.*/\1/p' <<<"$1"; }
+# chest_output_of LINE: the chest's configured output face word.
+chest_output_of() { sed -nE 's/.*output ([a-z]+),.*/\1/p' <<<"$1"; }
+# chest_extract_of LINE: yes/no, whether the auto-extract toggle is on.
+chest_extract_of() { sed -nE 's/.*extract (yes|no),.*/\1/p' <<<"$1"; }
+# chest_slot_of LINE N: slot N's text from the 54-slot list (split on ", " so
+# slot 10 is never mistaken for slot 0).
+chest_slot_of() {
+    local list=${1##*slots \[}
+    list=${list%%]*}
+    printf '%s' "$list" | tr ',' '\n' | sed -nE "s/^ ?$2=//p" | head -1
+}
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -392,6 +417,11 @@ arena() {
     # sky test places can cover them.
     ctl command "fill 3 100 -1 8 160 1 minecraft:air" >/dev/null
     ctl command "kill @e[type=!player]" >/dev/null
+    # No natural mob spawns for the whole run: the survival breaks at the end
+    # stand the player still for long stretches, and a creeper killed them
+    # twice in slice 17's legs (the `-red-creeper` logs). Summoned animals
+    # (the waste collectors' cows) are unaffected.
+    ctl command "gamerule spawn_mobs false" >/dev/null
     ctl tp 0.5 100 3.5 >/dev/null
     ctl wait 20
     local y feet floor
@@ -451,7 +481,8 @@ control() {
               extended_industrialization:aluminum_tesla_winding \
               extended_industrialization:annealed_copper_tesla_winding \
               extended_industrialization:superconductor_tesla_winding \
-              extended_industrialization:polished_silver_machine_casing; do
+              extended_industrialization:polished_silver_machine_casing \
+              extended_industrialization:large_configurable_chest; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -3019,6 +3050,113 @@ ctl command "setblock 94 100 44 extended_industrialization:annealed_copper_tesla
 ctl command "setblock 96 100 44 extended_industrialization:superconductor_tesla_winding" >/dev/null
 ctl wait 6
 
+echo "== the large configurable chest: 54 pipe slots, a closed slot refused, auto-extract east =="
+# Source chest at (145,100,20) with its east neighbour the target chest at
+# (146,100,20); a third chest at (149,100,20) carries the closed-slot refusal
+# and a fourth at (151,100,20) the all-closed control. Upstream's chest is
+# one 54-slot pool open on every face — the per-face modes the slice brief
+# assumed do not exist in the jar (deviation 40) — so the push enters
+# through the west face's item capability and the configured output face
+# (east) is where the tick pushes to.
+ctl command "fill 143 99 18 153 99 24 minecraft:stone" >/dev/null
+ctl command "fill 143 100 18 153 103 24 minecraft:air" >/dev/null
+ctl command "tp @s 145.5 101 20.5" >/dev/null
+ctl wait 6
+ctl command "setblock 145 100 20 extended_industrialization:large_configurable_chest" >/dev/null
+ctl command "setblock 146 100 20 extended_industrialization:large_configurable_chest" >/dev/null
+ctl command "setblock 149 100 20 extended_industrialization:large_configurable_chest" >/dev/null
+ctl command "setblock 151 100 20 extended_industrialization:large_configurable_chest" >/dev/null
+ctl wait 10
+sline=$(info 145 100 20)
+echo "  chest info: $sline"
+[ "$(chest_filled_of "$sline")" = 0 ] || fail "a fresh chest is not empty: $sline"
+[ "$(chest_output_of "$sline")" = north ] || fail "a fresh chest's output is not north: $sline"
+[ "$(chest_extract_of "$sline")" = no ] || fail "a fresh chest's auto-extract is not off: $sline"
+[ "$(chest_slot_of "$sline" 53)" = empty ] || fail "slot 53 is not the 54-slot pool's last slot: $sline"
+# Push five cobblestone in through the west face's item capability.
+say "extended_industrialization itemput 5 145 100 20 west cobblestone"
+REPLY=$(wait_chat "Inserted 5 of minecraft:cobblestone through the west face.")
+echo "  itemput: $REPLY"
+ctl wait 4
+sline=$(info 145 100 20)
+echo "  source chest after the push: $sline"
+[ "$(chest_slot_of "$sline" 0)" = "minecraft:cobblestone x5" ] || fail "the west-face push did not land in slot 0: $sline"
+[ "$(chest_filled_of "$sline")" = 1 ] || fail "the source chest holds more than the pushed stack: $sline"
+# Extract-off control: the toggle is still off, so the tick moves nothing
+# into the east neighbour however long it runs.
+ctl wait 20
+tline=$(info 146 100 20)
+echo "  target chest while extract is off: $tline"
+[ "$(chest_filled_of "$tline")" = 0 ] || fail "the target took items with auto-extract off: $tline"
+sline=$(info 145 100 20)
+[ "$(chest_slot_of "$sline" 0)" = "minecraft:cobblestone x5" ] || fail "the source lost its stack with auto-extract off: $sline"
+echo "  with auto-extract off the west-face stack stays in slot 0 and the east neighbour stays empty"
+# Closed-slot refusal: slot 0 of the third chest configured closed. The
+# capability insert refuses that slot, so the stack lands in slot 1.
+say "extended_industrialization chestslot 0 149 100 20 closed"
+REPLY=$(wait_chat "Chest slot 0 set to closed.")
+echo "  chestslot: $REPLY"
+say "extended_industrialization itemput 3 149 100 20 west cobblestone"
+REPLY=$(wait_chat "Inserted 3 of minecraft:cobblestone through the west face.")
+echo "  itemput into the partly closed chest: $REPLY"
+ctl wait 4
+cline=$(info 149 100 20)
+echo "  partly closed chest: $cline"
+[ "$(chest_slot_of "$cline" 0)" = empty ] || fail "the closed slot 0 took the capability insert: $cline"
+[ "$(chest_slot_of "$cline" 1)" = "minecraft:cobblestone x3" ] || fail "the refused stack did not land in slot 1: $cline"
+echo "  the closed slot refused the capability insert (slot 0 empty, stack in slot 1)"
+# All-closed control: every slot closed, the same west-face push stores
+# nothing.
+for slot in $(seq 0 53); do
+    say "extended_industrialization chestslot $slot 151 100 20 closed"
+done
+ctl wait 10
+say "extended_industrialization itemput 4 151 100 20 west cobblestone"
+REPLY=$(wait_chat "Inserted 0 of minecraft:cobblestone through the west face.")
+echo "  itemput into the all-closed chest: $REPLY"
+ctl wait 4
+aline=$(info 151 100 20)
+echo "  all-closed chest: $aline"
+[ "$(chest_filled_of "$aline")" = 0 ] || fail "the all-closed chest stored the push: $aline"
+echo "  an all-closed chest stores nothing through the capability"
+# Configure output east with extract on: the tick pushes slot 0's stack
+# into the east neighbour's slot 0.
+say "extended_industrialization chestout 145 100 20 east on"
+REPLY=$(wait_chat "Chest output set to east, extract yes.")
+echo "  chestout: $REPLY"
+CHEST_DONE=0
+for _ in $(seq 1 30); do
+    tline=$(info 146 100 20)
+    if [ "$(chest_slot_of "$tline" 0)" = "minecraft:cobblestone x5" ]; then
+        CHEST_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+sline=$(info 145 100 20)
+echo "  source chest after the east pushes: $sline"
+echo "  target chest after the east pushes: $tline"
+if [ "$SELFTEST" = chest ]; then
+    [ "$CHEST_DONE" = 0 ] \
+        || fail "SELFTEST: the configured east output auto-extracted 5 cobblestone from slot 0 into the neighbour's slot 0, so the assertion is alive"
+fi
+[ "$CHEST_DONE" = 1 ] || fail "the east-configured auto-extract never moved the stack: $tline"
+[ "$(chest_slot_of "$sline" 0)" = empty ] || fail "the source slot 0 was not emptied by the tick: $sline"
+[ "$(chest_filled_of "$sline")" = 0 ] || fail "the source chest still holds items after the pushes: $sline"
+[ "$(chest_output_of "$sline")" = east ] || fail "the source chest does not read back output east: $sline"
+[ "$(chest_extract_of "$sline")" = yes ] || fail "the source chest does not read back extract yes: $sline"
+[ "$(chest_filled_of "$tline")" = 1 ] || fail "the target chest holds more than the moved stack: $tline"
+echo "  input -> storage -> output parsed exact (west push slot 0 x5, east tick emptied it, target slot 0 x5)"
+# The stacks leave again through the item capability.
+say "extended_industrialization itemtake 5 146 100 20 west cobblestone"
+REPLY=$(wait_chat "Extracted 5 of minecraft:cobblestone through the west face.")
+echo "  itemtake: $REPLY"
+ctl wait 4
+tline=$(info 146 100 20)
+echo "  target chest after the take: $tline"
+[ "$(chest_filled_of "$tline")" = 0 ] || fail "the take did not empty the target chest through the capability: $tline"
+echo "  the moved stack left again through the item capability"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # Terrain grass grew into the sight line to the beacon (the 0.1.13 red leg
 # `e2e-0.1.13-default-red-grass.log`: short_grass at [58,105,15] in the way).
@@ -3197,7 +3335,8 @@ for pair in "90:20:tesla_tower" "90:34:tesla_receiver" "86:34:mv_tesla_receiver_
             "138:30:hv_tesla_receiver_hatch" "135:36:ev_tesla_receiver_hatch" \
             "86:44:polished_silver_machine_casing" "88:44:copper_tesla_winding" \
             "90:44:electrum_tesla_winding" "92:44:aluminum_tesla_winding" \
-            "94:44:annealed_copper_tesla_winding" "96:44:superconductor_tesla_winding"; do
+            "94:44:annealed_copper_tesla_winding" "96:44:superconductor_tesla_winding" \
+            "145:20:large_configurable_chest" "146:20:large_configurable_chest"; do
     bx=${pair%%:*}; rest=${pair#*:}; bz=${rest%%:*}; bid=${rest#*:}
     ctl command "tp @s $bx.5 101 $bz.5" >/dev/null
     ctl wait 6
@@ -3217,4 +3356,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver)"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability"

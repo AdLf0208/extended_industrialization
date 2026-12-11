@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–16 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family)
+# Extended Industrialization → Horizon, slices 1–17 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–16 implemented and verified in game**.
+Status: **slices 1–17 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -86,6 +86,27 @@ Status: **slices 1–16 implemented and verified in game**.
   at 20 + 2,560 FE. `SELFTEST=tesla` inverts the tower cycle (`EXIT:1`); the
   beacon, chainer, processing-array, farmer, large-furnace, waste, composter,
   brewery, extractor, honey and distilled legs stay green in the same run.
+
+- **Slice 17 — the large configurable chest** (`0.1.16`, pin `11cd443`): one
+  54-slot storage block (`extended_industrialization:large_configurable_chest`, the
+  jar's `EIMachines.java:394-397` — not the per-face routed chest the slice brief's
+  pointer assumed: upstream is one pool of 54 `standardIOSlot(true)` stacks, open
+  both ways on every face, with per-slot pipe toggles and adjusted capacities and a
+  single output face for auto-extract). The per-slot insert toggle is enforced
+  through `can_place_item`, the tick pushes the pipe-extractable stacks into the
+  configured output neighbour, and the configuration rides in the saved compound
+  behind the `chestslot`/`chestout` harness commands. Blocked: per-face modes
+  (`blocked(no per-face container admission hook)`), the capability extract gate
+  (`blocked(no can-take/extract admission hook)`) and lock-by-item
+  (`blocked(no item-id resolution in can_place_item)` — deviation 40). Proved in
+  game (see the slice 17 ladder): five cobblestone pushed through the west face
+  land in slot 0, nothing moves while auto-extract is off, a closed slot refuses
+  the capability insert (the stack lands in slot 1) and an all-closed chest stores
+  nothing, then with output east and extract on the tick empties slot 0 into the
+  east neighbour's slot 0 and the stack leaves again through the item capability.
+  `SELFTEST=chest` inverts the moved assertion (`EXIT:1`); the tesla, chainer,
+  beacon, processing-array, farmer, large-furnace, waste, composter, brewery,
+  extractor, honey and distilled legs stay green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -866,6 +887,46 @@ renderer, singing coil, casing hulls, upgrade slot and superconductor hatch
 are the gated/deviation parts below, not absent pin surfaces for the ported
 leg.
 
+## What slice 17 is (the large configurable chest)
+
+`extended_industrialization:large_configurable_chest`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java:394-397`, `LargeConfigurableChestMachineBlockEntity.java`; verified
+against the jar's blockstate/model/loot/crate texture and the tag source — see
+`FINDINGS.md` slice 17). The brief's pointer described a per-face routed chest
+(input face → storage → output face, a closed face refusing, an unconfigured chest
+storing nothing); the artefact is different, and the artefact governed this slice
+(the campaign's standing rule): MI's configurable chest at twice the slots, one
+pool of 54 `standardIOSlot(true)` stacks — player-insertable, pipe-insertable and
+pipe-extractable on **every face alike** (`registerItemApi` ignores the direction),
+each slot's pipe insert/extract toggles and adjusted capacity saved with it, and
+one output face with an auto-extract toggle for the push tick. Mechanically:
+
+- **the pool** (`LargeConfigurableChestMachineBlockEntity.java:32-41`): 54 slots in
+  a 9x6 GUI grid (`SlotPositions` 9,6 at (8,30), background height 180+54), no
+  tanks, no buffer (`registerItemApi` only). Here: a 54-slot container, every face
+  reaching every slot as both input and output (the static declaration), the menu
+  left undeclared (deviation 40).
+- **the per-slot config** (`AbstractConfigurableStack` + `ConfigurableItemStack`):
+  `pipesInsert`/`pipesExtract` (both on fresh) and `adjCap` (64 fresh, clamped
+  0..=64), saved per slot. Here: saved in the block entity's compound
+  (`chestBits{i}`/`chestCap{i}`), the insert toggle and capacity enforced through
+  `can_place_item` (`MIStorage.insert`'s filter), the extract toggle enforced by
+  the port's own tick. The player-lock half is gated (deviation 40).
+- **the orientation** (`OrientationComponent.Params(true, true, false)`): facing,
+  one output face (default north, upstream set from the placer's view; the
+  sneak-wrench sets it to the clicked face) and the `extractItems` toggle. When
+  the toggle is on the tick pushes every pipe-extractable stack into the output
+  neighbour (`autoExtractItems`, whole inventory, target not full). Here: saved
+  (`chestOut`/`chestExtract`), driven by the `chestout` harness command in place
+  of the wrench and GUI toggle.
+
+Every input the ported half names is carryable at `11cd443` (checked before writing
+code): the container is a static `ModContainer`, the insert refusal is the pin's
+`can_place_item` part hook, the push is an `ITEMS` capability insert in a
+transaction (the chainer/enderio precedent), and the configuration is saved NBT.
+The per-face modes, the capability extract gate and lock-by-item are the blocked
+parts below, not absent pin surfaces for the ported leg.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -923,6 +984,9 @@ leg.
 | `block_entity_tick` (17) | `TowerPart::block_entity_tick` | One tower tick: match the 212-block shape fresh, then drain/transmit at the matched winding tier's limits from the top-load source (slice 16). |
 | `block_entity_energy` (142) | `declare_tesla_receiver` / `declare_tesla_hatch` | The receiver's 192,000 FE in/out buffer and each hatch's tier buffer (600 * tier eu FE, insert-only); the superconductor hatch is not declared (i32 capacity overflow, deviation 39) (slice 16). |
 | `block_entity_tick` (17) | `ReceiverPart::block_entity_tick` | A receiver/hatch tick: no state change (the declared capability is the automation path; upstream's active flag and output-face auto-output are not ported) (slice 16). |
+| `block_entity_container` (16) | `declare_chest` | The chest's 54 slots, every face reaching every slot as input and output (slice 17). No tanks and no energy buffer are declared (upstream registers the item API alone). |
+| `block_entity_tick` (17) | `ChestPart::block_entity_tick` | One chest tick: size the 54 slots once, then, with auto-extract on, push every pipe-extractable slot's stack into the output neighbour through its item capability (slice 17). |
+| `can_place_item` (v1) | `ChestPart::can_place_item` | The per-slot insert gate upstream's `MIStorage` applies: `pipesInsert` off, or a slot already holding its adjusted capacity, refuses the capability/hopper insert (slice 17). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -949,6 +1013,14 @@ That block has no energy on its up face; nothing was extracted.
 Extracted 320 mB of extended_industrialization:steam from tank 1.
 /extended_industrialization calcify <ticks> <x> <y> <z>   (operator level 2, the harness control)
 Calcification set to 324000 ticks.
+/extended_industrialization chestslot <slot> <x> <y> <z> <open|insert|extract|closed|cap:N>   (operator level 2, the chest's per-slot harness surface)
+Chest slot 0 set to closed.
+/extended_industrialization chestout <x> <y> <z> <face> <on|off>   (operator level 2, the output face + auto-extract toggle)
+Chest output set to east, extract yes.
+/extended_industrialization itemput <amount> <x> <y> <z> <face> <item>   (operator level 2, inserts through the ITEMS capability)
+Inserted 5 of minecraft:cobblestone through the west face.
+/extended_industrialization itemtake <amount> <x> <y> <z> <face> <item>   (operator level 2, extracts through the ITEMS capability)
+Extracted 5 of minecraft:cobblestone through the west face.
 ```
 
 A boiler's own readout, from the slice-3 run:
@@ -959,9 +1031,13 @@ extended_industrialization:bronze_solar_boiler at 4,100,1: … rate 2 mB/t, calc
 ```
 
 `t=` is the world game time, so a read can tell a fresh reply from a stale one. `energy`, `fluid`,
-`drain`, `fluiddrain` and `calcify` are harness controls, not upstream gameplay (upstream has a GUI
-instead); `fluid`, `drain` and `fluiddrain` are deliberately **capability clients**, so they fail if
-the block does not publish that capability on the named side. `calcify` exists because the real
+`drain`, `fluiddrain`, `calcify`, `chestslot`, `chestout`, `itemput` and `itemtake` are harness
+controls, not upstream gameplay (upstream has a GUI instead); `fluid`, `drain`, `fluiddrain`,
+`itemput` and `itemtake` are deliberately **capability clients**, so they fail if the block does
+not publish that capability on the named side. `chestslot`/`chestout` are the GUI-less surface
+for the chest's per-slot toggles and output toggle (upstream's slot-config buttons and
+sneak-wrench); `itemput`'s item word takes a bare name or a full id (`cobblestone` is
+`minecraft:cobblestone`). `calcify` exists because the real
 curve takes six hours; the reset it is paired with (the axe) is the gameplay path.
 
 ## Content (`.hmod`)
@@ -1127,6 +1203,16 @@ recipes are **not carried**: they name MI components (`advanced_machine_hull`,
 none of which this campaign's MI port registers; the creative tab is the entry
 point.
 
+Slice 17 adds the large configurable chest the same way: iron-block-template block
+data, blockstate, a plain `cube_all` block model on the jar's own `large_steel_crate`
+texture (**996 B, byte-identical** — MIT; upstream's model is MI's machine loader
+over that casing, which 26.3 does not have), item model and definition, the 26.3-shaped
+self-drop loot table (the jar's carries the 1.21.1 plural condition, repaired as every
+earlier table here), creative-tab entry, lang keys, and both tag entries. The chest's
+craft and packer recipes are **not carried**: they name
+`modern_industrialization:configurable_chest` and `modern_industrialization:conveyor`,
+none of which this campaign's MI port registers; the creative tab is the entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -1206,7 +1292,16 @@ point.
 | **the chainer's controls** (unlinked, linked-unpowered, failed chain) | **tested** (slice 15) — in game: a stone first in the line holds the full 2,000 FE for 45 ticks and the target (bottle + 350 mB in place) takes nothing; the relay linked with an empty store moves nothing in 45 ticks. Unit-tested (`an_unlinked_unpowered_or_failed_chainer_moves_nothing`) |
 | **the chainer's combined item/fluid handlers** (every linked machine's slots/tanks exposed at the chainer) | **blocked(no proxy container/tank handler registration)** — `block_container`/`block_fluids` declare only the block's own BE storage at `11cd443`; no registration proxies other BEs' slots/tanks (deviation 38) |
 | **the machine chainer and relay blocks** | **tested** (slice 15) — placed, read back (`facing=east`), and broken into their own items (26.3 loot, 35 ticks each); an unmodded game answers `Unknown block type` for both |
-| large configurable chest, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
+| **the large configurable chest's pool** (54 `standardIOSlot(true)` slots, open both ways on every face) | **tested** (slice 17, `0.1.16` at `11cd443`) — a fresh chest reads `filled 0/54, output north, extract no`, slot 53 is the pool's last slot, and the container declares all 54 slots as inputs and outputs on all six faces. Unit-tested (`the_chest_is_54_slots_open_both_ways_by_default`, `the_chest_declares_54_slots_open_on_every_face`) |
+| **a west-face push through the item capability** | **tested** (slice 17) — `itemput 5 … west cobblestone` answers `Inserted 5 of minecraft:cobblestone through the west face.` and the readout shows slot 0 = `minecraft:cobblestone x5`, filled 1/54. The brief's input-face → storage → output routing does not exist upstream (one pool, no routing); the push/storage half of its assertion is this leg, the output half is the nest below |
+| **the tick's auto-extract to the configured output face** | **tested** (slice 17) — with extract off the east neighbour stays `filled 0/54` over 20 ticks and slot 0 keeps its stack; after `chestout … east on` the tick empties the source (`filled 0/54`, slot 0 empty) into the target's slot 0 (`minecraft:cobblestone x5`), and the stack leaves again through `itemtake` (`Extracted 5 … through the west face.`). Unit-tested (`chest_extractable_slots_skip_closed_and_empty_ones`, `chest_modes_close_a_slot_to_pipes_each_way`) |
+| **a slot configured closed; an all-closed chest** | **tested** (slice 17) — `chestslot 0 … closed` then a west-face push of 3 answers `Inserted 3 …` with slot 0 still empty and the stack in slot 1 (`insert_closed [0]` read back), i.e. the capability refused the closed slot through `can_place_item`; all 54 slots closed, the same push answers `Inserted 0 …` and the chest reads `filled 0/54`. Unit-tested (`chest_admission_stops_at_the_slots_adjusted_capacity` — cap refusal included) |
+| **the chest's saved configuration** | **tested** (slice 17) — unit-tested round-trip (`the_chest_config_round_trip_through_its_saved_form`, `the_chest_config_round_trip_through_the_saved_compound`); in game the east output, extract toggle and closed-slot list are read back from the saved compound by `info` across the leg |
+| **the large configurable chest block** | **tested** (slice 17) — placed, read back (`filled 0/54` … `insert_closed […]`), and broken into its own item (26.3 loot); an unmodded game answers `Unknown block type` for it |
+| **per-face input/output/closed modes** (the brief's west-in/east-out pointer) | **blocked(no per-face container admission hook)** — upstream has no per-face slot modes at all (`registerItemApi` ignores direction; the one directional state is the output face), and at `11cd443` `ModContainer` faces are static at registration while `can_place_item` carries no face, so no face could be closed even as a deviation (deviation 40) |
+| **the per-slot extract gate on the capability/hopper path** | **blocked(no can-take/extract admission hook)** — `surface.json` has no take/extract admission hook and `outputs` is static, so a hopper or pipe can still pull a configured-closed slot; the port's own auto-extract tick honours the toggle (deviation 40) |
+| **locking a slot to one item** (`playerLocked`/`lockedInstance`), the GUI slot panel, the 9x6 menu and the sneak-wrench | **blocked(no item-id resolution in can_place_item)** for the lock — the hook's event carries no host and `ItemKey` is opaque, so an incoming stack cannot be compared with a locked item id; the GUI/menu/wrench are **not ported** (no menu is declared; `chestslot`/`chestout` are the command surface, deviation 4's shape) |
+| universal transformer | **not ported** — the next recorded family |
 | **the tesla tower's shape** (five winding tiers of the 212-block, 17-layer template) | **tested** (slice 16, `0.1.15` at `11cd443`) — the pure rule decodes every registered tier (212 members: 23 S, 16 P, 129 T, 44 winding) and matches a built shape block-for-block; in game the copper shape forms (parsed `formed yes`, shape 0) and missing one silver block reads `formed no`. Unit-tested (`the_tower_shape_is_the_jars_212_blocks_over_17_layers`). The shape's energy-hatch blocks are **not ported** (deviation 39) |
 | **the tower/receiver cycle** (drain 640 FE, then 15,360 FE over the range cube at the same voltage) | **tested** (slice 16) — in game one cycle spends a 16,000 FE fill to 0 with the LV receiver reading back exactly 15,360 FE through `info` and drained through the capability. Unit-tested (`a_linked_in_range_receiver_gains_the_exact_fe`, `tesla_distribution_shares_fairly_after_the_smallest_room`) |
 | **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
@@ -1529,23 +1624,78 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     recipes are not carried (see Content); the creative tab is the entry
     point.
 
+40. **The chest has no per-face modes, no capability extract gate and no slot
+    lock; its GUI, menu and wrench are command surfaces** (slice 17): upstream's
+    chest is one 54-slot pool whose item handler ignores direction
+    (`registerItemApi`), whose per-slot config is `pipesInsert`/`pipesExtract` +
+    `adjCap` (+ the player lock), and whose only directional state is the single
+    output face with its auto-extract toggle. Three parts of that config have no
+    pin surface: per-face input/output/closed modes are
+    `blocked(no per-face container admission hook)` — `ModContainer` faces are a
+    static registration and `can_place_item`'s event (`pos`/`entity`/`slot`/
+    `stack`) carries no face, so a face cannot be closed even as a deviation
+    (and upstream has no such modes to be faithful to); the extract toggle on the
+    external capability/hopper path is
+    `blocked(no can-take/extract admission hook)` — there is no take-side hook in
+    `surface.json` and `outputs` is static, so a hopper can still pull a
+    closed slot, while the port's own auto-extract tick does honour it; and
+    lock-by-item is `blocked(no item-id resolution in can_place_item)` — the hook
+    receives no host and `ItemKey` is an opaque slot, so an incoming stack can
+    never be compared with a locked item id. What ships: the static 54-slot
+    all-faces container, the insert toggle + adjusted-capacity refusal through
+    `can_place_item` (a partial fill that crosses the cap in one insert is
+    refused only once the slot is already at it — the hook judges the incoming
+    stack, not the final total), the saved output face and extract toggle, and
+    the tick push. The 9x6 GUI menu, the sneak-wrench output/facing setting and
+    the slot-config buttons are not ported (`chestslot`/`chestout`/`itemput`/
+    `itemtake` are the harness surface, deviation 4's shape); the output face
+    defaults to north (upstream sets it from the placer's view on placement, and
+    `onPlaced` has no port surface here); breaking the chest spills its slots
+    as the engine spills any container (deviation 9's shape). The chest's own
+    craft/packer recipes are not carried (see Content); the creative tab is the
+    entry point.
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
 
-The large configurable chest (`large_configurable_chest`, recorded order after
-the tesla family), gated: jar inventory first from tag `1.16.5-1.21.1`
-(registration, slot count/layout, configured input/output/side rules, model),
-per-part pin gate before coding. In-game assertion when expressible: configure
-two faces (e.g. input west, output east), push an item stack into the input
-face through the container capability, tick, and assert the parsed readout's
-slot contents moved input -> storage -> output, a face configured closed
-refuses, and an unconfigured control stores nothing. The remaining families
-after it: universal transformer, nano suit / electric tools, the lethal coil
-and calibrator linking when their gates open (deviation 39).
+The universal transformer (`universal_transformer`, the last unported machine
+family in the recorded order), gated: jar inventory first from tag
+`1.16.5-1.21.1` (registration in `EIMachines.java`, its tanks/slots/buffer or
+lack of them, its EU conversion rule and limits, blockstate/model/loot), the
+per-part pin gate before coding (`block_energy` with a per-tier insert/extract
+cap and a tick that converts between the declared buffer and the neighbour
+capability is the shape slices 1-16 already run, so the gate is expected to
+pass on the energy leg). In-game assertion when expressible: fill its store
+through the energy capability at one tier, tick, and assert the parsed readout
+shows exactly the converted FE moved to a same-tier neighbour and nothing to
+a wrong-tier one (parsed FE before/after on both stores, the conversion ratio
+read from the jar's numbers, not assumed 1:1 in FE). Behind it: the nano suit
+and electric tools (item/armour components), and the lethal coil and
+calibrator linking when their gates open (deviation 39) and the chest's
+per-face/lock parts when theirs do (deviation 40).
 
 ## Changelog
 
+- **0.1.16 (slice 17, pin `11cd443`)**: the large configurable chest — one 54-slot
+  pool (`large_configurable_chest`) open both ways on every face, each slot's pipe
+  insert/extract toggles and adjusted capacity saved per slot (the insert side
+  enforced through `can_place_item`, the extract side by the auto-extract tick),
+  and a tick that pushes the pipe-extractable stacks into the neighbour on its
+  configured output face when auto-extract is on. Behind the `chestslot`/
+  `chestout`/`itemput`/`itemtake` harness commands (no GUI, no menu). Blocked:
+  per-face modes (`blocked(no per-face container admission hook)`), the
+  capability extract gate (`blocked(no can-take/extract admission hook)`) and
+  lock-by-item (`blocked(no item-id resolution in can_place_item)`) — deviation
+  40; the brief's per-face routing pointer corrected by the artefact. Proved
+  in game: 5 cobblestone pushed through the west face land in slot 0, nothing
+  moves while auto-extract is off, a closed slot refuses the capability insert
+  (slot 0 empty, stack in slot 1) and an all-closed chest stores nothing, then
+  output east + extract on empties slot 0 into the east neighbour's slot 0 on
+  the tick and the stack leaves again through the item capability.
+  `SELFTEST=chest` inverts the moved assertion (`EXIT:1`); the tesla, chainer,
+  beacon, processing-array, farmer, large-furnace, waste, composter, brewery,
+  extractor, honey and distilled legs stay green in the same run.
 - **0.1.15 (slice 16, pin `11cd443`)**: the tesla family — the tesla coil
   (LV, 192,000 FE buffer, 20 FE/t drain, 2,560 FE/t transfer, range 32), the
   tesla tower multiblock (212 blocks over 17 layers in five winding tiers —
@@ -1770,6 +1920,54 @@ One red leg, a harness-order defect, kept (the port was green throughout):
 transmissions (30,720 FE) instead of one cycle's 15,360 FE; the harness read was
 fixed and the final run parses exact. The leg is headless; no screenshot exists,
 and every claim is a parsed `ctl`/`info` readout.
+
+### Ladder — 0.1.16 (the large configurable chest, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the chest runtime tests, the chest declaration/NBT tests and no implementation | compile failed, exit 101, 63 errors (`ChestConfig`/`chest_container`/`CHEST_SLOTS` not found) (`chest-0.1.16/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through scoped local slots, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **190 passed** (was 181), 0 failed, clippy exit 0, `FMT_CHECK_EXIT:0` (`chest-0.1.16/sdk-ladder.log`; the first compile iterations are `sdk-test1.log`/`sdk-test2.log`, the clippy range-loop fix `sdk-ladder.log`'s predecessor run) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`chest-0.1.16/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **349,224 B**, SHA-256 `412291bcebc33a06204b43f1e1d812a33c9fb4c5f5bba6cbb66e6424ca4cd474`, 419 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`chest-0.1.16/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.16 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 349,224 B (`chest-0.1.16/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **51** recipe/loot files, every one in the 26.3 dialect (`chest-0.1.16/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`chest-0.1.16/sdk-verify-package.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-a973f76711fb` (`chest-0.1.16/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.15) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`chest-0.1.16/e2e-0.1.16-default.log`); the tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the chest |
+| counterfactual | `SELFTEST=chest tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the configured east output auto-extracted 5 cobblestone from slot 0 into the neighbour's slot 0, so the assertion is alive` + `EXIT:1` (`chest-0.1.16/e2e-0.1.16-selftest-chest.log`) |
+
+The chest lines quoted from `e2e-0.1.16-default.log`:
+
+```
+  chest info: …:large_configurable_chest at 145,100,20: filled 0/54, output north, extract no, insert_closed [], slots [0=empty, …, 53=empty], t=8146
+  itemput: Inserted 5 of minecraft:cobblestone through the west face.
+  source chest after the push: … filled 1/54, …, slots [0=minecraft:cobblestone x5, 1=empty, …], …
+  target chest while extract is off: … filled 0/54, …
+  the closed slot refused the capability insert (slot 0 empty, stack in slot 1)
+  itemput into the all-closed chest: Inserted 0 of minecraft:cobblestone through the west face.
+  chestout: Chest output set to east, extract yes.
+  source chest after the east pushes: … filled 0/54, output east, extract yes, …, slots [0=empty, …], …
+  target chest after the east pushes: … filled 1/54, …, slots [0=minecraft:cobblestone x5, …], …
+  input -> storage -> output parsed exact (west push slot 0 x5, east tick emptied it, target slot 0 x5)
+  itemtake: Extracted 5 of minecraft:cobblestone through the west face.
+  break large_configurable_chest at 145,100,20: {"block":"minecraft:air",…,"drops":{"extended_industrialization:large_configurable_chest":1},…}
+```
+
+Five red legs, all harness defects, kept (the port was green throughout the
+last four): an invocation error (`e2e-0.1.16-default-cwd-error.log`, `EXIT:127`)
+ran `tools/e2e.sh` relative to the campaign root instead of
+`bash ports/<mod>/tools/e2e.sh` (slice 13's known shape); the slot-53 parse
+(`…-red-slot53.log`, FAIL + `EXIT:1`) — the first `chest_slot_of` used a sed
+bracket expression this sed rejects, rewritten with bash parameter expansion;
+the item-word parse (`…-red-itemword.log`) — the `<item:word>` argument parser
+stops at `:` (`Expected whitespace to end one argument`), so the leg passes the
+bare name `cobblestone`, which `itemput` namespaces itself; and two creeper
+deaths (`…-red-creeper.log`, `…-red-creeper2.log`) — a spawned creeper killed
+the player during the long survival breaks, fixed in the harness by
+`gamerule spawn_mobs false` in `arena()` (summoned animals unaffected). The
+leg is headless; no screenshot was taken; every claim is a parsed
+`ctl`/`info` readout.
 
 ### Ladder — 0.1.14 (the machine chainer, pin `11cd443`)
 
@@ -2401,18 +2599,8 @@ port's own counter.
 
 ## Next slice
 
-**The machine chainer**, from the coverage table's remaining families (the recorded order
-after the electric beacon: machine chainer, then the tesla family). Why it fits next: it
-is the `machines` tier's remaining electric single-family framework on surfaces this
-package already runs — an LV buffer and tick, block-read neighbourhood rules and a parsed
-readout over the machines it links — needing no recipe table or new fluid. First step:
-jar inventory from tag `1.16.5-1.21.1` (registration in `EIMachines.java`, its
-tanks/slots/buffer or lack of them, its link/tick rule and EU cost, its
-blockstate/model/loot and overlays), confirming each surface at the pin and naming any
-absent part `blocked(<symbol>)` per part before writing code. The in-game assertion, in
-the same e2e leg: place the documented block(s), run exactly one cycle's FE through the
-chained machine, assert the store spent to 0 (parsed) and the chained effect read back
-through `ctl` (the target machine's parsed state, not the absence of an error); an
-unpowered/unlinked control the inventory defines spends and applies nothing;
-`SELFTEST=chainer` inverts the effect assertion to `FAIL`/`EXIT:1`. Behind it: the tesla
-family, then the large configurable chest and the universal transformer.
+**The universal transformer** — see the `## Next slice` section after deviation
+40 above (the last unported machine family in the recorded order, gated the
+same way: jar inventory from tag `1.16.5-1.21.1`, per-part pin gate before
+coding, one parsed conversion cycle in game). This tail section is kept only
+as the end-of-file marker; the proposal above governs.

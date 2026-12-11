@@ -104,5 +104,7 @@
   "block.extended_industrialization.superconductor_tesla_winding": "Superconductor Tesla Winding",
   "item.extended_industrialization.superconductor_tesla_winding": "Superconductor Tesla Winding",
   "block.extended_industrialization.polished_silver_machine_casing": "Polished Silver Machine Casing",
-  "item.extended_industrialization.polished_silver_machine_casing": "Polished Silver Machine Casing"
+  "item.extended_industrialization.polished_silver_machine_casing": "Polished Silver Machine Casing",
+  "block.extended_industrialization.large_configurable_chest": "Large Configurable Chest",
+  "item.extended_industrialization.large_configurable_chest": "Large Configurable Chest"
 }

@@ -326,6 +326,10 @@ chainer_links_of() { sed -nE 's/.*links ([0-9]+),.*/\1/p' <<<"$1"; }
 chainer_relays_of() { sed -nE 's/.*relays ([0-9]+),.*/\1/p' <<<"$1"; }
 # chainer_fail_of LINE: the position that failed the chain ("-" when none).
 chainer_fail_of() { sed -nE 's/.*fail ([^,]+),.*/\1/p' <<<"$1"; }
+# tesla_link_of LINE: a receiver readout's link state.
+tesla_link_of() { sed -nE 's/.*link ([a-z_]+),.*/\1/p' <<<"$1"; }
+# tesla_receivers_of LINE: how many receivers a transmitter would feed now.
+tesla_receivers_of() { sed -nE 's/.*receivers ([0-9]+),.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -434,7 +438,20 @@ control() {
               extended_industrialization:processing_array \
               extended_industrialization:electric_beacon \
               extended_industrialization:machine_chainer \
-              extended_industrialization:machine_chainer_relay; do
+              extended_industrialization:machine_chainer_relay \
+              extended_industrialization:tesla_tower \
+              extended_industrialization:tesla_coil \
+              extended_industrialization:tesla_receiver \
+              extended_industrialization:lv_tesla_receiver_hatch \
+              extended_industrialization:mv_tesla_receiver_hatch \
+              extended_industrialization:hv_tesla_receiver_hatch \
+              extended_industrialization:ev_tesla_receiver_hatch \
+              extended_industrialization:copper_tesla_winding \
+              extended_industrialization:electrum_tesla_winding \
+              extended_industrialization:aluminum_tesla_winding \
+              extended_industrialization:annealed_copper_tesla_winding \
+              extended_industrialization:superconductor_tesla_winding \
+              extended_industrialization:polished_silver_machine_casing; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -2621,6 +2638,387 @@ echo "  chained machine after the product was taken out: $tline"
 [ "$(slot_of "$tline" 2)" = empty ] || fail "the filled bottle did not leave through the container: $tline"
 echo "  the filled bottle left the chained machine through the container capability"
 
+
+echo "== the tesla family: one cycle's FE through the copper tower/receiver link =="
+# A copper-winding tesla tower at (90,100,20) facing north — the jar's 212-block
+# shape (TeslaTowerShapes decoded: clean-stainless base, winding rings, silver
+# ball; 17 layers over y=100..116) — an LV tesla receiver at (90,100,34) inside
+# its range cube from the top-load source (90,114,23), an MV receiver hatch
+# beside it (wrong voltage), and a far LV receiver at (90,100,60) past range.
+# One copper tick pays 640 FE of passive drain, then transmits 15,360 FE: a
+# 16,000 FE fill spends to 0 and the receiver reads back exactly 15,360 FE.
+# The coil at (135,100,20) repeats the leg at its own numbers (20 drain +
+# 2,560 transfer = a 2,580 FE fill).
+ctl command "fill 84 99 16 96 99 30 minecraft:stone" >/dev/null
+ctl command "fill 84 100 16 96 118 30 minecraft:air" >/dev/null
+ctl command "fill 84 99 32 98 99 66 minecraft:stone" >/dev/null
+ctl command "fill 84 100 32 98 103 66 minecraft:air" >/dev/null
+ctl command "tp @s 90.5 101 24.5" >/dev/null
+ctl wait 8
+ctl command "setblock 90 100 20 extended_industrialization:tesla_tower[facing=north]" >/dev/null
+while read -r bx by bz blk; do ctl command "setblock $bx $by $bz $blk" >/dev/null; done <<'TESLA_TOWER_MEMBERS'
+92 100 26 extended_industrialization:clean_stainless_steel_machine_casing
+91 100 26 extended_industrialization:clean_stainless_steel_machine_casing
+90 100 26 extended_industrialization:clean_stainless_steel_machine_casing
+89 100 26 extended_industrialization:clean_stainless_steel_machine_casing
+88 100 26 extended_industrialization:clean_stainless_steel_machine_casing
+93 100 25 extended_industrialization:clean_stainless_steel_machine_casing
+92 100 25 extended_industrialization:clean_stainless_steel_machine_casing
+91 100 25 extended_industrialization:copper_tesla_winding
+90 100 25 extended_industrialization:copper_tesla_winding
+89 100 25 extended_industrialization:copper_tesla_winding
+88 100 25 extended_industrialization:clean_stainless_steel_machine_casing
+87 100 25 extended_industrialization:clean_stainless_steel_machine_casing
+93 100 24 extended_industrialization:clean_stainless_steel_machine_casing
+92 100 24 extended_industrialization:copper_tesla_winding
+91 100 24 extended_industrialization:copper_tesla_winding
+90 100 24 extended_industrialization:copper_tesla_winding
+89 100 24 extended_industrialization:copper_tesla_winding
+88 100 24 extended_industrialization:copper_tesla_winding
+87 100 24 extended_industrialization:clean_stainless_steel_machine_casing
+93 100 23 extended_industrialization:clean_stainless_steel_machine_casing
+92 100 23 extended_industrialization:copper_tesla_winding
+91 100 23 extended_industrialization:copper_tesla_winding
+90 100 23 extended_industrialization:copper_tesla_winding
+89 100 23 extended_industrialization:copper_tesla_winding
+88 100 23 extended_industrialization:copper_tesla_winding
+87 100 23 extended_industrialization:clean_stainless_steel_machine_casing
+93 100 22 extended_industrialization:clean_stainless_steel_machine_casing
+92 100 22 extended_industrialization:copper_tesla_winding
+91 100 22 extended_industrialization:copper_tesla_winding
+90 100 22 extended_industrialization:copper_tesla_winding
+89 100 22 extended_industrialization:copper_tesla_winding
+88 100 22 extended_industrialization:copper_tesla_winding
+87 100 22 extended_industrialization:clean_stainless_steel_machine_casing
+93 100 21 extended_industrialization:clean_stainless_steel_machine_casing
+92 100 21 extended_industrialization:clean_stainless_steel_machine_casing
+91 100 21 extended_industrialization:copper_tesla_winding
+90 100 21 extended_industrialization:copper_tesla_winding
+89 100 21 extended_industrialization:copper_tesla_winding
+88 100 21 extended_industrialization:clean_stainless_steel_machine_casing
+87 100 21 extended_industrialization:clean_stainless_steel_machine_casing
+92 100 20 extended_industrialization:clean_stainless_steel_machine_casing
+91 100 20 extended_industrialization:clean_stainless_steel_machine_casing
+89 100 20 extended_industrialization:clean_stainless_steel_machine_casing
+88 100 20 extended_industrialization:clean_stainless_steel_machine_casing
+91 101 25 extended_industrialization:copper_tesla_winding
+90 101 25 extended_industrialization:copper_tesla_winding
+89 101 25 extended_industrialization:copper_tesla_winding
+92 101 24 extended_industrialization:copper_tesla_winding
+88 101 24 extended_industrialization:copper_tesla_winding
+92 101 23 extended_industrialization:copper_tesla_winding
+90 101 23 extended_industrialization:copper_tesla_winding
+88 101 23 extended_industrialization:copper_tesla_winding
+92 101 22 extended_industrialization:copper_tesla_winding
+88 101 22 extended_industrialization:copper_tesla_winding
+91 101 21 extended_industrialization:copper_tesla_winding
+90 101 21 extended_industrialization:copper_tesla_winding
+89 101 21 extended_industrialization:copper_tesla_winding
+90 102 23 extended_industrialization:copper_tesla_winding
+90 103 23 extended_industrialization:copper_tesla_winding
+91 104 25 extended_industrialization:polished_silver_machine_casing
+90 104 25 extended_industrialization:polished_silver_machine_casing
+89 104 25 extended_industrialization:polished_silver_machine_casing
+92 104 24 extended_industrialization:polished_silver_machine_casing
+90 104 24 extended_industrialization:stainless_steel_machine_casing_pipe
+88 104 24 extended_industrialization:polished_silver_machine_casing
+92 104 23 extended_industrialization:polished_silver_machine_casing
+91 104 23 extended_industrialization:stainless_steel_machine_casing_pipe
+90 104 23 extended_industrialization:copper_tesla_winding
+89 104 23 extended_industrialization:stainless_steel_machine_casing_pipe
+88 104 23 extended_industrialization:polished_silver_machine_casing
+92 104 22 extended_industrialization:polished_silver_machine_casing
+90 104 22 extended_industrialization:stainless_steel_machine_casing_pipe
+88 104 22 extended_industrialization:polished_silver_machine_casing
+91 104 21 extended_industrialization:polished_silver_machine_casing
+90 104 21 extended_industrialization:polished_silver_machine_casing
+89 104 21 extended_industrialization:polished_silver_machine_casing
+90 105 23 extended_industrialization:copper_tesla_winding
+91 106 25 extended_industrialization:polished_silver_machine_casing
+90 106 25 extended_industrialization:polished_silver_machine_casing
+89 106 25 extended_industrialization:polished_silver_machine_casing
+92 106 24 extended_industrialization:polished_silver_machine_casing
+90 106 24 extended_industrialization:stainless_steel_machine_casing_pipe
+88 106 24 extended_industrialization:polished_silver_machine_casing
+92 106 23 extended_industrialization:polished_silver_machine_casing
+91 106 23 extended_industrialization:stainless_steel_machine_casing_pipe
+90 106 23 extended_industrialization:copper_tesla_winding
+89 106 23 extended_industrialization:stainless_steel_machine_casing_pipe
+88 106 23 extended_industrialization:polished_silver_machine_casing
+92 106 22 extended_industrialization:polished_silver_machine_casing
+90 106 22 extended_industrialization:stainless_steel_machine_casing_pipe
+88 106 22 extended_industrialization:polished_silver_machine_casing
+91 106 21 extended_industrialization:polished_silver_machine_casing
+90 106 21 extended_industrialization:polished_silver_machine_casing
+89 106 21 extended_industrialization:polished_silver_machine_casing
+90 107 23 extended_industrialization:copper_tesla_winding
+91 108 25 extended_industrialization:polished_silver_machine_casing
+90 108 25 extended_industrialization:polished_silver_machine_casing
+89 108 25 extended_industrialization:polished_silver_machine_casing
+92 108 24 extended_industrialization:polished_silver_machine_casing
+90 108 24 extended_industrialization:stainless_steel_machine_casing_pipe
+88 108 24 extended_industrialization:polished_silver_machine_casing
+92 108 23 extended_industrialization:polished_silver_machine_casing
+91 108 23 extended_industrialization:stainless_steel_machine_casing_pipe
+90 108 23 extended_industrialization:copper_tesla_winding
+89 108 23 extended_industrialization:stainless_steel_machine_casing_pipe
+88 108 23 extended_industrialization:polished_silver_machine_casing
+92 108 22 extended_industrialization:polished_silver_machine_casing
+90 108 22 extended_industrialization:stainless_steel_machine_casing_pipe
+88 108 22 extended_industrialization:polished_silver_machine_casing
+91 108 21 extended_industrialization:polished_silver_machine_casing
+90 108 21 extended_industrialization:polished_silver_machine_casing
+89 108 21 extended_industrialization:polished_silver_machine_casing
+90 109 23 extended_industrialization:copper_tesla_winding
+91 110 25 extended_industrialization:polished_silver_machine_casing
+90 110 25 extended_industrialization:polished_silver_machine_casing
+89 110 25 extended_industrialization:polished_silver_machine_casing
+92 110 24 extended_industrialization:polished_silver_machine_casing
+90 110 24 extended_industrialization:stainless_steel_machine_casing_pipe
+88 110 24 extended_industrialization:polished_silver_machine_casing
+92 110 23 extended_industrialization:polished_silver_machine_casing
+91 110 23 extended_industrialization:stainless_steel_machine_casing_pipe
+90 110 23 extended_industrialization:copper_tesla_winding
+89 110 23 extended_industrialization:stainless_steel_machine_casing_pipe
+88 110 23 extended_industrialization:polished_silver_machine_casing
+92 110 22 extended_industrialization:polished_silver_machine_casing
+90 110 22 extended_industrialization:stainless_steel_machine_casing_pipe
+88 110 22 extended_industrialization:polished_silver_machine_casing
+91 110 21 extended_industrialization:polished_silver_machine_casing
+90 110 21 extended_industrialization:polished_silver_machine_casing
+89 110 21 extended_industrialization:polished_silver_machine_casing
+90 111 23 extended_industrialization:copper_tesla_winding
+91 112 24 extended_industrialization:polished_silver_machine_casing
+90 112 24 extended_industrialization:polished_silver_machine_casing
+89 112 24 extended_industrialization:polished_silver_machine_casing
+91 112 23 extended_industrialization:polished_silver_machine_casing
+90 112 23 extended_industrialization:polished_silver_machine_casing
+89 112 23 extended_industrialization:polished_silver_machine_casing
+91 112 22 extended_industrialization:polished_silver_machine_casing
+90 112 22 extended_industrialization:polished_silver_machine_casing
+89 112 22 extended_industrialization:polished_silver_machine_casing
+91 113 25 extended_industrialization:polished_silver_machine_casing
+90 113 25 extended_industrialization:polished_silver_machine_casing
+89 113 25 extended_industrialization:polished_silver_machine_casing
+92 113 24 extended_industrialization:polished_silver_machine_casing
+91 113 24 extended_industrialization:polished_silver_machine_casing
+90 113 24 extended_industrialization:polished_silver_machine_casing
+89 113 24 extended_industrialization:polished_silver_machine_casing
+88 113 24 extended_industrialization:polished_silver_machine_casing
+92 113 23 extended_industrialization:polished_silver_machine_casing
+91 113 23 extended_industrialization:polished_silver_machine_casing
+90 113 23 extended_industrialization:polished_silver_machine_casing
+89 113 23 extended_industrialization:polished_silver_machine_casing
+88 113 23 extended_industrialization:polished_silver_machine_casing
+92 113 22 extended_industrialization:polished_silver_machine_casing
+91 113 22 extended_industrialization:polished_silver_machine_casing
+90 113 22 extended_industrialization:polished_silver_machine_casing
+89 113 22 extended_industrialization:polished_silver_machine_casing
+88 113 22 extended_industrialization:polished_silver_machine_casing
+91 113 21 extended_industrialization:polished_silver_machine_casing
+90 113 21 extended_industrialization:polished_silver_machine_casing
+89 113 21 extended_industrialization:polished_silver_machine_casing
+91 114 25 extended_industrialization:polished_silver_machine_casing
+90 114 25 extended_industrialization:polished_silver_machine_casing
+89 114 25 extended_industrialization:polished_silver_machine_casing
+92 114 24 extended_industrialization:polished_silver_machine_casing
+91 114 24 extended_industrialization:polished_silver_machine_casing
+90 114 24 extended_industrialization:polished_silver_machine_casing
+89 114 24 extended_industrialization:polished_silver_machine_casing
+88 114 24 extended_industrialization:polished_silver_machine_casing
+92 114 23 extended_industrialization:polished_silver_machine_casing
+91 114 23 extended_industrialization:polished_silver_machine_casing
+90 114 23 extended_industrialization:polished_silver_machine_casing
+89 114 23 extended_industrialization:polished_silver_machine_casing
+88 114 23 extended_industrialization:polished_silver_machine_casing
+92 114 22 extended_industrialization:polished_silver_machine_casing
+91 114 22 extended_industrialization:polished_silver_machine_casing
+90 114 22 extended_industrialization:polished_silver_machine_casing
+89 114 22 extended_industrialization:polished_silver_machine_casing
+88 114 22 extended_industrialization:polished_silver_machine_casing
+91 114 21 extended_industrialization:polished_silver_machine_casing
+90 114 21 extended_industrialization:polished_silver_machine_casing
+89 114 21 extended_industrialization:polished_silver_machine_casing
+91 115 25 extended_industrialization:polished_silver_machine_casing
+90 115 25 extended_industrialization:polished_silver_machine_casing
+89 115 25 extended_industrialization:polished_silver_machine_casing
+92 115 24 extended_industrialization:polished_silver_machine_casing
+91 115 24 extended_industrialization:polished_silver_machine_casing
+90 115 24 extended_industrialization:polished_silver_machine_casing
+89 115 24 extended_industrialization:polished_silver_machine_casing
+88 115 24 extended_industrialization:polished_silver_machine_casing
+92 115 23 extended_industrialization:polished_silver_machine_casing
+91 115 23 extended_industrialization:polished_silver_machine_casing
+90 115 23 extended_industrialization:polished_silver_machine_casing
+89 115 23 extended_industrialization:polished_silver_machine_casing
+88 115 23 extended_industrialization:polished_silver_machine_casing
+92 115 22 extended_industrialization:polished_silver_machine_casing
+91 115 22 extended_industrialization:polished_silver_machine_casing
+90 115 22 extended_industrialization:polished_silver_machine_casing
+89 115 22 extended_industrialization:polished_silver_machine_casing
+88 115 22 extended_industrialization:polished_silver_machine_casing
+91 115 21 extended_industrialization:polished_silver_machine_casing
+90 115 21 extended_industrialization:polished_silver_machine_casing
+89 115 21 extended_industrialization:polished_silver_machine_casing
+91 116 24 extended_industrialization:polished_silver_machine_casing
+90 116 24 extended_industrialization:polished_silver_machine_casing
+89 116 24 extended_industrialization:polished_silver_machine_casing
+91 116 23 extended_industrialization:polished_silver_machine_casing
+90 116 23 extended_industrialization:polished_silver_machine_casing
+89 116 23 extended_industrialization:polished_silver_machine_casing
+91 116 22 extended_industrialization:polished_silver_machine_casing
+90 116 22 extended_industrialization:polished_silver_machine_casing
+89 116 22 extended_industrialization:polished_silver_machine_casing
+TESLA_TOWER_MEMBERS
+ctl wait 10
+got=$(ctl block 90 100 20 | jq -r '.name // .block // empty')
+echo "  block(90,100,20) = $got"
+[ "$got" = "extended_industrialization:tesla_tower" ] || fail "expected the tesla tower at 90,100,20, got '$got'"
+line=$(info 90 100 20)
+echo "  tower info: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the copper tower shape did not form: $line"
+[ "$(batch_shape_of "$line")" = 0 ] || fail "the formed tower is not the copper winding tier: $line"
+case "$line" in
+    *"copper_tesla_winding"*"range 32"*"drain 640 FE/t"*"transfer 15360 FE/t"*) ;;
+    *) fail "the copper tower's limits are not the jar's: $line" ;;
+esac
+ctl command "setblock 90 100 34 extended_industrialization:tesla_receiver" >/dev/null
+ctl command "setblock 86 100 34 extended_industrialization:mv_tesla_receiver_hatch" >/dev/null
+ctl command "setblock 90 100 60 extended_industrialization:tesla_receiver" >/dev/null
+ctl wait 8
+line=$(info 90 100 20)
+echo "  tower with its receivers: $line"
+[ "$(tesla_receivers_of "$line")" = 1 ] || fail "the tower would not feed exactly the in-range LV receiver: $line"
+rline=$(info 90 100 34)
+echo "  receiver info: $rline"
+[ "$(tesla_link_of "$rline")" = success ] || fail "the LV receiver is not linked to the tower: $rline"
+hray=$(info 86 100 34)
+echo "  mv hatch info: $hray"
+[ "$(tesla_link_of "$hray")" = mismatching_voltage ] || fail "the MV hatch did not read back as wrong voltage: $hray"
+[ "$(capacity_of "$hray")" = 768000 ] || fail "the MV hatch buffer is not 600*128 EU in FE: $hray"
+fline=$(info 90 100 60)
+echo "  far receiver info: $fline"
+[ "$(tesla_link_of "$fline")" = no_link ] || fail "the far receiver is not unlinked: $fline"
+# Unpowered control: no FE in the tower, nothing moves for 20 ticks.
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+rline=$(info 90 100 34)
+echo "  receiver after the unpowered wait: $rline"
+[ "$(energy_of "$rline")" = 0 ] || fail "the unpowered tower fed its receiver: $rline"
+# Mis-shaped control: one silver ball block out, a 16,000 FE fill is held whole.
+ctl command "setblock 90 112 23 minecraft:air" >/dev/null
+ctl wait 6
+line=$(info 90 100 20)
+echo "  tower missing one silver block: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "the tower still formed without its silver block: $line"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+line=$(info 90 100 20)
+echo "  mis-shaped tower after 20 ticks: $line"
+[ "$(energy_of "$line")" = 16000 ] || fail "the mis-shaped tower spent FE: $line"
+rline=$(info 90 100 34)
+[ "$(energy_of "$rline")" = 0 ] || fail "the mis-shaped tower fed its receiver: $rline"
+# Empty the store while still mis-shaped: a charged tower transmits the moment
+# the shape completes again (the red-order leg: receiver read 30720 FE).
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl wait 4
+ctl command "setblock 90 112 23 extended_industrialization:polished_silver_machine_casing" >/dev/null
+ctl wait 8
+line=$(info 90 100 20)
+echo "  tower completed again: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the tower did not form once completed: $line"
+# One powered cycle: the 16,000 FE fill spends to 0 (640 drain + 15,360
+# transmitted) and the receiver reads back exactly the transmitted FE.
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+TESLA_DONE=0
+for _ in $(seq 1 30); do
+    rline=$(info 90 100 34)
+    if [ "$(energy_of "$rline")" = 15360 ]; then
+        TESLA_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+line=$(info 90 100 20)
+echo "  tower after one cycle: $line"
+echo "  receiver after one cycle: $rline"
+if [ "$SELFTEST" = tesla ]; then
+    [ "$TESLA_DONE" = 0 ] \
+        || fail "SELFTEST: the copper tower paid 640 FE of drain and transmitted exactly 15360 FE to the linked receiver, spending to 0, so the assertion is alive"
+fi
+[ "$TESLA_DONE" = 1 ] || fail "the tower/receiver link never delivered one cycle's FE: $rline"
+[ "$(energy_of "$line")" = 0 ] || fail "the tower's fill did not spend to 0 (640 drain + 15360 sent): $line"
+[ "$(capacity_of "$rline")" = 192000 ] || fail "the receiver buffer is not 600*32 EU in FE: $rline"
+hray=$(info 86 100 34)
+echo "  mv hatch after the powered cycle: $hray"
+[ "$(energy_of "$hray")" = 0 ] || fail "the wrong-voltage hatch took FE from the LV tower: $hray"
+fline=$(info 90 100 60)
+echo "  far receiver after the powered cycle: $fline"
+[ "$(energy_of "$fline")" = 0 ] || fail "the out-of-range receiver took FE: $fline"
+echo "  one cycle parsed exact (tower 16000 -> 0, receiver 0 -> 15360 FE, wrong-tier and far receivers inert)"
+# The receiver's FE leaves through its declared energy capability.
+REPLY=$(say "extended_industrialization drain 15360 90 100 34 down" >/dev/null; wait_chat "Extracted 15360 FE.")
+echo "  drain: $REPLY"
+rline=$(info 90 100 34)
+echo "  receiver after the drain: $rline"
+[ "$(energy_of "$rline")" = 0 ] || fail "the receiver's FE did not leave through the capability: $rline"
+echo "  the receiver's FE left through the energy capability"
+# The coil leg at its own numbers, with the three remaining hatch tiers read back.
+ctl command "fill 130 99 16 140 99 40 minecraft:stone" >/dev/null
+ctl command "fill 130 100 16 140 103 40 minecraft:air" >/dev/null
+ctl command "tp @s 135.5 101 24.5" >/dev/null
+ctl wait 8
+ctl command "setblock 135 100 20 extended_industrialization:tesla_coil" >/dev/null
+ctl command "setblock 135 100 30 extended_industrialization:tesla_receiver" >/dev/null
+ctl command "setblock 132 100 30 extended_industrialization:lv_tesla_receiver_hatch" >/dev/null
+ctl command "setblock 138 100 30 extended_industrialization:hv_tesla_receiver_hatch" >/dev/null
+ctl command "setblock 135 100 36 extended_industrialization:ev_tesla_receiver_hatch" >/dev/null
+ctl wait 8
+cline=$(info 135 100 20)
+echo "  coil info: $cline"
+[ "$(tesla_receivers_of "$cline")" = 2 ] || fail "the coil would not feed exactly its two in-range LV receivers (its receiver and the LV hatch): $cline"
+case "$cline" in
+    *"range 32"*"drain 20 FE/t"*"transfer 2560 FE/t"*) ;;
+    *) fail "the coil's limits are not the jar's LV numbers: $cline" ;;
+esac
+for pair in "132:lv_tesla_receiver_hatch:192000" "138:hv_tesla_receiver_hatch:6144000" "135:ev_tesla_receiver_hatch:49152000"; do
+    hx=${pair%%:*}; rest=${pair#*:}; hid=${rest%%:*}; hcap=${rest##*:}
+    hz=30; [ "$hid" = ev_tesla_receiver_hatch ] && hz=36
+    hline=$(info "$hx" 100 "$hz")
+    echo "  $hid info: $hline"
+    [ "$(capacity_of "$hline")" = "$hcap" ] || fail "the $hid buffer is not its tier's 600*eu EU in FE: $hline"
+done
+say "extended_industrialization energy 2580 135 100 20"
+REPLY=$(wait_chat "Energy set to 2580 FE.")
+echo "  energy: $REPLY"
+# Two LV receivers in range (the coil's receiver and the LV hatch beside it;
+# the tower's receiver is 45 blocks west, out of this coil's cube): the
+# 2,560 FE transfer limit shares fairly, 1,280 FE each, after the 20 FE drain.
+ctl wait 20
+cline=$(info 135 100 20)
+echo "  coil after one cycle: $cline"
+rline=$(info 135 100 30)
+echo "  coil receiver after one cycle: $rline"
+[ "$(energy_of "$cline")" = 0 ] || fail "the coil's fill did not spend to 0 (20 drain + 2560 sent): $cline"
+[ "$(energy_of "$rline")" = 1280 ] || fail "the coil's receiver did not read back its fair share of one cycle: $rline"
+echo "  the coil paid 20 FE of drain and transmitted its 2560 FE/t limit (1,280 FE to its receiver)"
+# Temp row for the winding/polished breaks in the final section.
+ctl command "setblock 86 100 44 extended_industrialization:polished_silver_machine_casing" >/dev/null
+ctl command "setblock 88 100 44 extended_industrialization:copper_tesla_winding" >/dev/null
+ctl command "setblock 90 100 44 extended_industrialization:electrum_tesla_winding" >/dev/null
+ctl command "setblock 92 100 44 extended_industrialization:aluminum_tesla_winding" >/dev/null
+ctl command "setblock 94 100 44 extended_industrialization:annealed_copper_tesla_winding" >/dev/null
+ctl command "setblock 96 100 44 extended_industrialization:superconductor_tesla_winding" >/dev/null
+ctl wait 6
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # Terrain grass grew into the sight line to the beacon (the 0.1.13 red leg
 # `e2e-0.1.13-default-red-grass.log`: short_grass at [58,105,15] in the way).
@@ -2794,6 +3192,24 @@ for pair in "70:machine_chainer" "71:machine_chainer_relay"; do
         || fail "the broken $bid did not drop its own item: $BROKE"
 done
 echo "  the chainer's and the relay's loot tables dropped one of their own items"
+for pair in "90:20:tesla_tower" "90:34:tesla_receiver" "86:34:mv_tesla_receiver_hatch" "90:60:tesla_receiver" \
+            "135:20:tesla_coil" "135:30:tesla_receiver" "132:30:lv_tesla_receiver_hatch" \
+            "138:30:hv_tesla_receiver_hatch" "135:36:ev_tesla_receiver_hatch" \
+            "86:44:polished_silver_machine_casing" "88:44:copper_tesla_winding" \
+            "90:44:electrum_tesla_winding" "92:44:aluminum_tesla_winding" \
+            "94:44:annealed_copper_tesla_winding" "96:44:superconductor_tesla_winding"; do
+    bx=${pair%%:*}; rest=${pair#*:}; bz=${rest%%:*}; bid=${rest#*:}
+    ctl command "tp @s $bx.5 101 $bz.5" >/dev/null
+    ctl wait 6
+    ctl look-at-block "$bx" 100 "$bz" up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$bx" 100 "$bz" 2>&1 || true)
+    echo "  break $bid at $bx,100,$bz: $BROKE"
+    jq -e --arg id "extended_industrialization:$bid" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken $bid did not drop its own item: $BROKE"
+done
+echo "  each tesla block's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -2801,4 +3217,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver)"

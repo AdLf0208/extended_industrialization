@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "extended_industrialization:block/mv_tesla_receiver_hatch"
+  }
+}

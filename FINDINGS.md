@@ -410,3 +410,51 @@ slots or tanks, so the combined item/fluid handler is
 relay pass-through, the caps and the EU forwarding are ported; upstream's
 auto-extract toggles, output-direction sidedness, client highlight renderer
 and the `machine_chainer_many` advancement trigger are recorded deviations.
+
+## Slice 16 — the tesla family (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (blockstates/models/loot for the coil, lethal coil,
+tower, receiver, five receiver hatches, five windings, particle generator and
+polished silver casing; the overlay/winding textures; the guide
+`machines/tesla.md`; the `tesla_tower_tier` data map and the `tesla` damage
+type) and the tag source (`EIMachines.java:212,399-440`, `EIConfig.java:66-99`,
+`TeslaCoilMachineBlockEntity.java`, `TeslaTowerBlockEntity.java` +
+`TeslaTowerShapes.java` + `TeslaTowerTier.java`, `TeslaReceiverMachineBlockEntity.java`,
+`TeslaReceiverHatchBlockEntity.java`, `LethalTeslaCoilMachineBlockEntity.java`,
+`TeslaParticleGeneratorMachineBlockEntity.java`, the `network/` package
+(`TeslaNetwork`, `TeslaTransferLimits`, `TeslaTransmitterComponent`,
+`TeslaReceiverComponent`, `TeslaReceiver`), `TeslaCalibratorItem.java`,
+`TeslaHandheldReceiverItem.java`, `PlayerTeslaReceiver.java`,
+`TeslaTowerUpgradeComponent.java`; `CableTier.java` and `CasingComponent.java`
+and `ShapeTemplate.java` read in the modern_industrialization clone):
+
+| What | Upstream | Where |
+|---|---|---|
+| network | one transmitter per network, keyed by its own `WorldPos`; receivers join by key, and may take energy only when the transmitter is loaded, of exactly the receiver's cable tier, and within range on every axis (same dimension unless interdimensional). Voltage is checked before range | `TeslaNetwork.java:48-200`; `TeslaReceiver.java:26-53`; `TeslaReceiverComponent.java:53-68`; guide |
+| linking | the calibrator: sneak-use a transmitter to select its key onto the held stack (`selected_tesla_network` component), use a receiver to link it; receiver placement with the calibrator in the offhand links too; sneak-use air clears the selection | `TeslaCalibratorItem.java:36-114`; guide |
+| coil | `tesla_coil` (LV casing model): buffer `30 * 20 * eu` EU behind the casing-selected tier (default LV, `CasingComponent` reading a hull item; `canInsertEu` = equal tier), insertable only. Tick: pay passive drain `tier.eu / 16` EU (LV 2) — only a full payment transmits, up to `tier.getMaxTransfer()` (LV 256 EU/t), range `teslaCoilRange` (config default **32**). A singing note block drops the drain to 1 EU and stops transmission | `TeslaCoilMachineBlockEntity.java:82-103,240-284`; `EIConfig.java:66-71`; `CasingComponent.java:150-187` |
+| tower | `tesla_tower` multiblock (clean-stainless casing model): 17 layers x 7 x 7 through `LayeredBuilder` (`#` controller at the base centre; 212 members: 23 clean-stainless `S` energy-hatch positions, 16 pipe `P`, 129 polished-silver `T`, 44 winding `W`/`w`); five registered tiers by winding block with transfer/drain/range from the shape tier (copper 1,536 EU / 64 EU / 32, electrum 6,144 / 256 / 64, aluminum 49,152 / 1,024 / 128, annealed 393,216 / 4,096 / 256, superconductor 6,144,000,000 / 16,384 / 512) and voltage from the matched energy hatches (all one cable tier); the range source is the top-load position (3 behind, 14 up). Tick as the coil's, gated on a valid shape | `TeslaTowerShapes.java:28-121`; `TeslaTowerBlockEntity.java:74-79,145-156,183-223,292-321,333-339`; jar `data_maps/block/tesla_tower_tier.json` |
+| receiver | `tesla_receiver` (LV casing model): buffer `30 * 20 * eu` EU, tier from its casing hull; the network inserts through it, cables extract on the output face only; its tick auto-outputs on that face. Priority -16..16 orders the fair share | `TeslaReceiverMachineBlockEntity.java:74-85,207-228,258-266`; `TeslaReceiverComponent.java:27,115-123,163-177` |
+| distribution | `TeslaNetwork.receive`: priority buckets, then `TransferHelper.distributeLong` (shuffle, sort by simulated room, fair share `remaining / remaining-targets`) | `TeslaNetwork.java:152-176`; tesseract `TransferHelper.java:568-602` |
+| receiver hatches | `{lv,mv,hv,ev,superconductor}_tesla_receiver_hatch` (`CableTier.allTiers()`), each its tier's `30 * 20 * eu` EU buffer, insertable at equal tier only, an `ENERGY_INPUT` hatch whose receiver component feeds a multiblock directly; right-clicking another tier's hatch swaps it | `EIMachines.java:409-415`; `TeslaReceiverHatchBlockEntity.java:74-79,176-197,248-322` |
+| lethal coil | `lethal_tesla_coil`: buffer `30 * 20 * eu`, every 20 ticks if it can pay `eu / 8` EU (+ enchantment module surcharge) it hurts every living entity in the +/-2 box (config range 2) for the tier's damage (`eu / 16`, superconductor `Integer.MAX_VALUE` by config) from the `tesla` damage type as a fake player (the placer); players only when its toggle is on and not the placer | `LethalTeslaCoilMachineBlockEntity.java:52-62,91-102`; `LethalTeslaCoilComponent.java:64-157`; `EIConfig.java:77-99` |
+| particle generator | `tesla_particle_generator`: no-collision, no-occlusion, instabreak decorative block; its tick only sets the active flag for the client arc renderer (five sizes, force-hide toggle) | `TeslaParticleGeneratorMachineBlockEntity.java:52-129`; `EIMachines.java:430-440` |
+| handheld / player | `tesla_handheld_receiver`: holding it on a transmitter selects that network onto the stack; a player carrying it becomes a mobile receiver charging the inventory's energy items (no voltage check — `getCableTier` throws). `tesla_interdimensional_upgrade` in a tower's upgrade slot makes its receivers' range/dimension checks pass | `TeslaHandheldReceiverItem.java:29-62`; `PlayerTeslaReceiver.java:14-92`; `TeslaTowerUpgradeComponent.java:22-45`; `TeslaNetwork.java:95` |
+| renderer | client block-entity renderers draw arc models (`tesla/<part>`) between transmitter and receivers from the active flag, with plasma shaders, buzzing/singing sounds and electrocuted-entity packets — no server logic | `client/ber/tesla/**`, `client/model/tesla/**`, `TeslaCoilMachineBlockEntity.java:85-92,166-182` |
+| own recipes | craft/assembler rows naming MI components (hulls, cables, casings) — not carried, as for slices 1-15; the creative tab is the entry point | jar data `recipe/machines/{tesla_*,*_tesla_receiver_hatch}` |
+
+At the pin the coil/tower/receiver/hatch energy leg is carryable on the
+precedent surface (a block-energy capability with insert/extract, a tick that
+scans block reads and pushes through the capability, the shape matched fresh
+— slices 11-15), with three real gates: the calibrator's selected-network
+component cannot be written (the use hooks hand the held stack read-only —
+`UseOnEvent.stack`/`OnItemUseFirstEvent.stack` are `&ItemStack` in
+`surface.json`, the slice-3 axe precedent — so linking is the
+range-and-voltage rule alone, deviation 39); the superconductor hatch's and
+tower tier's FE rates overflow the declared i32 `ModEnergyBuffer` capacity
+(`blocked(ModEnergyBuffer capacity i32 overflow)` for the SV hatch, saturation
+recorded for the SV tower tier); and the lethal coil's custom `tesla` damage
+type has no registration surface in the content API
+(`blocked(no damage-type registration)`). The handheld/player receivers ride
+on the same calibrator component write, so they are gated with it. The
+particle generator and the arc renderer are client-only (separable, recorded).

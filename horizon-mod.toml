@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.14"
+version = "0.1.15"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -51,7 +51,11 @@ casing base) that consumes potions at 256 EU a tick per effect and applies each 
 players in range (30 to 90 by layers) every 80 ticks. Slice 15 is the machine chainer: a straight-line
 link of up to 64 blocks — relays pass through as filler, machines join the chain, the first other
 block ends it — whose energy handler forwards FE into each linked machine's buffer capped at three
-times the LV cable transfer (768 EU a tick), plus the machine chainer relay filler block. The rest of
+times the LV cable transfer (768 EU a tick), plus the machine chainer relay filler block. Slice 16 is the tesla
+family: the tesla coil and tower transmitters (the tower a 212-block, five-winding-tier multiblock), the tesla
+receiver and the LV/MV/HV/EV receiver hatches, linked by the range-and-voltage rule — a transmitter pays its
+passive drain (20 FE/t coil, 640 FE/t copper tower) and then moves its transfer limit (2,560 FE/t coil,
+15,360 FE/t copper tower) fairly over the same-tier receivers in range. The rest of
 the canning machine's
 generated recipes, the other multiblocks, the tesla network and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]

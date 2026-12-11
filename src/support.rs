@@ -30,11 +30,15 @@ use crate::runtime::{
     GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK,
     PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM,
     STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor,
-    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, WATER,
-    WasteCollector, WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id,
-    batch_formed_shape, batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler,
-    brewery_recipe_id, chainer_scan, composter_recipe_id, farmer_can_plant, farmer_harvestable,
-    farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
+    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB,
+    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
+    TESLA_TOWER_TIERS, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
+    WATER, WasteCollector, WastePorts, WasteTier, Water, Weather, array_formed_shape,
+    array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape, beacon_potion,
+    beacon_range, boiler, brewery_recipe_id, chainer_scan, composter_recipe_id, farmer_can_plant,
+    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel,
+    recipe, tesla_check, tesla_coil, tesla_receiver_tier, tesla_tower_formed_shape,
+    tesla_tower_source, tesla_tower_tx, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -115,6 +119,12 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     declare_array(r);
     declare_beacon(r);
     declare_chainer(r);
+    declare_tesla_coil(r);
+    declare_tesla_tower(r);
+    declare_tesla_receiver(r);
+    for tier in TeslaTier::ALL {
+        declare_tesla_hatch(r, tier);
+    }
 }
 
 /// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
@@ -3742,6 +3752,537 @@ fn chainer_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Optio
     ))
 }
 
+/// The tesla coil (`EIMachines.java:399`): its own block entity type and Part
+/// and one insert-only LV buffer upstream (`30 * 20 * eu` EU behind
+/// `buildInsertable`) — no slots, no tanks. It is a transmitter: its tick
+/// pays the passive drain and transmits to the receivers in range.
+fn declare_tesla_coil(r: &mut dyn Registrar) {
+    let block = r.block_key(TESLA_COIL_ID);
+    let kind = r
+        .block_entity_type("tesla_coil_block_entity")
+        .blocks(&["tesla_coil"])
+        .build();
+    let _ = r.block_entity_part(&kind, CoilPart);
+    r.block_energy(&block, tesla_coil_battery());
+}
+
+/// The coil's buffer: 600 * 32 EU = 192,000 FE, insertable on every face and
+/// drained by nothing through the capability (the transmitter extracts
+/// internally, as upstream's insertable-only registration does).
+pub(crate) fn tesla_coil_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: TeslaTier::Lv.buffer_fe_i32(),
+        max_insert: TeslaTier::Lv.buffer_fe_i32(),
+        max_extract: 0,
+        insert_faces: [true; 6],
+        extract_faces: [false; 6],
+    }
+}
+
+/// The tesla tower (`EIMachines.java:212`): its own block entity type and
+/// Part. Upstream the tower holds no buffer of its own — its energy inputs
+/// are the matched shape's energy hatches — so the controller here declares
+/// one LV tesla buffer (192,000 FE) its tick drains and transmits from
+/// (deviation 39, the farmers' hatch-surface shape).
+fn declare_tesla_tower(r: &mut dyn Registrar) {
+    let block = r.block_key(TESLA_TOWER_ID);
+    let kind = r
+        .block_entity_type("tesla_tower_block_entity")
+        .blocks(&["tesla_tower"])
+        .build();
+    let _ = r.block_entity_part(&kind, TowerPart);
+    r.block_energy(&block, tesla_tower_battery());
+}
+
+/// The tower controller's declared buffer: one LV tesla buffer, insert-only.
+pub(crate) fn tesla_tower_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: TeslaTier::Lv.buffer_fe_i32(),
+        max_insert: TeslaTier::Lv.buffer_fe_i32(),
+        max_extract: 0,
+        insert_faces: [true; 6],
+        extract_faces: [false; 6],
+    }
+}
+
+/// The tesla receiver (`EIMachines.java:404`): its own block entity type and
+/// Part and one LV buffer (192,000 FE). Upstream the network inserts through
+/// it internally and cables extract on the output face only; here the
+/// declared buffer takes the transmitter's inserts and gives from every face
+/// through the capability (a static declaration cannot key on the output
+/// direction — deviation 39). No slots, no tanks.
+fn declare_tesla_receiver(r: &mut dyn Registrar) {
+    let block = r.block_key(TESLA_RECEIVER_ID);
+    let kind = r
+        .block_entity_type("tesla_receiver_block_entity")
+        .blocks(&["tesla_receiver"])
+        .build();
+    let _ = r.block_entity_part(&kind, ReceiverPart);
+    r.block_energy(&block, tesla_receiver_battery());
+}
+
+/// One receiver hatch (`EIMachines.java:409-415`): its own block entity type
+/// and Part and its tier's buffer, insert-only upstream
+/// (`buildInsertable(other == tier)`). The superconductor hatch's buffer
+/// (600 * 128,000,000 EU) overflows the declared i32 FE capacity and is not
+/// declared — gated `blocked(ModEnergyBuffer capacity i32 overflow)`.
+fn declare_tesla_hatch(r: &mut dyn Registrar, tier: TeslaTier) {
+    if tier == TeslaTier::Sv {
+        return;
+    }
+    let path = TESLA_HATCH_IDS[TeslaTier::ALL.iter().position(|t| *t == tier).unwrap_or(0)]
+        .rsplit(':')
+        .next()
+        .unwrap_or("lv_tesla_receiver_hatch");
+    let block =
+        r.block_key(TESLA_HATCH_IDS[TeslaTier::ALL.iter().position(|t| *t == tier).unwrap_or(0)]);
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    let _ = r.block_entity_part(&kind, ReceiverPart);
+    r.block_energy(&block, tesla_hatch_battery(tier));
+}
+
+/// A receiver's buffer: the tier's 600 * eu EU, in and out on every face (see
+/// [`declare_tesla_receiver`]).
+pub(crate) fn tesla_receiver_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: TeslaTier::Lv.buffer_fe_i32(),
+        max_insert: TeslaTier::Lv.buffer_fe_i32(),
+        max_extract: TeslaTier::Lv.buffer_fe_i32(),
+        insert_faces: [true; 6],
+        extract_faces: [true; 6],
+    }
+}
+
+/// A hatch's buffer: its tier's 600 * eu EU, insert-only.
+pub(crate) fn tesla_hatch_battery(tier: TeslaTier) -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: tier.buffer_fe_i32(),
+        max_insert: tier.buffer_fe_i32(),
+        max_extract: 0,
+        insert_faces: [true; 6],
+        extract_faces: [false; 6],
+    }
+}
+
+/// The receivers standing in the cube around `source`, read fresh from the
+/// level's blocks: each receiver block's tier and the room in its declared
+/// buffer, through the energy capability (the chainer's target read).
+fn tesla_receivers_at(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    source: [i32; 3],
+    range: i32,
+) -> Vec<TeslaRxTarget> {
+    let mut targets = Vec::new();
+    for dx in -range..=range {
+        for dy in -range..=range {
+            for dz in -range..=range {
+                let pos = [source[0] + dx, source[1] + dy, source[2] + dz];
+                let found = {
+                    let base: &dyn Host = &*host;
+                    block_id_at(base, level, pos)
+                };
+                let Some(id) = found else {
+                    continue;
+                };
+                let Some(tier) = tesla_receiver_tier(&id) else {
+                    continue;
+                };
+                let room = match level.capability(&mut *host, &ENERGY, pos, None) {
+                    Some(battery) => {
+                        let amount = battery.amount(&mut *host) as i64;
+                        let capacity = battery.capacity(&mut *host) as i64;
+                        i32::try_from((capacity - amount).max(0)).unwrap_or(i32::MAX)
+                    }
+                    None => 0,
+                };
+                targets.push(TeslaRxTarget {
+                    pos,
+                    tier,
+                    room_fe: room,
+                });
+            }
+        }
+    }
+    targets
+}
+
+/// A transmitter tick's view: the receivers in its source cube and the
+/// capability insert that actually lands FE in each.
+struct TeslaView<'a> {
+    host: &'a mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    source: [i32; 3],
+    range: i32,
+}
+
+impl TeslaPorts for TeslaView<'_> {
+    fn receivers(&mut self) -> Vec<TeslaRxTarget> {
+        tesla_receivers_at(self.host, self.level, self.source, self.range)
+    }
+
+    fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32 {
+        if amount <= 0 {
+            return 0;
+        }
+        let Some(battery) = self.level.capability(&mut *self.host, &ENERGY, pos, None) else {
+            return 0;
+        };
+        let want = amount as u32;
+        let got = self
+            .host
+            .transaction(|host, tx| Ok::<u32, ()>(battery.insert(host, tx, want)))
+            .unwrap_or(0);
+        i32::try_from(got).unwrap_or(i32::MAX)
+    }
+}
+
+/// One transmitter tick against a fresh receiver scan, answering the stored
+/// FE after it (the coil and tower Parts share the shape).
+fn tesla_tick(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    tx: &mut TeslaTransmitter,
+) -> i32 {
+    let mut view = TeslaView {
+        host,
+        level,
+        source: tx.source,
+        range: tx.range,
+    };
+    let _ = tx.tick(&mut view);
+    tx.energy_fe
+}
+
+/// The tesla coil's block-entity Part: drain, then transmit (the runtime
+/// rule), with the stored FE written back only when it changed.
+struct CoilPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for CoilPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for CoilPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let before = tesla_coil(pos, be_int(&fields.nbt, "energy"));
+        let mut tx = before;
+        tx.energy_fe = tx.energy_fe.min(TeslaTier::Lv.buffer_fe_i32());
+        let after = tesla_tick(host, level, &mut tx);
+        if after != before.energy_fe.min(TeslaTier::Lv.buffer_fe_i32()) {
+            set_be_int(&mut fields.nbt, "energy", after);
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The tesla tower's block-entity Part: match the shape fresh, and only a
+/// formed tower drains and transmits from its tier's limits (upstream's
+/// `shapeValid` gate), the source at the top-load position.
+struct TowerPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for TowerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for TowerPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let facing = level
+            .block_property(base, pos, "facing")
+            .unwrap_or_default();
+        let Some(index) =
+            tesla_tower_formed_shape(&facing, pos, &|at| block_id_at(base, level, at))
+        else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let cap = TeslaTier::Lv.buffer_fe_i32();
+        let before = be_int(&fields.nbt, "energy").clamp(0, cap);
+        let Some(mut tx) = tesla_tower_tx(tesla_tower_source(pos, &facing), index, before) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let after = tesla_tick(host, level, &mut tx);
+        if after != before {
+            set_be_int(&mut fields.nbt, "energy", after);
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// A receiver's (or hatch's) block-entity Part: upstream its tick only sets
+/// the active flag and auto-outputs to the output face; here the declared
+/// energy capability is the automation path and the tick changes nothing.
+struct ReceiverPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for ReceiverPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ReceiverPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, _host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        *event.reply = BlockEntityTickReply::Unchanged;
+    }
+}
+
+/// The tesla block at `pos` whose block id is `want`, and its entity.
+fn tesla_block_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+    want: &str,
+) -> Option<BlockEntityRef> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    if id != want {
+        return None;
+    }
+    host.block_entity(level, pos)
+}
+
+/// The tesla receiver (or hatch) at `pos` and its tier, when the block there
+/// is one.
+fn tesla_receiver_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(TeslaTier, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let tier = tesla_receiver_tier(&id)?;
+    host.block_entity(level, pos).map(|entity| (tier, entity))
+}
+
+/// How many receivers a transmitter at `source` with `tier` and `range`
+/// would feed this tick (same tier, in range), for the readout.
+fn tesla_fed_count(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    source: [i32; 3],
+    tier: TeslaTier,
+    range: i32,
+) -> usize {
+    tesla_receivers_at(host, level, source, range)
+        .iter()
+        .filter(|target| target.tier == tier)
+        .count()
+}
+
+/// A tesla coil's info line: its buffer, tier, range, drain and transfer,
+/// and how many receivers it would feed now.
+fn coil_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let level = entity.level(host)?;
+    let energy = be_int(&nbt, "energy").clamp(0, TeslaTier::Lv.buffer_fe_i32());
+    let tx = tesla_coil(pos, energy);
+    let fed = tesla_fed_count(host, level, pos, TeslaTier::Lv, TESLA_COIL_RANGE);
+    let now = level.game_time(host).unwrap_or(0);
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), lv, range {}, drain {} FE/t, transfer {} FE/t, receivers {}, t={now}",
+        TESLA_COIL_ID,
+        pos[0],
+        pos[1],
+        pos[2],
+        energy,
+        TeslaTier::Lv.buffer_fe_i32(),
+        energy / FE_PER_EU,
+        tx.range,
+        tx.drain_fe,
+        tx.transfer_fe,
+        fed,
+    ))
+}
+
+/// A tesla tower's info line: its buffer, whether its shape holds and which
+/// winding tier matched, the tier's limits, and how many receivers it would
+/// feed now.
+fn tower_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let level = entity.level(host)?;
+    let base: &dyn Host = &*host;
+    let facing = level
+        .block_property(base, pos, "facing")
+        .unwrap_or_default();
+    let formed = tesla_tower_formed_shape(&facing, pos, &|at| block_id_at(base, level, at));
+    let energy = be_int(&nbt, "energy").clamp(0, TeslaTier::Lv.buffer_fe_i32());
+    let now = level.game_time(host).unwrap_or(0);
+    let Some(index) = formed else {
+        return Some(format!(
+            "{} at {},{},{}: {}/{} FE ({} EU), formed no, shape -, winding -, t={now}",
+            TESLA_TOWER_ID,
+            pos[0],
+            pos[1],
+            pos[2],
+            energy,
+            TeslaTier::Lv.buffer_fe_i32(),
+            energy / FE_PER_EU,
+        ));
+    };
+    let info = TESLA_TOWER_TIERS[index];
+    let source = tesla_tower_source(pos, &facing);
+    let fed = tesla_fed_count(host, level, source, info.tier, info.max_distance);
+    let drain_fe = info.drain_eu * i64::from(FE_PER_EU);
+    let transfer_fe = info.max_transfer_eu * i64::from(FE_PER_EU);
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), formed yes, shape {}, winding {}, {}, range {}, drain {} FE/t, transfer {} FE/t, receivers {}, t={now}",
+        TESLA_TOWER_ID,
+        pos[0],
+        pos[1],
+        pos[2],
+        energy,
+        TeslaTier::Lv.buffer_fe_i32(),
+        energy / FE_PER_EU,
+        index,
+        info.winding,
+        info.tier.name(),
+        info.max_distance,
+        drain_fe,
+        transfer_fe,
+        fed,
+    ))
+}
+
+/// A tesla receiver's info line: its buffer and tier, and the link state of
+/// the best transmitter answering it (success over mismatching voltage over
+/// too far, scanning the coil-range cube for coils and formed towers).
+fn receiver_line(
+    host: &mut dyn ServerHost,
+    tier: TeslaTier,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let level = entity.level(host)?;
+    let energy = be_int(&nbt, "energy").clamp(0, tier.buffer_fe_i32());
+    let id = level.block(host, pos)?.id(host);
+    let base: &dyn Host = &*host;
+    let mut best: Option<(TeslaReceiverState, [i32; 3])> = None;
+    let rank = |state: TeslaReceiverState| match state {
+        TeslaReceiverState::Success => 3,
+        TeslaReceiverState::MismatchingVoltage => 2,
+        TeslaReceiverState::TooFar => 1,
+        TeslaReceiverState::NoLink => 0,
+    };
+    for dx in -32..=32 {
+        for dy in -32..=32 {
+            for dz in -32..=32 {
+                let at = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+                let Some(found) = block_id_at(base, level, at) else {
+                    continue;
+                };
+                let candidate = if found == TESLA_COIL_ID {
+                    Some((
+                        tesla_check(at, pos, TESLA_COIL_RANGE, TeslaTier::Lv, tier),
+                        at,
+                    ))
+                } else if found == TESLA_TOWER_ID {
+                    let facing = level.block_property(base, at, "facing").unwrap_or_default();
+                    tesla_tower_formed_shape(&facing, at, &|p| block_id_at(base, level, p)).map(
+                        |index| {
+                            let info = TESLA_TOWER_TIERS[index];
+                            (
+                                tesla_check(
+                                    tesla_tower_source(at, &facing),
+                                    pos,
+                                    info.max_distance,
+                                    info.tier,
+                                    tier,
+                                ),
+                                at,
+                            )
+                        },
+                    )
+                } else {
+                    None
+                };
+                if let Some(candidate) = candidate {
+                    let better = best
+                        .as_ref()
+                        .is_none_or(|(state, _)| rank(candidate.0) > rank(*state));
+                    if better {
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    let (state, tx_pos) = best.unwrap_or((TeslaReceiverState::NoLink, pos));
+    let tx_text = if state == TeslaReceiverState::NoLink {
+        "-".to_owned()
+    } else {
+        format!("{},{},{}", tx_pos[0], tx_pos[1], tx_pos[2])
+    };
+    let now = level.game_time(host).unwrap_or(0);
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), {}, link {}, transmitter {}, t={now}",
+        id,
+        pos[0],
+        pos[1],
+        pos[2],
+        energy,
+        tier.buffer_fe_i32(),
+        energy / FE_PER_EU,
+        tier.name(),
+        state.name(),
+        tx_text,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
@@ -4358,9 +4899,30 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = tesla_block_at(host, command, pos, TESLA_COIL_ID) {
+        match coil_line(host, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
+    if let Some(entity) = tesla_block_at(host, command, pos, TESLA_TOWER_ID) {
+        match tower_line(host, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
+    if let Some((tier, entity)) = tesla_receiver_at(host, command, pos) {
+        match receiver_line(host, tier, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon or a machine chainer).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon, a machine chainer, a tesla coil, tower or receiver).",
     );
 }
 
@@ -4491,6 +5053,24 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         });
         chainer.energy = 0;
         (entity, chainer.insert_fe(amount.max(0)))
+    } else if let Some(entity) = tesla_block_at(base, command, pos, TESLA_COIL_ID) {
+        if entity.data(base).is_none() {
+            say(host, "No block entity there.");
+            return;
+        }
+        (entity, amount.clamp(0, TeslaTier::Lv.buffer_fe_i32()))
+    } else if let Some(entity) = tesla_block_at(base, command, pos, TESLA_TOWER_ID) {
+        if entity.data(base).is_none() {
+            say(host, "No block entity there.");
+            return;
+        }
+        (entity, amount.clamp(0, TeslaTier::Lv.buffer_fe_i32()))
+    } else if let Some((tier, entity)) = tesla_receiver_at(base, command, pos) {
+        if entity.data(base).is_none() {
+            say(host, "No block entity there.");
+            return;
+        }
+        (entity, amount.clamp(0, tier.buffer_fe_i32()))
     } else {
         say(
             host,
@@ -5091,6 +5671,9 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && batch_at(base, command, pos).is_none()
         && array_at(base, command, pos).is_none()
         && chainer_at(base, command, pos).is_none()
+        && tesla_block_at(base, command, pos, TESLA_COIL_ID).is_none()
+        && tesla_block_at(base, command, pos, TESLA_TOWER_ID).is_none()
+        && tesla_receiver_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -5942,6 +6525,33 @@ mod tests {
         );
         assert!(battery.insert_faces.iter().all(|face| *face));
         assert!(battery.extract_faces.iter().all(|face| !*face));
+    }
+
+    #[test]
+    fn the_tesla_blocks_declare_their_buffers() {
+        // Coil and tower-controller buffers: one LV tesla buffer (192,000 FE),
+        // insert-only. The receiver takes and gives; a hatch inserts only at
+        // its own tier's capacity (600 * eu EU).
+        let coil = tesla_coil_battery();
+        assert_eq!(coil.capacity, 192_000);
+        assert_eq!(coil.max_insert, 192_000);
+        assert_eq!(coil.max_extract, 0);
+        assert!(coil.insert_faces.iter().all(|face| *face));
+        assert!(coil.extract_faces.iter().all(|face| !*face));
+        let tower = tesla_tower_battery();
+        assert_eq!(tower.capacity, 192_000);
+        assert_eq!(tower.max_insert, 192_000);
+        assert_eq!(tower.max_extract, 0);
+        let receiver = tesla_receiver_battery();
+        assert_eq!(receiver.capacity, 192_000);
+        assert_eq!(receiver.max_insert, 192_000);
+        assert_eq!(receiver.max_extract, 192_000);
+        assert!(receiver.extract_faces.iter().all(|face| *face));
+        let mv = tesla_hatch_battery(TeslaTier::Mv);
+        assert_eq!(mv.capacity, 768_000);
+        assert_eq!(mv.max_extract, 0);
+        let ev = tesla_hatch_battery(TeslaTier::Ev);
+        assert_eq!(ev.capacity, 49_152_000);
     }
 
     #[test]

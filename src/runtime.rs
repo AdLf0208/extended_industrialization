@@ -9355,6 +9355,561 @@ impl Chainer {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The tesla family (slice 16): coil, tower, receiver and receiver hatches.
+//
+// Upstream semantics (tag `1.16.5-1.21.1`, see FINDINGS slice 16): a tesla
+// network has one transmitter (coil or tower) keyed by its own position and
+// any number of receivers. A receiver may take energy only from a network of
+// exactly its cable tier (`TeslaReceiverComponent.checkReceiveFrom` reports
+// MISMATCHING_VOLTAGE first) and only within the transmitter's range on every
+// axis (`TeslaReceiver.checkReceiveFrom`). The transmitter's tick pays a
+// passive drain first and transmits only when the drain was paid in full
+// (`TeslaCoilMachineBlockEntity.tick`, `TeslaTowerBlockEntity.tick`), moving
+// at most its transfer limit, shared fairly over the receivers
+// (`TeslaNetwork.receive` -> `TransferHelper.distributeLong`). This port
+// links by that range-and-tier rule alone: the calibrator's selected-network
+// component cannot be written at this pin (see notes.md deviation 39), so a
+// receiver in range of a same-tier transmitter is the linked one here.
+
+/// The tesla coil block (`EIMachines.java:399`).
+pub const TESLA_COIL_ID: &str = "extended_industrialization:tesla_coil";
+/// The tesla receiver block (`EIMachines.java:404`).
+pub const TESLA_RECEIVER_ID: &str = "extended_industrialization:tesla_receiver";
+/// The tesla tower controller block (`EIMachines.java:212`).
+pub const TESLA_TOWER_ID: &str = "extended_industrialization:tesla_tower";
+/// The tower's polished-silver casing block (the shape's `T` positions,
+/// `TeslaTowerShapes`).
+pub const POLISHED_SILVER_ID: &str = "extended_industrialization:polished_silver_machine_casing";
+/// The coil's range (`EIConfig.teslaCoilRange`, default 32).
+pub const TESLA_COIL_RANGE: i32 = 32;
+/// The five winding blocks, in shape-tier order (`TeslaTowerBlockEntity.DEFAULT_TIERS`).
+pub const TESLA_WINDING_IDS: [&str; 5] = [
+    "extended_industrialization:copper_tesla_winding",
+    "extended_industrialization:electrum_tesla_winding",
+    "extended_industrialization:aluminum_tesla_winding",
+    "extended_industrialization:annealed_copper_tesla_winding",
+    "extended_industrialization:superconductor_tesla_winding",
+];
+/// The five receiver hatch blocks, in cable-tier order (`EIMachines.java:409-415`,
+/// `CableTier.allTiers()`). The superconductor hatch's buffer overflows the
+/// declared i32 FE capacity and is gated in support (see notes.md).
+pub const TESLA_HATCH_IDS: [&str; 5] = [
+    "extended_industrialization:lv_tesla_receiver_hatch",
+    "extended_industrialization:mv_tesla_receiver_hatch",
+    "extended_industrialization:hv_tesla_receiver_hatch",
+    "extended_industrialization:ev_tesla_receiver_hatch",
+    "extended_industrialization:superconductor_tesla_receiver_hatch",
+];
+
+/// A cable tier's EU value (`CableTier`: LV 32, MV 32*4, HV 32*4*8, EV *8,
+/// SUPERCONDUCTOR 128,000,000). The tesla voltage a transmitter offers and a
+/// receiver demands must match exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TeslaTier {
+    /// `CableTier.LV`, 32 EU.
+    Lv,
+    /// `CableTier.MV`, 128 EU.
+    Mv,
+    /// `CableTier.HV`, 1,024 EU.
+    Hv,
+    /// `CableTier.EV`, 8,192 EU.
+    Ev,
+    /// `CableTier.SUPERCONDUCTOR`, 128,000,000 EU.
+    Sv,
+}
+
+impl TeslaTier {
+    /// Every tier, in voltage order.
+    pub const ALL: [Self; 5] = [Self::Lv, Self::Mv, Self::Hv, Self::Ev, Self::Sv];
+
+    /// The tier's EU value (`CableTier.eu`).
+    #[must_use]
+    pub const fn eu(self) -> i64 {
+        match self {
+            Self::Lv => 32,
+            Self::Mv => 32 * 4,
+            Self::Hv => 32 * 4 * 8,
+            Self::Ev => 32 * 4 * 8 * 8,
+            Self::Sv => 128_000_000,
+        }
+    }
+
+    /// The tier's short name (`CableTier.name`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lv => "lv",
+            Self::Mv => "mv",
+            Self::Hv => "hv",
+            Self::Ev => "ev",
+            Self::Sv => "superconductor",
+        }
+    }
+
+    /// The cable tier's per-tick transfer (`CableTier.getMaxTransfer() = eu * 8` EU/t).
+    #[must_use]
+    pub const fn cable_transfer_eu(self) -> i64 {
+        self.eu() * 8
+    }
+
+    /// The tesla buffer upstream builds for the tier: `30 * 20 * eu` EU
+    /// (600 seconds of EU value), here in FE. This overflows i32 FE for the
+    /// superconductor tier, which is why that hatch is gated in support.
+    #[must_use]
+    pub const fn buffer_fe(self) -> i64 {
+        30 * 20 * self.eu() * FE_PER_EU as i64
+    }
+
+    /// The buffer clamped into the declared i32 FE capacity (the superconductor
+    /// tier's saturation is recorded in notes.md; its hatch is not declared).
+    #[must_use]
+    pub fn buffer_fe_i32(self) -> i32 {
+        i32::try_from(self.buffer_fe()).unwrap_or(i32::MAX)
+    }
+}
+
+/// One winding tier of the tesla tower (`TeslaTowerTier`: the winding block,
+/// the transfer limit, the range and the passive drain, in EU except range).
+/// The five rows are `TeslaTowerBlockEntity.DEFAULT_TIERS`, identical to the
+/// jar's `tesla_tower_tier` data map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeslaTowerTierInfo {
+    /// The winding block id that builds this tier's shape.
+    pub winding: &'static str,
+    /// The cable tier the tier is paired with in `DEFAULT_TIERS` (upstream the
+    /// tower's voltage comes from its energy hatches instead — deviation 39).
+    pub tier: TeslaTier,
+    /// EU a tick the transmitter may move (`CableTier.getMaxTransfer() * 6` of
+    /// the paired tier).
+    pub max_transfer_eu: i64,
+    /// Blocks of range on every axis.
+    pub max_distance: i32,
+    /// EU a tick the passive drain costs before anything transmits.
+    pub drain_eu: i64,
+}
+
+/// The tower's five registered tiers, smallest first (`DEFAULT_TIERS` order;
+/// the shapes are sorted by distance, which this order already follows).
+pub const TESLA_TOWER_TIERS: [TeslaTowerTierInfo; 5] = [
+    TeslaTowerTierInfo {
+        winding: TESLA_WINDING_IDS[0],
+        tier: TeslaTier::Lv,
+        max_transfer_eu: 1_536,
+        max_distance: 32,
+        drain_eu: 64,
+    },
+    TeslaTowerTierInfo {
+        winding: TESLA_WINDING_IDS[1],
+        tier: TeslaTier::Mv,
+        max_transfer_eu: 6_144,
+        max_distance: 64,
+        drain_eu: 256,
+    },
+    TeslaTowerTierInfo {
+        winding: TESLA_WINDING_IDS[2],
+        tier: TeslaTier::Hv,
+        max_transfer_eu: 49_152,
+        max_distance: 128,
+        drain_eu: 1_024,
+    },
+    TeslaTowerTierInfo {
+        winding: TESLA_WINDING_IDS[3],
+        tier: TeslaTier::Ev,
+        max_transfer_eu: 393_216,
+        max_distance: 256,
+        drain_eu: 4_096,
+    },
+    TeslaTowerTierInfo {
+        winding: TESLA_WINDING_IDS[4],
+        tier: TeslaTier::Sv,
+        max_transfer_eu: 6_144_000_000,
+        max_distance: 512,
+        drain_eu: 16_384,
+    },
+];
+
+/// Whether a receiver may take energy from a transmitter's network
+/// (`TeslaReceiverState`, the states this port's readout reports).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeslaReceiverState {
+    /// Linked, same voltage, in range.
+    Success,
+    /// No transmitter answers for this receiver.
+    NoLink,
+    /// The transmitter's voltage is not the receiver's.
+    MismatchingVoltage,
+    /// Same voltage, but a coordinate is past the transmitter's range.
+    TooFar,
+}
+
+impl TeslaReceiverState {
+    /// Whether energy may flow.
+    #[must_use]
+    pub const fn is_success(self) -> bool {
+        matches!(self, Self::Success)
+    }
+
+    /// The name the readout prints.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::NoLink => "no_link",
+            Self::MismatchingVoltage => "mismatching_voltage",
+            Self::TooFar => "too_far",
+        }
+    }
+}
+
+/// Whether `a` is within `range` of `b` on every axis (`TeslaReceiver.
+/// checkReceiveFrom` compares each coordinate difference to the max distance).
+#[must_use]
+pub fn tesla_in_range(a: [i32; 3], b: [i32; 3], range: i32) -> bool {
+    (a[0] - b[0]).abs() <= range && (a[1] - b[1]).abs() <= range && (a[2] - b[2]).abs() <= range
+}
+
+/// The state of a receiver at `rx_pos` fed by a transmitter whose source
+/// stands at `tx_source`: voltage is checked first, then the per-axis range
+/// (`TeslaReceiverComponent.checkReceiveFrom` over `TeslaReceiver.
+/// checkReceiveFrom`). Same-level is the caller's fact (the scan runs in one
+/// level), and the interdimensional upgrade is not ported.
+#[must_use]
+pub fn tesla_check(
+    tx_source: [i32; 3],
+    rx_pos: [i32; 3],
+    tx_range: i32,
+    tx_tier: TeslaTier,
+    rx_tier: TeslaTier,
+) -> TeslaReceiverState {
+    if tx_tier != rx_tier {
+        TeslaReceiverState::MismatchingVoltage
+    } else if tesla_in_range(tx_source, rx_pos, tx_range) {
+        TeslaReceiverState::Success
+    } else {
+        TeslaReceiverState::TooFar
+    }
+}
+
+/// The cable tier of a receiver block: the single-block receiver is LV here
+/// (upstream its voltage follows the casing hull in its GUI slot, an MI item
+/// this package does not register — deviation 39), and each hatch carries its
+/// own tier.
+#[must_use]
+pub fn tesla_receiver_tier(block_id: &str) -> Option<TeslaTier> {
+    if block_id == TESLA_RECEIVER_ID {
+        return Some(TeslaTier::Lv);
+    }
+    TESLA_HATCH_IDS
+        .iter()
+        .zip(TeslaTier::ALL)
+        .find(|(id, _)| **id == block_id)
+        .map(|(_, tier)| tier)
+}
+
+/// Whether a block is a tesla receiver (the single block or a hatch).
+#[must_use]
+pub fn is_tesla_receiver(block_id: &str) -> bool {
+    tesla_receiver_tier(block_id).is_some()
+}
+
+/// What a tower shape member block is: the clean-stainless casing `S` (the
+/// energy-hatch positions upstream), the stainless pipe `P`, the polished
+/// silver casing `T`, or the tier's winding block `W`/`w`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeslaRole {
+    /// `S`: clean stainless steel machine casing, hatch-flagged upstream.
+    Casing,
+    /// `P`: stainless steel machine casing pipe.
+    Pipe,
+    /// `T`: polished silver machine casing.
+    Silver,
+    /// `W`/`w`: the shape tier's winding block.
+    Winding,
+}
+
+/// One block of a tesla tower shape, at its template offset from the
+/// controller (`TeslaTowerShapes.pattern` through MI's `LayeredBuilder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeslaMember {
+    /// The template offset `(x, y, z)`; the controller `(0, 0, 0)` is not a member.
+    pub offset: [i32; 3],
+    /// What the position takes.
+    pub role: TeslaRole,
+}
+
+/// The tower pattern layers (`TeslaTowerShapes.pattern`): each layer is
+/// seven strings of seven (`S` clean-stainless casing, `P` pipe casing, `T`
+/// polished silver casing, `W`/`w` the tier winding, `#` the controller).
+/// The seventeen layers bottom to top are: the base layer, the first
+/// winding ring, then winding and ringed-winding layers alternating, and
+/// the ball end/middle layers closing the top.
+const TESLA_TOWER_BASE: [&str; 7] = [
+    " SSSSS ", "SSWWWSS", "SWWWWWS", "SWWwWWS", "SWWWWWS", "SSWWWSS", " SS#SS ",
+];
+/// The first winding ring layer.
+const TESLA_TOWER_RING: [&str; 7] = [
+    "       ", "  WWW  ", " W   W ", " W w W ", " W   W ", "  WWW  ", "       ",
+];
+/// A lone-winding layer: one winding block on the tower axis.
+const TESLA_TOWER_WINDING: [&str; 7] = [
+    "       ", "       ", "       ", "   w   ", "       ", "       ", "       ",
+];
+/// A ringed winding layer: silver ring and pipe columns around the axis.
+const TESLA_TOWER_RINGED: [&str; 7] = [
+    "       ", "  TTT  ", " T P T ", " TPwPT ", " T P T ", "  TTT  ", "       ",
+];
+/// The ball's end layer.
+const TESLA_TOWER_BALL_END: [&str; 7] = [
+    "       ", "       ", "  TTT  ", "  TTT  ", "  TTT  ", "       ", "       ",
+];
+/// The ball's middle layer.
+const TESLA_TOWER_BALL_MID: [&str; 7] = [
+    "       ", "  TTT  ", " TTTTT ", " TTTTT ", " TTTTT ", "  TTT  ", "       ",
+];
+
+/// A tesla tower shape for one winding tier: the same 212 members for every
+/// tier, the winding positions taking that tier's block. Decoded as upstream
+/// decodes it: `layersConvertFromVertical` transposes the pattern, then MI's
+/// `LayeredBuilder` puts the controller `#` at the origin and adds
+/// `(k - 3, j, 6 - i)` for converted layer `i`, row `j`, char `k` — here
+/// layer `j` is the y level, row `i` runs z 6..=0 and char `k` runs x -3..=3.
+#[must_use]
+pub fn tesla_tower_shape(_tier_index: usize) -> Vec<TeslaMember> {
+    let layers: [&[&str; 7]; 17] = [
+        &TESLA_TOWER_BASE,
+        &TESLA_TOWER_RING,
+        &TESLA_TOWER_WINDING,
+        &TESLA_TOWER_WINDING,
+        &TESLA_TOWER_RINGED,
+        &TESLA_TOWER_WINDING,
+        &TESLA_TOWER_RINGED,
+        &TESLA_TOWER_WINDING,
+        &TESLA_TOWER_RINGED,
+        &TESLA_TOWER_WINDING,
+        &TESLA_TOWER_RINGED,
+        &TESLA_TOWER_WINDING,
+        &TESLA_TOWER_BALL_END,
+        &TESLA_TOWER_BALL_MID,
+        &TESLA_TOWER_BALL_MID,
+        &TESLA_TOWER_BALL_MID,
+        &TESLA_TOWER_BALL_END,
+    ];
+    let mut members = Vec::new();
+    for (y, layer) in layers.iter().enumerate() {
+        for (i, row) in layer.iter().enumerate() {
+            for (k, ch) in row.chars().enumerate() {
+                let role = match ch {
+                    'S' => TeslaRole::Casing,
+                    'P' => TeslaRole::Pipe,
+                    'T' => TeslaRole::Silver,
+                    'W' | 'w' => TeslaRole::Winding,
+                    _ => continue,
+                };
+                members.push(TeslaMember {
+                    offset: [
+                        i32::try_from(k).unwrap_or(0) - 3,
+                        i32::try_from(y).unwrap_or(0),
+                        6 - i32::try_from(i).unwrap_or(0),
+                    ],
+                    role,
+                });
+            }
+        }
+    }
+    members
+}
+
+/// The block a tower member position takes for a shape tier.
+#[must_use]
+pub fn tesla_tower_member_block(tier_index: usize, role: TeslaRole) -> &'static str {
+    match role {
+        TeslaRole::Casing => "extended_industrialization:clean_stainless_steel_machine_casing",
+        TeslaRole::Pipe => "extended_industrialization:stainless_steel_machine_casing_pipe",
+        TeslaRole::Silver => POLISHED_SILVER_ID,
+        TeslaRole::Winding => TESLA_TOWER_TIERS[tier_index].winding,
+    }
+}
+
+/// A template offset in the world: MI's `ShapeMatcher.toWorldPos` rotation
+/// for the controller's facing (the same table the farmers match with).
+#[must_use]
+pub fn tesla_to_world(controller: [i32; 3], facing: &str, offset: [i32; 3]) -> [i32; 3] {
+    farmer_to_world(controller, facing, offset)
+}
+
+/// The winding tier index whose shape `block_at` completes at this
+/// controller, smallest first, or `None` when no registered shape matches
+/// (upstream's matcher also refuses mismatched energy-hatch tiers; here the
+/// casing positions take the clean-stainless block, deviation 39).
+#[must_use]
+pub fn tesla_tower_formed_shape(
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> Option<usize> {
+    (0..TESLA_TOWER_TIERS.len()).find(|&index| {
+        tesla_tower_shape(index).into_iter().all(|member| {
+            let pos = tesla_to_world(controller, facing, member.offset);
+            block_at(pos).as_deref() == Some(tesla_tower_member_block(index, member.role))
+        })
+    })
+}
+
+/// The tower's transmission source (`TeslaTowerBlockEntity.getTopLoadPosition`):
+/// three blocks behind the facing direction and fourteen up.
+#[must_use]
+pub fn tesla_tower_source(controller: [i32; 3], facing: &str) -> [i32; 3] {
+    let behind = match facing {
+        "north" => [0, 0, 3],
+        "south" => [0, 0, -3],
+        "east" => [-3, 0, 0],
+        _ => [3, 0, 0],
+    };
+    [
+        controller[0] + behind[0],
+        controller[1] + 14,
+        controller[2] + behind[2],
+    ]
+}
+
+/// One receiver a transmitter's tick can see: where it stands, its voltage
+/// and how much room its buffer has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeslaRxTarget {
+    /// The receiver block's position.
+    pub pos: [i32; 3],
+    /// The receiver's cable tier.
+    pub tier: TeslaTier,
+    /// Free FE in its buffer.
+    pub room_fe: i32,
+}
+
+/// What the glue hands a transmitter tick: every receiver in the scan cube
+/// (the runtime filters by tier and range) and the insert that actually
+/// lands FE through a receiver's declared energy capability.
+pub trait TeslaPorts {
+    /// The receivers in reach of the scan.
+    fn receivers(&mut self) -> Vec<TeslaRxTarget>;
+    /// Insert up to `amount` FE at `pos`, answering what landed.
+    fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32;
+}
+
+/// What one transmitter tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeslaTick {
+    /// FE paid to the passive drain (a partial payment is lost upstream-style:
+    /// the tick extracts it, then transmits nothing).
+    pub drained_fe: i32,
+    /// FE delivered to receivers.
+    pub transmitted_fe: i32,
+    /// Receivers that took energy this tick.
+    pub receivers: usize,
+}
+
+/// A tesla transmitter's tick state (the coil, or a formed tower): its stored
+/// FE and its transfer limits. The singing-coil note (1 EU drain while a note
+/// block sings) is not ported — there is no note-block read here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeslaTransmitter {
+    /// Stored FE.
+    pub energy_fe: i32,
+    /// The voltage offered.
+    pub tier: TeslaTier,
+    /// Passive drain a tick, FE.
+    pub drain_fe: i32,
+    /// Transfer limit a tick, FE.
+    pub transfer_fe: i32,
+    /// Range on every axis, blocks.
+    pub range: i32,
+    /// The source position ranges are measured from.
+    pub source: [i32; 3],
+}
+
+/// A coil at `source` holding `energy_fe` (LV: `CableTier.LV` by default, the
+/// hull slot upstream either leaves empty or fills with an MI hull this
+/// package does not register — deviation 39).
+#[must_use]
+pub fn tesla_coil(source: [i32; 3], energy_fe: i32) -> TeslaTransmitter {
+    TeslaTransmitter {
+        energy_fe: energy_fe.max(0),
+        tier: TeslaTier::Lv,
+        drain_fe: i32::try_from(TeslaTier::Lv.eu() / 16 * FE_PER_EU as i64).unwrap_or(0),
+        transfer_fe: i32::try_from(TeslaTier::Lv.cable_transfer_eu() * FE_PER_EU as i64)
+            .unwrap_or(i32::MAX),
+        range: TESLA_COIL_RANGE,
+        source,
+    }
+}
+
+/// A tower transmitter for winding tier `tier_index` (`TeslaTransferLimits.
+/// of(cableTier, towerTier)`), or `None` past the registered tiers. FE rates
+/// saturate at i32 for the superconductor tier (its EU transfer * 10 FE
+/// overflows; see notes.md).
+#[must_use]
+pub fn tesla_tower_tx(
+    source: [i32; 3],
+    tier_index: usize,
+    energy_fe: i32,
+) -> Option<TeslaTransmitter> {
+    let info = TESLA_TOWER_TIERS.get(tier_index)?;
+    Some(TeslaTransmitter {
+        energy_fe: energy_fe.max(0),
+        tier: info.tier,
+        drain_fe: i32::try_from(info.drain_eu * FE_PER_EU as i64).unwrap_or(i32::MAX),
+        transfer_fe: i32::try_from(info.max_transfer_eu * FE_PER_EU as i64).unwrap_or(i32::MAX),
+        range: info.max_distance,
+        source,
+    })
+}
+
+impl TeslaTransmitter {
+    /// One tick (`TeslaCoilMachineBlockEntity.tick` /
+    /// `TeslaTowerBlockEntity.tick`): pay the passive drain; only a full
+    /// payment transmits, at most the transfer limit, shared fairly over the
+    /// same-tier in-range receivers sorted by room (upstream shuffles first,
+    /// then sorts by simulated room in `distributeLong`).
+    pub fn tick(&mut self, ports: &mut dyn TeslaPorts) -> TeslaTick {
+        let drained = self.energy_fe.min(self.drain_fe).max(0);
+        self.energy_fe -= drained;
+        if drained != self.drain_fe {
+            return TeslaTick {
+                drained_fe: drained,
+                transmitted_fe: 0,
+                receivers: 0,
+            };
+        }
+        let mut targets: Vec<TeslaRxTarget> = ports
+            .receivers()
+            .into_iter()
+            .filter(|target| {
+                target.tier == self.tier
+                    && target.room_fe > 0
+                    && tesla_in_range(self.source, target.pos, self.range)
+            })
+            .collect();
+        targets.sort_by_key(|target| (target.room_fe, target.pos));
+        let mut remaining = self.transfer_fe.min(self.energy_fe).max(0);
+        let total = remaining;
+        let mut fed = 0;
+        for (index, target) in targets.iter().enumerate() {
+            let left = targets.len() - index;
+            let share = remaining / i32::try_from(left).unwrap_or(1);
+            let got = ports.receive(target.pos, share.min(target.room_fe)).max(0);
+            remaining -= got;
+            self.energy_fe -= got;
+            if got > 0 {
+                fed += 1;
+            }
+        }
+        TeslaTick {
+            drained_fe: drained,
+            transmitted_fe: total - remaining,
+            receivers: fed,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13408,5 +13963,308 @@ mod tests {
         assert_eq!(Chainer::from_saved(&ChainerSaved::default()).energy, 0);
         let chainer = Chainer::from_saved(&ChainerSaved { energy: 31_000 });
         assert_eq!(chainer.insert_fe(2_000), CHAINER_BUFFER_FE);
+    }
+
+    // -- the tesla family (slice 16) -----------------------------------------
+
+    struct TeslaBench {
+        targets: Vec<TeslaRxTarget>,
+        received: Vec<([i32; 3], i32)>,
+    }
+
+    impl TeslaPorts for TeslaBench {
+        fn receivers(&mut self) -> Vec<TeslaRxTarget> {
+            self.targets.clone()
+        }
+
+        fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32 {
+            let room = self
+                .targets
+                .iter()
+                .find(|target| target.pos == pos)
+                .map_or(0, |target| target.room_fe);
+            let got = amount.min(room).max(0);
+            self.received.push((pos, got));
+            got
+        }
+    }
+
+    #[test]
+    fn the_tesla_numbers_are_the_jars() {
+        // CableTier eu (MI): LV 32, MV 32*4, HV 32*4*8, EV *8 again, SV 128,000,000;
+        // getMaxTransfer() = eu * 8. A tesla buffer is 30 * 20 * eu EU
+        // (coil/receiver/hatch EnergyComponent), here at 1 EU = 10 FE.
+        assert_eq!(TeslaTier::Lv.eu(), 32);
+        assert_eq!(TeslaTier::Mv.eu(), 128);
+        assert_eq!(TeslaTier::Hv.eu(), 1_024);
+        assert_eq!(TeslaTier::Ev.eu(), 8_192);
+        assert_eq!(TeslaTier::Sv.eu(), 128_000_000);
+        assert_eq!(TeslaTier::Lv.buffer_fe(), 192_000);
+        assert_eq!(TeslaTier::Mv.buffer_fe(), 768_000);
+        // EIConfig.teslaCoilRange default 32; coil passive drain tier.eu / 16 EU/t
+        // (LV: 2 EU = 20 FE), transfer the cable tier's max (LV 256 EU = 2,560 FE).
+        assert_eq!(TESLA_COIL_RANGE, 32);
+        let coil = tesla_coil([0, 100, 0], 0);
+        assert_eq!(coil.tier, TeslaTier::Lv);
+        assert_eq!(coil.drain_fe, 20);
+        assert_eq!(coil.transfer_fe, 2_560);
+        assert_eq!(coil.range, 32);
+        // TeslaTowerBlockEntity.DEFAULT_TIERS, cross-checked against the jar's
+        // tesla_tower_tier data map (copper 1536/32/64, electrum 6144/64/256,
+        // aluminum 49152/128/1024, annealed 393216/256/4096, superconductor
+        // 6144000000/512/16384 EU-t, blocks, EU/t).
+        let expected: [(&str, TeslaTier, i64, i32, i64); 5] = [
+            (
+                "extended_industrialization:copper_tesla_winding",
+                TeslaTier::Lv,
+                1_536,
+                32,
+                64,
+            ),
+            (
+                "extended_industrialization:electrum_tesla_winding",
+                TeslaTier::Mv,
+                6_144,
+                64,
+                256,
+            ),
+            (
+                "extended_industrialization:aluminum_tesla_winding",
+                TeslaTier::Hv,
+                49_152,
+                128,
+                1_024,
+            ),
+            (
+                "extended_industrialization:annealed_copper_tesla_winding",
+                TeslaTier::Ev,
+                393_216,
+                256,
+                4_096,
+            ),
+            (
+                "extended_industrialization:superconductor_tesla_winding",
+                TeslaTier::Sv,
+                6_144_000_000,
+                512,
+                16_384,
+            ),
+        ];
+        for (index, (winding, tier, transfer, distance, drain)) in expected.iter().enumerate() {
+            let info = TESLA_TOWER_TIERS[index];
+            assert_eq!(info.winding, *winding, "tier {index}");
+            assert_eq!(info.tier, *tier, "tier {index}");
+            assert_eq!(info.max_transfer_eu, *transfer, "tier {index}");
+            assert_eq!(info.max_distance, *distance, "tier {index}");
+            assert_eq!(info.drain_eu, *drain, "tier {index}");
+        }
+        // The superconductor buffer (600 * 128,000,000 EU) cannot fit the declared
+        // i32 FE capacity, which is why its hatch is gated in support.
+        assert!(TeslaTier::Sv.buffer_fe() > i64::from(i32::MAX));
+    }
+
+    #[test]
+    fn a_linked_in_range_receiver_gains_the_exact_fe() {
+        // Copper tower, one tick: drain 64 EU = 640 FE, then transmit up to
+        // 1,536 EU = 15,360 FE (TeslaTowerBlockEntity.tick).
+        let mut bench = TeslaBench {
+            targets: vec![TeslaRxTarget {
+                pos: [90, 100, 34],
+                tier: TeslaTier::Lv,
+                room_fe: 192_000,
+            }],
+            received: Vec::new(),
+        };
+        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(tick.drained_fe, 640);
+        assert_eq!(tick.transmitted_fe, 15_360);
+        assert_eq!(
+            tower.energy_fe, 0,
+            "640 drain + 15,360 sent spends the fill"
+        );
+        assert_eq!(bench.received, vec![([90, 100, 34], 15_360)]);
+        // The coil, one tick: drain 2 EU, transmit 256 EU.
+        let mut bench = TeslaBench {
+            targets: vec![TeslaRxTarget {
+                pos: [110, 100, 30],
+                tier: TeslaTier::Lv,
+                room_fe: 192_000,
+            }],
+            received: Vec::new(),
+        };
+        let mut coil = tesla_coil([110, 100, 20], 2_580);
+        let tick = coil.tick(&mut bench);
+        assert_eq!(tick.drained_fe, 20);
+        assert_eq!(tick.transmitted_fe, 2_560);
+        assert_eq!(coil.energy_fe, 0);
+        assert_eq!(bench.received, vec![([110, 100, 30], 2_560)]);
+    }
+
+    #[test]
+    fn out_of_range_wrong_tier_and_unpowered_receivers_gain_nothing() {
+        // Too far (chebyshev per axis over the transmitter's range), a wrong
+        // voltage, and an unpowered transmitter: the receiver gains nothing.
+        for target in [
+            TeslaRxTarget {
+                pos: [90, 100, 70],
+                tier: TeslaTier::Lv,
+                room_fe: 192_000,
+            },
+            TeslaRxTarget {
+                pos: [90, 100, 34],
+                tier: TeslaTier::Mv,
+                room_fe: 768_000,
+            },
+        ] {
+            let mut bench = TeslaBench {
+                targets: vec![target],
+                received: Vec::new(),
+            };
+            let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+            let tick = tower.tick(&mut bench);
+            assert_eq!(
+                tick.drained_fe, 640,
+                "upstream pays the passive drain first"
+            );
+            assert_eq!(tick.transmitted_fe, 0);
+            assert_eq!(tower.energy_fe, 16_000 - 640);
+            assert!(bench.received.iter().all(|(_, got)| *got == 0));
+        }
+        // Unpowered: less than one drain in the buffer pays the partial drain
+        // upstream-style and transmits nothing.
+        let mut bench = TeslaBench {
+            targets: vec![TeslaRxTarget {
+                pos: [90, 100, 34],
+                tier: TeslaTier::Lv,
+                room_fe: 192_000,
+            }],
+            received: Vec::new(),
+        };
+        let mut tower = tesla_tower_tx([90, 114, 23], 0, 100).expect("copper tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(tick.drained_fe, 100);
+        assert_eq!(tick.transmitted_fe, 0);
+        assert_eq!(tower.energy_fe, 0);
+        assert!(bench.received.is_empty());
+    }
+
+    #[test]
+    fn tesla_check_reads_voltage_first_then_range() {
+        // TeslaReceiverComponent.checkReceiveFrom: voltage mismatch is reported
+        // before TeslaReceiver's per-axis range test.
+        assert_eq!(
+            tesla_check([0, 0, 0], [40, 0, 0], 32, TeslaTier::Lv, TeslaTier::Mv),
+            TeslaReceiverState::MismatchingVoltage
+        );
+        assert_eq!(
+            tesla_check([0, 0, 0], [33, 0, 0], 32, TeslaTier::Lv, TeslaTier::Lv),
+            TeslaReceiverState::TooFar
+        );
+        assert_eq!(
+            tesla_check([0, 0, 0], [32, 32, 32], 32, TeslaTier::Lv, TeslaTier::Lv),
+            TeslaReceiverState::Success,
+            "the boundary itself is in range on every axis"
+        );
+        assert_eq!(TeslaReceiverState::Success.name(), "success");
+        assert!(TeslaReceiverState::Success.is_success());
+        assert!(!TeslaReceiverState::TooFar.is_success());
+    }
+
+    #[test]
+    fn the_tower_shape_is_the_jars_212_blocks_over_17_layers() {
+        // TeslaTowerShapes.pattern decoded through LayeredBuilder (controller
+        // '#' removed): 23 clean-stainless S, 16 pipe P, 129 polished-silver T
+        // and 44 winding blocks (32 W + 12 w) = 212 members, y 0..=16.
+        let shape = tesla_tower_shape(0);
+        assert_eq!(shape.len(), 212);
+        let role = |want: TeslaRole| shape.iter().filter(|m| m.role == want).count();
+        assert_eq!(role(TeslaRole::Casing), 23);
+        assert_eq!(role(TeslaRole::Pipe), 16);
+        assert_eq!(role(TeslaRole::Silver), 129);
+        assert_eq!(role(TeslaRole::Winding), 44);
+        assert_eq!(shape.iter().map(|m| m.offset[1]).min(), Some(0));
+        assert_eq!(shape.iter().map(|m| m.offset[1]).max(), Some(16));
+        assert!(
+            !shape.iter().any(|m| m.offset == [0, 0, 0]),
+            "the controller is not a member"
+        );
+        // A built copper tower matches facing north; one wrong block breaks it.
+        let controller = [90, 100, 20];
+        let mut world: std::collections::HashMap<[i32; 3], String> =
+            std::collections::HashMap::new();
+        for member in tesla_tower_shape(0) {
+            let pos = tesla_to_world(controller, "north", member.offset);
+            world.insert(pos, tesla_tower_member_block(0, member.role).to_owned());
+        }
+        {
+            let block_at = |pos: [i32; 3]| world.get(&pos).cloned();
+            assert_eq!(
+                tesla_tower_formed_shape("north", controller, &block_at),
+                Some(0)
+            );
+        }
+        world.insert([90, 100, 20 + 3], "minecraft:stone".to_owned());
+        let block_at = |pos: [i32; 3]| world.get(&pos).cloned();
+        assert_eq!(
+            tesla_tower_formed_shape("north", controller, &block_at),
+            None
+        );
+        // The top-load source sits 14 above and 3 behind the facing direction
+        // (TeslaTowerBlockEntity.getTopLoadPosition).
+        assert_eq!(tesla_tower_source(controller, "north"), [90, 114, 23]);
+        assert_eq!(tesla_tower_source(controller, "east"), [87, 114, 20]);
+        assert_eq!(tesla_tower_source(controller, "south"), [90, 114, 17]);
+        assert_eq!(tesla_tower_source(controller, "west"), [93, 114, 20]);
+    }
+
+    #[test]
+    fn tesla_distribution_shares_fairly_after_the_smallest_room() {
+        // TransferHelper.distributeLong: sort by simulated room, then each
+        // target gets remaining / remaining-targets of what is left.
+        let mut bench = TeslaBench {
+            targets: vec![
+                TeslaRxTarget {
+                    pos: [1, 100, 0],
+                    tier: TeslaTier::Lv,
+                    room_fe: 30,
+                },
+                TeslaRxTarget {
+                    pos: [2, 100, 0],
+                    tier: TeslaTier::Lv,
+                    room_fe: 1_000,
+                },
+            ],
+            received: Vec::new(),
+        };
+        let mut tx = TeslaTransmitter {
+            energy_fe: 1_000,
+            tier: TeslaTier::Lv,
+            drain_fe: 0,
+            transfer_fe: 100,
+            range: 32,
+            source: [0, 100, 0],
+        };
+        let tick = tx.tick(&mut bench);
+        assert_eq!(tick.transmitted_fe, 100);
+        assert_eq!(bench.received, vec![([1, 100, 0], 30), ([2, 100, 0], 70)]);
+        assert_eq!(tx.energy_fe, 900);
+    }
+
+    #[test]
+    fn tesla_receiver_tiers_name_their_blocks() {
+        assert_eq!(tesla_receiver_tier(TESLA_RECEIVER_ID), Some(TeslaTier::Lv));
+        assert_eq!(
+            tesla_receiver_tier("extended_industrialization:mv_tesla_receiver_hatch"),
+            Some(TeslaTier::Mv)
+        );
+        assert_eq!(
+            tesla_receiver_tier("extended_industrialization:superconductor_tesla_receiver_hatch"),
+            Some(TeslaTier::Sv)
+        );
+        assert_eq!(tesla_receiver_tier(TESLA_COIL_ID), None);
+        assert_eq!(tesla_receiver_tier("minecraft:stone"), None);
+        assert!(is_tesla_receiver(TESLA_RECEIVER_ID));
+        assert!(!is_tesla_receiver(TESLA_TOWER_ID));
     }
 }

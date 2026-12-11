@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–15 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer)
+# Extended Industrialization → Horizon, slices 1–16 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–15 implemented and verified in game**.
+Status: **slices 1–16 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -61,6 +61,31 @@ Status: **slices 1–15 implemented and verified in game**.
   `SELFTEST=chainer` inverts the filled-bottle assertion (`EXIT:1`); the beacon,
   processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey
   and distilled legs stay green in the same run.
+
+- **Slice 16 — the tesla family** (`0.1.15`, pin `11cd443`): the tesla coil and
+  tower transmitters, the single-block receiver and the LV/MV/HV/EV receiver
+  hatches, five winding blocks and the polished silver casing. The tower is
+  the jar's 212-block, 17-layer multiblock in five winding tiers (copper built
+  in game; all five generated and unit-tested), matched fresh in the runtime
+  rule; its energy surface sits on the controller (deviation 39). A
+  transmitter pays its passive drain first (coil LV 20 FE/t, copper tower
+  640 FE/t) and only a full payment transmits its limit (2,560 / 15,360 FE/t)
+  fairly over the same-tier receivers in its range cube, measured from the
+  tower's top-load source. Linking is that range-and-voltage rule: the
+  calibrator's selected-network component cannot be written at this pin
+  (`blocked(no writable held-stack component in use hooks)`), so the
+  calibrator, handheld/player receivers and the interdimensional upgrade are
+  gated with it; the superconductor hatch is
+  `blocked(ModEnergyBuffer capacity i32 overflow)` and the lethal coil
+  `blocked(no damage-type registration)`. Proved in game (see the slice 16
+  ladder): the copper tower forms (parsed `formed yes`, shape 0), one cycle
+  spends its 16,000 FE fill to 0 (640 drain + 15,360 sent) with the receiver
+  reading back exactly 15,360 FE through `info` and drained through the
+  capability, while the mis-shaped, unpowered, wrong-voltage (MV hatch) and
+  out-of-range far-receiver controls take nothing; the coil repeats the leg
+  at 20 + 2,560 FE. `SELFTEST=tesla` inverts the tower cycle (`EXIT:1`); the
+  beacon, chainer, processing-array, farmer, large-furnace, waste, composter,
+  brewery, extractor, honey and distilled legs stay green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -791,6 +816,56 @@ the declared energy capability (`amount`/`capacity`/`insert` in a transaction, a
 `drain` uses it); the facing is the block's own state. No `blocked(<symbol>)` was
 needed for the energy leg; the item/fluid aggregation above is the one blocked part.
 
+## What slice 16 is (the tesla family)
+
+`extended_industrialization:{tesla_coil,tesla_tower,tesla_receiver,{lv,mv,hv,ev}_tesla_receiver_hatch}`,
+upstream tag `1.16.5-1.21.1` (`EIMachines.java:212,399-415`, `EIConfig.java:66-71`,
+`TeslaCoilMachineBlockEntity`, `TeslaTowerBlockEntity` + `TeslaTowerShapes`,
+`TeslaReceiverMachineBlockEntity`, `TeslaReceiverHatchBlockEntity`, the
+`network/` package; verified against the jar's blockstates/models/loot, the
+overlay textures, the guide and the `tesla_tower_tier` data map — see
+`FINDINGS.md` slice 16):
+
+- **the transmitters**: the coil is LV by default (upstream its voltage
+  follows the casing hull in its GUI slot, an MI item this package does not
+  register — deviation 39), buffer `30 * 20 * eu` EU = **192,000 FE**,
+  insert-only, range **32** (`EIConfig.teslaCoilRange`), passive drain
+  `eu / 16` = **2 EU/t (20 FE/t)**, transfer the cable max transfer
+  `eu * 8` = **256 EU/t (2,560 FE/t)**. The tower is the jar's five-tier
+  multiblock: 17 layers, **212 members** (23 clean-stainless casing at the
+  energy-hatch positions, 16 stainless pipe, 129 polished silver casing, 44
+  winding blocks), the controller removed at the template origin, decoded
+  through `LayeredBuilder` in the runtime rule and matched fresh every tick
+  (the farmers' discipline); the winding tier sets transfer/drain/range
+  (copper 1,536 EU / 64 EU / 32 … superconductor 6,144,000,000 EU / 16,384 EU
+  / 512), and ranges are measured from the top-load source (3 behind the
+  facing direction, 14 up). All five windings generate; the copper shape is
+  built in game (the farmers' smallest-shape discipline).
+- **the receivers**: the single-block receiver (LV here, same casing-slot
+  deviation) and the four declared hatches (LV/MV/HV/EV), each its tier's
+  `30 * 20 * eu` EU buffer (192,000 / 768,000 / 6,144,000 / 49,152,000 FE).
+  A receiver may take energy only at exactly its cable tier and only within
+  the transmitter's range on every axis (`TeslaReceiverComponent` voltage
+  first, then `TeslaReceiver`'s per-axis test); the transmitter's tick pays
+  the drain first (a partial payment is lost, upstream-style) and only a
+  full payment transmits, fairly over the same-tier in-range receivers
+  (`TransferHelper.distributeLong`'s smallest-room-first fair share; the GUI
+  priority -16..16 buckets are not ported).
+- **linking**: upstream a receiver joins a transmitter's network only when
+  the calibrator names that transmitter's key on it. Here the link **is**
+  the range-and-voltage rule (deviation 39): the calibrator item, the
+  handheld receiver, the player receiver and the interdimensional upgrade
+  are gated on the same unwritable held-stack component.
+
+Every input the ported half names is carryable at `11cd443` (checked before
+writing code): the tick scan is a pure runtime rule over block reads and
+capability inserts (the chainer's surface), the shape is the farmers' fresh
+match, and the buffers are declared capabilities read back through `info` and
+drained through the capability. The lethal coil, particle generator, arc
+renderer, singing coil, casing hulls, upgrade slot and superconductor hatch
+are the gated/deviation parts below, not absent pin surfaces for the ported
+leg.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -842,6 +917,12 @@ needed for the energy leg; the item/fluid aggregation above is the one blocked p
 | `block_entity_tick` (17) | `BeaconPart::block_entity_tick` | One beacon tick: match the pyramid fresh, read the sky for the beam, consume the potion, pay 256 EU per effect, apply every 80 (slice 14). |
 | `block_entity_energy` (142) | `declare_chainer` | The chainer's 32,000 FE transit store, insert/extract capped per call at 7,680 FE (3x LV transfer) on every face (slice 15). No container and no tanks are declared. |
 | `block_entity_tick` (17) | `ChainerPart::block_entity_tick` | One chainer tick: scan the facing line fresh (relays pass, ≤64), forward the store's capped share into each linked electric machine's buffer through the energy capability (slice 15). |
+| `block_entity_energy` (142) | `declare_tesla_coil` | The coil's 192,000 FE insert-only buffer (600 * LV eu); no container, no tanks (slice 16). |
+| `block_entity_tick` (17) | `CoilPart::block_entity_tick` | One coil tick: pay 20 FE drain, then transmit up to 2,560 FE fairly over the same-tier receivers in the 32-cube (slice 16). |
+| `block_entity_energy` (142) | `declare_tesla_tower` | The tower controller's declared 192,000 FE insert-only buffer in place of the shape's energy hatches (deviation 39) (slice 16). |
+| `block_entity_tick` (17) | `TowerPart::block_entity_tick` | One tower tick: match the 212-block shape fresh, then drain/transmit at the matched winding tier's limits from the top-load source (slice 16). |
+| `block_entity_energy` (142) | `declare_tesla_receiver` / `declare_tesla_hatch` | The receiver's 192,000 FE in/out buffer and each hatch's tier buffer (600 * tier eu FE, insert-only); the superconductor hatch is not declared (i32 capacity overflow, deviation 39) (slice 16). |
+| `block_entity_tick` (17) | `ReceiverPart::block_entity_tick` | A receiver/hatch tick: no state change (the declared capability is the automation path; upstream's active flag and output-face auto-output are not ported) (slice 16). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -1028,6 +1109,24 @@ they name MI components (`advanced_machine_hull`, `large_motor`, `large_pump`, 6
 and electrum cable; iron plates, cupronickel coil, fluid/item pipes), none of which this
 campaign's MI port registers; the creative tab is the entry point.
 
+Slice 16 adds the tesla coil, tower, receiver and four receiver hatches, the
+five winding blocks and the polished silver casing the same way: furnace-template
+tower block data (so `facing` names the shape's rotation and top-load source),
+iron-block-template coil/receiver/hatches/windings/casing, port-authored block
+models (tier casing cubes with the jar's own front/top/side overlays as thin
+outer quads for the coil, receiver and hatches; clean-stainless cube with the
+jar's front overlay for the tower; `cube_column` windings on the jar's own
+end/side textures; the jar's polished-silver texture cube — overlays, winding
+and polished textures **MIT, byte-identical** from the jar; an eighth generated
+casing plate, `ev_machine_casing`, for the EV hatch), blockstates, item models
+and definitions, the 26.3-shaped self-drop loot tables (the jar's carry the
+1.21.1 plural condition, repaired as every earlier table here), creative-tab
+entries, lang keys, and both tag entries. The tesla blocks' craft/assembler
+recipes are **not carried**: they name MI components (`advanced_machine_hull`,
+`pump`, `tin_cable`, `electrum_cable`, stainless casing in MI's namespace),
+none of which this campaign's MI port registers; the creative tab is the entry
+point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -1108,7 +1207,15 @@ campaign's MI port registers; the creative tab is the entry point.
 | **the chainer's combined item/fluid handlers** (every linked machine's slots/tanks exposed at the chainer) | **blocked(no proxy container/tank handler registration)** — `block_container`/`block_fluids` declare only the block's own BE storage at `11cd443`; no registration proxies other BEs' slots/tanks (deviation 38) |
 | **the machine chainer and relay blocks** | **tested** (slice 15) — placed, read back (`facing=east`), and broken into their own items (26.3 loot, 35 ticks each); an unmodded game answers `Unknown block type` for both |
 | large configurable chest, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
-| tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
+| **the tesla tower's shape** (five winding tiers of the 212-block, 17-layer template) | **tested** (slice 16, `0.1.15` at `11cd443`) — the pure rule decodes every registered tier (212 members: 23 S, 16 P, 129 T, 44 winding) and matches a built shape block-for-block; in game the copper shape forms (parsed `formed yes`, shape 0) and missing one silver block reads `formed no`. Unit-tested (`the_tower_shape_is_the_jars_212_blocks_over_17_layers`). The shape's energy-hatch blocks are **not ported** (deviation 39) |
+| **the tower/receiver cycle** (drain 640 FE, then 15,360 FE over the range cube at the same voltage) | **tested** (slice 16) — in game one cycle spends a 16,000 FE fill to 0 with the LV receiver reading back exactly 15,360 FE through `info` and drained through the capability. Unit-tested (`a_linked_in_range_receiver_gains_the_exact_fe`, `tesla_distribution_shares_fairly_after_the_smallest_room`) |
+| **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
+| **the tesla controls** (unpowered, mis-shaped, wrong voltage, out of range) | **tested** (slice 16) — in game: an unpowered tower fed nothing over 20 ticks; a tower missing one silver block held its 16,000 FE whole; the MV hatch beside the LV tower read `link mismatching_voltage` and took 0 FE across the powered cycle; the LV receiver 37 blocks past the range read `link no_link` and took 0 FE. Unit-tested (`out_of_range_wrong_tier_and_unpowered_receivers_gain_nothing`, `tesla_check_reads_voltage_first_then_range`) |
+| **the coil, tower, receiver (LV) and hatch (LV/MV/HV/EV) blocks, five windings, polished silver casing** | **tested** (slice 16) — placed, read back (`info` buffers/limits/links) and broken into their own items (26.3 loot); an unmodded game answers `Unknown block type` for all thirteen. Hatch buffers read 192,000 / 768,000 / 6,144,000 / 49,152,000 FE (unit-tested `the_tesla_blocks_declare_their_buffers`) |
+| **tesla linking (calibrator selection), handheld + player receivers, interdimensional upgrade** | **blocked(no writable held-stack component in use hooks)** — the selection rides a data component on the held calibrator/handheld stack; the use hooks at `11cd443` hand that stack read-only (`UseOnEvent.stack` / `OnItemUseFirstEvent.stack` are `&ItemStack`), so nothing persists a selection (deviation 39) |
+| **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
+| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **blocked(no damage-type registration)** — its hits name the mod's own `tesla` damage type (a fake-player source from the placer), and the content API at `11cd443` registers no damage types; `EntityRef::hurt` exists but only against a registered type (deviation 39) |
+| **the tesla particle generator + arc/beam renderer, singing coil, casing hulls, tower upgrade slot, receiver priority GUI** | **not ported** — client-only rendering/sound (the particle generator's whole behaviour) or GUI surfaces with no server state here (deviation 39) |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
 | worldgen | none in this mod |
@@ -1376,18 +1483,90 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     recipes are not carried (see Content); the creative tab is the entry point.
 
 
+39. **The tesla link is the range-and-voltage rule; the calibrator family is
+    gated** (slice 16): upstream a receiver joins exactly one transmitter's
+    network when the calibrator writes that transmitter's key onto it (and the
+    handheld receiver selects a network onto itself, making its carrier a
+    mobile receiver; a tower upgrade slot makes the network interdimensional).
+    At `11cd443` the use hooks (`UseOnEvent.stack`, `OnItemUseFirstEvent.stack`
+    in `surface.json`) hand the held stack as `&ItemStack` — read-only, the
+    slice-3 axe precedent (deviation 15) — so no selection component can be
+    persisted and the whole linking family is
+    `blocked(no writable held-stack component in use hooks)`. What ships is
+    the network's acceptance rule alone, inventoried from the artefact: a
+    same-tier receiver inside the transmitter's per-axis range cube (from the
+    tower's top-load source) is fed; anything else is inert, and the readout
+    reports `success` / `mismatching_voltage` / `too_far` / `no_link` over a
+    fresh scan. Further shape deviations in this slice: (a) the tower
+    declares one LV 192,000 FE insert-only buffer on the controller in place
+    of the shape's energy hatches (the farmers'/beacon discipline), and its
+    voltage is the matched winding tier's paired cable tier rather than the
+    hatches' — so a copper tower is an LV transmitter whatever neighbours it;
+    (b) the coil and receiver voltages are fixed LV: upstream they follow the
+    casing hull item in the GUI slot (`CasingComponent`), an MI item this
+    package does not/cannot register (its own namespace only, as deviation
+    27), so no MV+ coil/receiver exists here — tier matching is proved
+    against the hatch tiers instead; (c) the receiver declares insert **and**
+    extract on every face (upstream inserts internally and extracts on the
+    output face only — a static declaration cannot key on facing, deviation
+    38's shape), and neither receiver nor hatch auto-outputs (the capability
+    is the path, as for the panels); (d) the transmitter scan is a fresh
+    ±range block-read cube every tick (there is no block-search surface at
+    the pin; upstream keeps a server-side network cache), the fair share is
+    computed in room order without upstream's shuffle, and priority buckets,
+    the singing-coil note (1 EU drain, no transmission), the redstone
+    control, casing selection, aesthetic colours and the arc/beam renderer
+    with its sounds are not ported (the particle generator is that renderer
+    alone); (e) the superconductor hatch is
+    `blocked(ModEnergyBuffer capacity i32 overflow)` — `600 * 128,000,000` EU
+    is 7.68e11 FE against an i32 declared capacity — and the superconductor
+    tower tier's transfer saturates to i32::MAX FE in the runtime (its shape
+    and EU table are still generated and unit-tested); (f) the lethal coil is
+    `blocked(no damage-type registration)` — it hurts from the mod's own
+    `tesla` damage type with a fake-player placer source, and no registration
+    surface for damage types exists in the content API at `11cd443`
+    (`EntityRef::hurt` needs a registered type id). The tesla blocks' own
+    recipes are not carried (see Content); the creative tab is the entry
+    point.
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
 
-The tesla family (recorded order), gated: jar inventory first from tag `1.16.5-1.21.1`
-(registration of coil/lethal coil/tower/receiver/hatches/windings/particle generator,
-the network tick and EU costs, blockstate/model/loot), per-part pin gate with
-`blocked(<symbol>)` before coding — the network/graph surface, the renderer and any
-voltage/tier matching are the expected gates. No slice is dispatched on the name alone.
+The large configurable chest (`large_configurable_chest`, recorded order after
+the tesla family), gated: jar inventory first from tag `1.16.5-1.21.1`
+(registration, slot count/layout, configured input/output/side rules, model),
+per-part pin gate before coding. In-game assertion when expressible: configure
+two faces (e.g. input west, output east), push an item stack into the input
+face through the container capability, tick, and assert the parsed readout's
+slot contents moved input -> storage -> output, a face configured closed
+refuses, and an unconfigured control stores nothing. The remaining families
+after it: universal transformer, nano suit / electric tools, the lethal coil
+and calibrator linking when their gates open (deviation 39).
 
 ## Changelog
 
+- **0.1.15 (slice 16, pin `11cd443`)**: the tesla family — the tesla coil
+  (LV, 192,000 FE buffer, 20 FE/t drain, 2,560 FE/t transfer, range 32), the
+  tesla tower multiblock (212 blocks over 17 layers in five winding tiers —
+  clean-stainless base, pipe centre, polished silver ball — matched fresh,
+  transmitting from its top-load source at the winding tier's
+  drain/transfer/range: copper 640 FE/t, 15,360 FE/t, 32), the tesla receiver
+  and the LV/MV/HV/EV receiver hatches (each `600 * eu` EU in FE), five
+  winding blocks and the polished silver casing. Linking is the
+  range-and-voltage rule (the calibrator family is
+  `blocked(no writable held-stack component in use hooks)`, the
+  superconductor hatch `blocked(ModEnergyBuffer capacity i32 overflow)`, the
+  lethal coil `blocked(no damage-type registration)` — deviation 39). Proved
+  in game: the copper tower forms (parsed `formed yes`, shape 0), a
+  mis-shaped tower holds its 16,000 FE fill and an unpowered one feeds
+  nothing, one cycle spends the fill to 0 (640 drain + 15,360 sent) with the
+  receiver reading back exactly 15,360 FE through `info` and drained through
+  the capability while the wrong-voltage MV hatch and the far receiver stay
+  inert, and the coil pays 20 FE and transmits 2,560 FE (1,280 FE fair share
+  to its receiver). `SELFTEST=tesla` inverts the tower cycle (`EXIT:1`); the
+  beacon, chainer, processing-array, farmer, large-furnace, waste, composter,
+  brewery, extractor, honey and distilled legs stay green in the same run.
 - **0.1.14 (slice 15, pin `11cd443`)**: the machine chainer and its relay — a
   straight-line link machine (up to 64 connections: relays pass as filler, this
   package's machines join, the first other block ends the chain, a parallel or cyclic
@@ -1553,6 +1732,44 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.15 (the tesla family, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the tesla runtime tests and no implementation | compile failed (tesla API absent; a second red iteration, a test borrow, exit 101) (`tesla-0.1.15/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **181 passed** (was 173), 0 failed, clippy exit 0, `FMT_CHECK_EXIT:0` (`tesla-0.1.15/sdk-ladder.log`) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`tesla-0.1.15/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **336,896 B**, SHA-256 `f2cec4bc6916e9e5ef53c4966493338b09834823583e171f2a4bbf42565052cd`, 412 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`tesla-0.1.15/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.15 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 336,896 B (`tesla-0.1.15/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **50** recipe/loot files, every one in the 26.3 dialect (`tesla-0.1.15/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`tesla-0.1.15/sdk-verify-package.log`; re-run fresh on respawn, still 1/1 and the same sha256) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-a1c9d574a184` (`tesla-0.1.15/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3-0.1.14; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`tesla-0.1.15/e2e-0.1.15-default.log`); the beacon, chainer, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for all thirteen tesla blocks |
+| counterfactual | `SELFTEST=tesla tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the copper tower paid 640 FE of drain and transmitted exactly 15360 FE to the linked receiver, spending to 0, so the assertion is alive` + `EXIT:1` (`tesla-0.1.15/e2e-0.1.15-selftest-tesla.log`) |
+
+The tesla lines quoted from `e2e-0.1.15-default.log`:
+
+```
+  tower info: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, winding extended_industrialization:copper_tesla_winding, lv, range 32, drain 640 FE/t, transfer 15360 FE/t, receivers 1, …
+  receiver info: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link success, transmitter 90,100,20, …
+  mv hatch info: …:mv_tesla_receiver_hatch at 86,100,34: 0/768000 FE (0 EU), mv, link mismatching_voltage, transmitter 90,100,20, …
+  far receiver info: …:tesla_receiver at 90,100,60: 0/192000 FE (0 EU), lv, link no_link, transmitter -, …
+  mis-shaped tower after 20 ticks: …:tesla_tower at 90,100,20: 16000/192000 FE (1600 EU), formed no, shape -, winding -, …
+  tower after one cycle: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, …
+  receiver after one cycle: …:tesla_receiver at 90,100,34: 15360/192000 FE (1536 EU), lv, link success, transmitter 90,100,20, …
+  one cycle parsed exact (tower 16000 -> 0, receiver 0 -> 15360 FE, wrong-tier and far receivers inert)
+  drain: Extracted 15360 FE.
+  coil receiver after one cycle: …:tesla_receiver at 135,100,30: 1280/192000 FE (128 EU), lv, link success, transmitter 135,100,20, …
+  the coil paid 20 FE of drain and transmitted its 2560 FE/t limit (1,280 FE to its receiver)
+```
+
+One red leg, a harness-order defect, kept (the port was green throughout):
+`e2e-0.1.15-default-red-order.log` (FAIL + `EXIT:1`) read the receiver after two
+transmissions (30,720 FE) instead of one cycle's 15,360 FE; the harness read was
+fixed and the final run parses exact. The leg is headless; no screenshot exists,
+and every claim is a parsed `ctl`/`info` readout.
 
 ### Ladder — 0.1.14 (the machine chainer, pin `11cd443`)
 

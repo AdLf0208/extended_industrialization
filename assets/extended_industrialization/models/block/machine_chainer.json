@@ -1,0 +1,209 @@
+{
+  "textures": {
+    "particle": "extended_industrialization:block/lv_machine_casing",
+    "casing": "extended_industrialization:block/lv_machine_casing",
+    "front": "extended_industrialization:block/machines/machine_chainer/overlay_front",
+    "arrow_up": "extended_industrialization:block/machines/machine_chainer/overlay_arrow_up",
+    "arrow_down": "extended_industrialization:block/machines/machine_chainer/overlay_arrow_down",
+    "arrow_left": "extended_industrialization:block/machines/machine_chainer/overlay_arrow_left",
+    "arrow_right": "extended_industrialization:block/machines/machine_chainer/overlay_arrow_right"
+  },
+  "render_type": "minecraft:cutout",
+  "elements": [
+    {
+      "name": "casing",
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        16
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#casing",
+          "cullface": "north"
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#casing",
+          "cullface": "east"
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#casing",
+          "cullface": "south"
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#casing",
+          "cullface": "west"
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#casing",
+          "cullface": "up"
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#casing",
+          "cullface": "down"
+        }
+      }
+    },
+    {
+      "name": "front",
+      "from": [
+        0,
+        0,
+        -0.05
+      ],
+      "to": [
+        16,
+        16,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#front"
+        }
+      }
+    },
+    {
+      "name": "arrow_up",
+      "from": [
+        0,
+        15.95,
+        0
+      ],
+      "to": [
+        16,
+        16,
+        16
+      ],
+      "faces": {
+        "up": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#arrow_up"
+        }
+      }
+    },
+    {
+      "name": "arrow_down",
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        0.05,
+        16
+      ],
+      "faces": {
+        "down": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#arrow_down"
+        }
+      }
+    },
+    {
+      "name": "arrow_left",
+      "from": [
+        -0.05,
+        0,
+        0
+      ],
+      "to": [
+        0,
+        16,
+        16
+      ],
+      "faces": {
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#arrow_left"
+        }
+      }
+    },
+    {
+      "name": "arrow_right",
+      "from": [
+        16,
+        0,
+        0
+      ],
+      "to": [
+        16.05,
+        16,
+        16
+      ],
+      "faces": {
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": "#arrow_right"
+        }
+      }
+    }
+  ]
+}

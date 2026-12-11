@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.13"
+version = "0.1.14"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -48,7 +48,11 @@ runs in batches capped by the count placed, at processingArrayEU 1.0 — over cl
 casing, a centre pipe column and glass sides. Slice 14 is the electric beacon: a pyramid
 multiblock (four registered shapes over beacon-base metals, a pipe centre column and a steel
 casing base) that consumes potions at 256 EU a tick per effect and applies each effect to the
-players in range (30 to 90 by layers) every 80 ticks. The rest of the canning machine's
+players in range (30 to 90 by layers) every 80 ticks. Slice 15 is the machine chainer: a straight-line
+link of up to 64 blocks — relays pass through as filler, machines join the chain, the first other
+block ends it — whose energy handler forwards FE into each linked machine's buffer capped at three
+times the LV cable transfer (768 EU a tick), plus the machine chainer relay filler block. The rest of
+the canning machine's
 generated recipes, the other multiblocks, the tesla network and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,

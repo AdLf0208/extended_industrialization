@@ -373,3 +373,40 @@ vanilla table. Slots and the LV buffer sit on the controller in place of the sha
 hatches (deviation 35) — no `blocked(<symbol>)` was needed. Upstream's hatch blocks, the
 GUI shape/effects view, the redstone control, the advancement trigger, sounds and the
 beam renderer are recorded deviations below.
+
+## Slice 15 — the machine chainer (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`machine_chainer` / `machine_chainer_relay` blockstates,
+models, loot tables, the five-plus-one overlay textures and the guide
+`machines/machine_chainer.md`) and the tag source
+(`EIMachines.java:372`, `EIBlocks.java:49`, `EIConfig.java:17-34`,
+`MachineChainerMachineBlockEntity.java`, `ChainerComponent.java`,
+`ChainerLinks.java`, the three `Chainer*Handler.java` and the three linkables;
+`CableTier.java` read in the modern_industrialization clone already in
+`ports/_shared/upstream/`):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("machine_chainer", …, MachineChainerMachineBlockEntity::new)` with only `registerCapabilities` — an MI machine (LV casing in its model) with **no inventory of its own** (`getInventory()` is `MIInventory.EMPTY`) and **no tanks or buffer**: its item, fluid and energy handlers are the linked machines' own, combined | `EIMachines.java:372-374`; `MachineChainerMachineBlockEntity.java:65-75,168-171` |
+| link line | from the chainer along its `orientation.facingDirection` (any direction, up/down included), positions `1..=maxConnections` consecutive: a success joins, the first failure that does not invalidate everything **ends the chain** | `ChainerLinks.invalidate:263-299`; guide |
+| connections cap | `machineChainerMaxConnections`, config range 1..128, default **64** | `EIConfig.java:20-23` |
+| linkables | three behaviours: the relay tag (success, no handlers — filler); any MI `MachineBlockEntity` (success only if it exposes an item, fluid or energy handler); the `#machine_chainer/linkable` tag (MI barrels/tanks by default). A chainer facing along or against our line, or whose links recursively contain our origin, **fails and clears everything** at its position | `ChainerRelayLinkable.java`; `MachineBlockLinkable.java:test`; `TaggedLinkable.java`; jar tag files |
+| link rebuild | on placement/casing change, on neighbour-notify at the origin, a linked cell, the cell after the chain or the fail cell, and every 200 ticks | `MachineChainerMachineBlockEntity.java:110-139,205-220`; `ChainerComponent.java:46-56` |
+| energy cap | `getMaxTransfer() = cableTier.getMaxTransfer() * machineChainerMaxTransferMultiplier` (config default **3**, 0 = infinite); LV cable `getMaxTransfer()` = `eu * 8` = 32 * 8 = **256 EU/t**, so one handler call moves at most **768 EU**. Handlers only touch linked machines whose cable tier `canConnect` (equal tier: LV here); insertable on every face but the output direction, extractable only there | `MachineChainerMachineBlockEntity.java:161-165`; `EIConfig.java:31-34`; `CableTier.java:51,115-117`; `ChainerEnergyHandler.java:receive/extract`; capability registration `:272-280` |
+| items/fluids | the same aggregated handlers: slots and tanks of every linked machine appear as one combined handler at the chainer, gated on the redstone control allowing operation (default ignore) | `ChainerItemHandler.java`; `ChainerFluidHandler.java`; tick `:222-236` (auto-extract in the output direction) |
+| persistence | only `connected_machines` (the count) and `fail_position` are saved; handlers are rebuilt from the world | `ChainerComponent.java:135-153` |
+| relay block | `EIBlocks.java:49`: a plain `Block` (metal map colour, destroy time 4, requires correct tool), tagged `machine_chainer/relay`; cube-column model, advanced-hull ends, EI relay-side texture | `EIBlocks.java:49`; jar model |
+| own recipes | assembler rows naming MI components (advanced hull, large motor/pump, 64x pipes/cable for the chainer; plates/coil/pipes for the relay) — not carried, as for slices 1-14 | jar data `recipe/machines/machine_chainer*/` |
+
+At the pin the energy half is carryable (a block-energy capability with
+insert/extract and a per-call cap, a tick that scans block reads and pushes
+through the capability — slices 1-14's surface), so the FE leg is ported.
+The item/fluid half is not: `Registrar::block_container` and the tank
+declaration are static descriptions of the block's **own** block entity
+(`ModContainer` slot count/faces, tank capacities); `surface.json` has no
+registration by which a block's handler could proxy other block entities'
+slots or tanks, so the combined item/fluid handler is
+`blocked(no proxy container/tank handler registration)`. The chain scan, the
+relay pass-through, the caps and the EU forwarding are ported; upstream's
+auto-extract toggles, output-direction sidedness, client highlight renderer
+and the `machine_chainer_many` advancement trigger are recorded deviations.

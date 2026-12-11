@@ -33,6 +33,8 @@
     "extended_industrialization:large_electric_macerator",
     "extended_industrialization:processing_array",
     "extended_industrialization:electric_beacon",
+    "extended_industrialization:machine_chainer",
+    "extended_industrialization:machine_chainer_relay",
     "extended_industrialization:clean_stainless_steel_machine_casing",
     "extended_industrialization:stainless_steel_machine_casing_pipe"
   ]

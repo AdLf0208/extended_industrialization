@@ -127,6 +127,17 @@
 # way but nothing is spent, applied or counted down), and a player 40 blocks out (the
 # beacon pays and applies to nobody). SELFTEST=beacon flips the applied-effect assertion.
 #
+# Machine chainer (slice 15): a straight-line link to 64 blocks — relays pass
+# through with no inventory, machines join the chain, the first other block ends
+# it. The chainer runs no cycle of its own and holds no buffer upstream; here
+# its declared transit store forwards FE into each linked machine's buffer,
+# capped per tick at 3x the LV cable transfer (768 EU = 7,680 FE). One cycle's
+# FE (the canning machine's 200 EU = 2,000 FE) placed in the chainer reaches the
+# chained canning machine, whose store spends back to 0 as the filled bottle
+# comes out. Controls: a stone in the line (unlinked: the store stands and the
+# target gets nothing), and the relay linked with an empty store (unpowered:
+# nothing arrives). SELFTEST=chainer flips the filled-bottle assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -309,6 +320,12 @@ beacon_beam_of() { sed -nE 's/.*beam (yes|no),.*/\1/p' <<<"$1"; }
 beacon_remaining_of() { sed -nE 's/.*remaining ([0-9]+)\/[0-9]+,.*/\1/p' <<<"$1"; }
 # beacon_total_of LINE: the loaded potion run's total ticks.
 beacon_total_of() { sed -nE 's/.*remaining [0-9]+\/([0-9]+),.*/\1/p' <<<"$1"; }
+# chainer_links_of LINE: how many connections the chainer's chain holds.
+chainer_links_of() { sed -nE 's/.*links ([0-9]+),.*/\1/p' <<<"$1"; }
+# chainer_relays_of LINE: how many of the chain's links are relays.
+chainer_relays_of() { sed -nE 's/.*relays ([0-9]+),.*/\1/p' <<<"$1"; }
+# chainer_fail_of LINE: the position that failed the chain ("-" when none).
+chainer_fail_of() { sed -nE 's/.*fail ([^,]+),.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -415,7 +432,9 @@ control() {
               extended_industrialization:large_steam_macerator \
               extended_industrialization:large_electric_macerator \
               extended_industrialization:processing_array \
-              extended_industrialization:electric_beacon; do
+              extended_industrialization:electric_beacon \
+              extended_industrialization:machine_chainer \
+              extended_industrialization:machine_chainer_relay; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -2498,6 +2517,110 @@ echo "  beacon after the bottle was taken out: $line"
 [ "$(slot_of "$line" 1)" = empty ] || fail "the emptied bottle did not leave through the container: $line"
 echo "  the emptied bottle left through the container capability"
 
+echo "== the machine chainer: one cycle's FE through the chain spends the chained machine to 0 =="
+# A chainer at (70,100,18) facing east, a relay in its line at x=71 and an
+# electric canning machine at x=72 holding a glass bottle and exactly 350 mB of
+# water — one filling cycle (2 EU x 100 = 2,000 FE). A stone starts in the line
+# where the relay will go, so the first control is unlinked.
+ctl command "fill 68 99 16 76 99 20 minecraft:stone" >/dev/null
+ctl command "fill 68 100 16 76 101 20 minecraft:air" >/dev/null
+CHC=extended_industrialization:machine_chainer
+CHX=70; CHY=100; CHZ=18; CHTX=72
+ctl tp "$CHX.5" 101 20.5 >/dev/null
+ctl wait 8
+ctl command "setblock $CHX $CHY $CHZ $CHC[facing=east]" >/dev/null
+ctl command "setblock 71 100 18 minecraft:stone" >/dev/null
+ctl command "setblock $CHTX 100 18 $MACHINE" >/dev/null
+ctl wait 8
+got=$(ctl block "$CHX" "$CHY" "$CHZ" | jq -r '.name // .block // empty')
+echo "  block($CHX,$CHY,$CHZ) = $got"
+[ "$got" = "$CHC" ] || fail "expected $CHC at $CHX,$CHY,$CHZ, got '$got'"
+put_slot "$CHTX" 100 18 0 minecraft:glass_bottle
+REPLY=$(say "extended_industrialization fluid 350 $CHTX 100 18 water" >/dev/null; wait_chat "Inserted 350 mB")
+echo "  fluid: $REPLY"
+case "$REPLY" in
+    *"Inserted 350 mB of minecraft:water into tank 0."*) ;;
+    *) fail "the chained machine's tank did not take 350 mB of water: $REPLY" ;;
+esac
+say "extended_industrialization energy 2000 $CHX $CHY $CHZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$CHX" "$CHY" "$CHZ")
+echo "  unlinked chainer after 45 ticks: $line"
+[ "$(chainer_links_of "$line")" = 0 ] || fail "the chainer linked past a stone: $line"
+[ "$(chainer_relays_of "$line")" = 0 ] || fail "the chainer counted a relay that is not there: $line"
+[ "$(chainer_fail_of "$line")" = - ] || fail "a stone in the line failed the chain instead of ending it: $line"
+[ "$(energy_of "$line")" = 2000 ] || fail "the unlinked chainer spent FE: $line"
+tline=$(info "$CHTX" 100 18)
+echo "  unlinked target after 45 ticks: $tline"
+[ "$(energy_of "$tline")" = 0 ] || fail "the unlinked target took FE: $tline"
+[ "$(slot_of "$tline" 0)" = "minecraft:glass_bottle x1" ] || fail "the unlinked target consumed its bottle: $tline"
+[ "$(slot_of "$tline" 2)" = empty ] || fail "the unlinked target ran a cycle: $tline"
+[ "$(in_mb "$tline")" = 350 ] || fail "the unlinked target spent its water: $tline"
+echo "  the unlinked control held its store and the target took nothing"
+# Empty the store while still unlinked (a charged chainer forwards the moment
+# the relay links it — the red-order leg), then put the relay in: linked but
+# unpowered, still nothing moves.
+say "extended_industrialization energy 0 $CHX $CHY $CHZ"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl wait 4
+ctl command "setblock 71 100 18 extended_industrialization:machine_chainer_relay" >/dev/null
+ctl wait 45
+line=$(info "$CHX" "$CHY" "$CHZ")
+echo "  linked unpowered chainer after 45 ticks: $line"
+[ "$(chainer_links_of "$line")" = 2 ] || fail "the relay did not join the chain (links 2 expected): $line"
+[ "$(chainer_relays_of "$line")" = 1 ] || fail "the relay was not counted as the chain's filler: $line"
+case "$line" in
+    *"72,100,18"*) ;;
+    *) fail "the chain does not name the canning machine as its target: $line" ;;
+esac
+[ "$(energy_of "$line")" = 0 ] || fail "the unpowered chainer gained FE: $line"
+tline=$(info "$CHTX" 100 18)
+echo "  linked unpowered target after 45 ticks: $tline"
+[ "$(energy_of "$tline")" = 0 ] || fail "the linked unpowered target took FE: $tline"
+[ "$(slot_of "$tline" 0)" = "minecraft:glass_bottle x1" ] || fail "the linked unpowered target consumed its bottle: $tline"
+[ "$(slot_of "$tline" 2)" = empty ] || fail "the linked unpowered target ran a cycle: $tline"
+echo "  the linked unpowered control spent and applied nothing"
+# Exactly one cycle's FE in the chainer: it forwards into the chained machine,
+# whose run spends its buffer back to 0 and fills the bottle.
+say "extended_industrialization energy 2000 $CHX $CHY $CHZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+CH_DONE=0
+for _ in $(seq 1 40); do
+    tline=$(info "$CHTX" 100 18)
+    if [ "$(slot_of "$tline" 2)" = "minecraft:potion(minecraft:water) x1" ]; then
+        CH_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+line=$(info "$CHX" "$CHY" "$CHZ")
+tline=$(info "$CHTX" 100 18)
+echo "  chainer after the chained cycle: $line"
+echo "  chained canning machine after the cycle: $tline"
+if [ "$SELFTEST" = chainer ]; then
+    [ "$CH_DONE" = 0 ] \
+        || fail "SELFTEST: the chainer forwarded one cycle's FE and the chained machine filled the bottle and spent to 0, so the assertion is alive"
+fi
+[ "$CH_DONE" = 1 ] || fail "the chained canning machine never filled its bottle: $tline"
+[ "$(energy_of "$line")" = 0 ] || fail "the chainer's store did not spend to 0: $line"
+[ "$(energy_of "$tline")" = 0 ] || fail "the chained machine's store did not spend to 0: $tline"
+case "$tline" in
+    *"in: empty"*) ;;
+    *) fail "the chained machine did not spend its 350 mB of water: $tline" ;;
+esac
+[ "$(slot_of "$tline" 0)" = empty ] || fail "the chained machine kept its glass bottle: $tline"
+echo "  one cycle's FE spent to 0 through the chain and the filled bottle read back on the target (parsed chainer FE 2000 -> 0, target FE 0, slot 2 = minecraft:potion(minecraft:water) x1)"
+put_slot "$CHTX" 100 18 2 minecraft:air
+ctl wait 6
+tline=$(info "$CHTX" 100 18)
+echo "  chained machine after the product was taken out: $tline"
+[ "$(slot_of "$tline" 2)" = empty ] || fail "the filled bottle did not leave through the container: $tline"
+echo "  the filled bottle left the chained machine through the container capability"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # Terrain grass grew into the sight line to the beacon (the 0.1.13 red leg
 # `e2e-0.1.13-default-red-grass.log`: short_grass at [58,105,15] in the way).
@@ -2656,6 +2779,21 @@ for pair in "$LSFX:$LSFZ:large_steam_furnace" "$LEFX:$LEFZ:large_electric_furnac
         || fail "the broken $bid did not drop its own item: $BROKE"
 done
 echo "  each large furnace family's loot table dropped one of its own item"
+for pair in "70:machine_chainer" "71:machine_chainer_relay"; do
+    x=${pair%%:*}; bid=${pair#*:}
+    # The console tp, not `ctl tp`: by break time this chunk has unloaded and
+    # `ctl tp` leaves the player where it was (the red-tp leg, as slice 11).
+    ctl command "tp @s $x.5 100 18.5" >/dev/null
+    ctl wait 6
+    ctl look-at-block "$x" 100 18 up >/dev/null || true
+    ctl wait 2
+    BROKE=$(ctl break "$x" 100 18 2>&1 || true)
+    echo "  break $bid at $x,100,18: $BROKE"
+    jq -e --arg id "extended_industrialization:$bid" \
+        '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+        || fail "the broken $bid did not drop its own item: $BROKE"
+done
+echo "  the chainer's and the relay's loot tables dropped one of their own items"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -2663,4 +2801,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0"

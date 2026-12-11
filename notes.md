@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–14 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon)
+# Extended Industrialization → Horizon, slices 1–15 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–14 implemented and verified in game**.
+Status: **slices 1–15 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -39,6 +39,28 @@ Status: **slices 1–14 implemented and verified in game**.
   as upstream's tick defines. `SELFTEST=beacon` inverts the applied effect (`EXIT:1`);
   the processing-array, farmer, large-furnace, waste, composter, brewery, extractor,
   honey and distilled legs stay green in the same run.
+
+- **Slice 15 — the machine chainer** (`0.1.14`, pin `11cd443`): one straight-line link
+  machine (`extended_industrialization:machine_chainer`, the jar's
+  `EIMachines.java:372` — not the single-machine cycle the slice brief's pointer assumed:
+  upstream the chainer has no inventory, tanks or buffer of its own, only handlers that
+  aggregate the machines in its line) plus the filler
+  `extended_industrialization:machine_chainer_relay` (`EIBlocks.java:49`). The chain is
+  scanned fresh every tick in the runtime rule: up to 64 positions along the block's
+  `facing`, relays passing with no handler, this package's machines joining, the first
+  other block ending the chain, and a neighbouring chainer facing along/against the line
+  (or chained back to the origin) failing everything. The tick forwards FE from the
+  declared transit store into each linked electric machine's buffer through the energy
+  capability, capped per tick at 3 × the LV cable transfer (**768 EU = 7,680 FE**). The
+  combined item/fluid handlers are `blocked(no proxy container/tank handler
+  registration)` — the pin declares only a block's own BE container/tanks (see deviation
+  38). Proved in game (see the slice 15 ladder): with a stone in the line the chainer
+  holds its 2,000 FE and the target takes nothing; relay linked but store empty, still
+  nothing moves; with exactly one canning cycle's 2,000 FE in the store, the chained
+  canning machine fills its bottle (350 mB consumed) with both stores parsed spent to 0.
+  `SELFTEST=chainer` inverts the filled-bottle assertion (`EXIT:1`); the beacon,
+  processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey
+  and distilled legs stay green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -729,6 +751,46 @@ needed; the hatch blocks, beam renderer/tints, GUI, redstone control, sounds, th
 fully-netherite advancement and the item rarity are recorded deviations below, not
 absent pin surfaces.
 
+## What slice 15 is (the machine chainer)
+
+`extended_industrialization:machine_chainer` + `…:machine_chainer_relay`, upstream tag
+`1.16.5-1.21.1` (`EIMachines.java:372`, `EIBlocks.java:49`, `EIConfig.java:17-34`,
+`MachineChainerMachineBlockEntity.java` + the `chainer` component package; verified
+against the jar's blockstates/models/loot/overlays/guide — see `FINDINGS.md` slice 15).
+The brief's pointer ("run one cycle's FE through the chained machine") assumed the
+chainer has a cycle of its own; the artefact re-derives it: the chainer is a **link**,
+not a machine with a recipe. Mechanically:
+
+- **the line** (`ChainerLinks.invalidate`): positions 1..=`machineChainerMaxConnections`
+  (config default **64**) along the chainer's facing direction (any direction upstream,
+  up/down included; here the furnace template's four horizontal facings — deviation 38).
+  Relays (`#machine_chainer/relay`) pass with no handler and count as connections; MI
+  machines join with whatever handlers they expose; the first other block ends the chain
+  quietly. A neighbouring chainer facing along or against the line, or whose chain
+  reaches back to this chainer's origin, fails at its position and clears everything.
+  This port matches the scan fresh every tick in its runtime rule (the farmers'
+  discipline), over this package's own machine blocks (upstream's MI barrels/tanks tag
+  is not registered here — deviation 38).
+- **the energy handler** (`ChainerEnergyHandler`): per call, at most
+  `cableTier.getMaxTransfer() × machineChainerMaxTransferMultiplier` — LV here, so
+  256 EU × 3 = **768 EU = 7,680 FE** a tick — distributed into the linked machines'
+  buffers, tier-matched (LV: every electric machine this port registers is LV). Upstream
+  has no store: a cable's insert goes straight through. Here the declared 32,000 FE
+  transit store (one LV buffer) holds what the tick forwards in the same capped amounts
+  — deviation 38.
+- **items and fluids**: upstream's combined handler exposes every linked machine's slots
+  and tanks at the chainer. That half is `blocked(no proxy container/tank handler
+  registration)`: at `11cd443` `block_container`/`block_fluids` declare a block's **own**
+  block entity's slots and tanks, and `surface.json` has no way to register a handler
+  that proxies other block entities' storage. The relay (a plain block, no BE) and the
+  rest of the chain are unaffected.
+
+Every input the ported half names is carryable at `11cd443` (checked before writing
+code): the scan is a pure runtime rule over block reads; the forwarding goes through
+the declared energy capability (`amount`/`capacity`/`insert` in a transaction, as
+`drain` uses it); the facing is the block's own state. No `blocked(<symbol>)` was
+needed for the energy leg; the item/fluid aggregation above is the one blocked part.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -778,6 +840,8 @@ absent pin surfaces.
 | `block_entity_container` (16) | `declare_beacon` | The beacon's potion input slot and bottle output slot on the controller (slice 14). |
 | `block_entity_energy` (142) | `declare_beacon` | The beacon's LV 32,000 FE insert-only buffer (slice 14). |
 | `block_entity_tick` (17) | `BeaconPart::block_entity_tick` | One beacon tick: match the pyramid fresh, read the sky for the beam, consume the potion, pay 256 EU per effect, apply every 80 (slice 14). |
+| `block_entity_energy` (142) | `declare_chainer` | The chainer's 32,000 FE transit store, insert/extract capped per call at 7,680 FE (3x LV transfer) on every face (slice 15). No container and no tanks are declared. |
+| `block_entity_tick` (17) | `ChainerPart::block_entity_tick` | One chainer tick: scan the facing line fresh (relays pass, ≤64), forward the store's capped share into each linked electric machine's buffer through the energy capability (slice 15). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -952,6 +1016,18 @@ assembler recipes are **not carried**: they name MI components (`advanced_machin
 `pump`, `steel_large_plate`, `c:plates/emerald`), none of which this campaign's MI port
 registers; the creative tab is the entry point.
 
+Slice 15 adds the machine chainer and its relay the same way: furnace-template chainer
+block data (so `facing` names the chain's direction), iron-block-template relay (a plain
+block upstream, no BE here either), port-authored block models (LV casing cubes with the
+jar's own overlays as thin outer quads — the chainer's front and four arrow overlays and
+the relay's side texture, **1,462 B, byte-identical** — MIT), blockstates, item models
+and definitions, the 26.3-shaped self-drop loot tables (the jar's carry the 1.21.1 plural
+condition, repaired as every earlier table here), creative-tab entries, lang keys, and
+both tag entries. The chainer's and relay's craft/assembler recipes are **not carried**:
+they name MI components (`advanced_machine_hull`, `large_motor`, `large_pump`, 64x pipes
+and electrum cable; iron plates, cupronickel coil, fluid/item pipes), none of which this
+campaign's MI port registers; the creative tab is the entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -1026,7 +1102,12 @@ registers; the creative tab is the entry point.
 | **the beacon's potion cycle** (consume potion → glass bottle out; 256 EU/t per effect; effects applied every 80 ticks for `(9 + 2·layers)·20`) | **tested** (slice 14) — in game the applying fill's 32,000 FE spends to 0 with `minecraft:speed` applied to the player in range (read back through `ctl effects`: parsed FE 32000 → 0, slot 1 = `minecraft:glass_bottle x1`, the swiftness potion consumed); unit-tested at the exact per-tick cost too (`a_powered_beacon_consumes_one_potion_and_pays_256_eu_per_effect` — 2,560 FE for one paid tick, the effect landing on the boundary tick — and `the_beacon_refuses_water_and_instant_potions_and_charges_per_effect` — turtle master at 512 EU/t for 200 ticks). The 46-row vanilla potion table is regenerated from the pin's potion registry (`tools/gen_beacon_potions.py --check`); modded potions are **not carried** (deviation 37) |
 | **the beacon's controls** (mis-shaped, beam-blocked, unpowered, out-of-range) | **tested** (slice 14) — in game: missing one metal block spends and takes nothing (`formed no` over 45 ticks at 32,000 FE); a stone in the beam column reads `beam no`, spends nothing and never looks at the potion; unpowered (beam clear, 0 FE) loads the 1,800-tick run upstream's tick order produces but spends, applies and counts down nothing; a player 40 blocks out (range 30) gets nothing across a full application boundary while the beacon keeps paying. Unit-tested (`an_unpowered_beacon_takes_the_potion_but_spends_and_applies_nothing`, `a_blocked_or_unformed_beacon_takes_spends_and_applies_nothing`) |
 | **the electric beacon block** | **tested** (slice 14) — placed, formed and broken into its own item (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the beacon. Its beam renderer, tinted sections, GUI and the fully-netherite advancement trigger are **not ported** (deviation 36) |
-| large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
+| **the machine chainer's line** (≤64-run scan: relays pass, machines join, first other block ends it, parallel/cyclic chainer fails all) | **tested** (slice 15, `0.1.14` at `11cd443`) — the pure rule scans a built line block-for-block (relays counted, targets named) and fails a bent cycle at the right chainer; in game a stone in the line reads `links 0` with the store held, and the relay in the line reads `links 2, relays 1, targets [72,100,18]`. Unit-tested (`a_chainer_scans_a_straight_line_through_relays_to_a_machine`, `a_chainer_stops_at_the_first_unlinkable_block_and_at_64`, `a_parallel_chainer_and_a_cycle_fail_everything`) |
+| **the chainer's energy forwarding** (3x LV cable transfer a tick into the linked machines' buffers) | **tested** (slice 15) — in game exactly one canning cycle's 2,000 FE in the chainer's store forwards through relay + target: the chained canning machine's store spends back to 0 with the filled bottle in slot 2 read back through `ctl` info (parsed chainer FE 2000 -> 0, bottle and 350 mB consumed, product out through the target's container). Unit-tested (`one_cycle_of_fe_moves_through_the_chained_machine_to_zero`, `the_forwarding_is_capped_per_tick_and_bounded_by_each_targets_room` — 7,680 FE a tick, then per-target room) |
+| **the chainer's controls** (unlinked, linked-unpowered, failed chain) | **tested** (slice 15) — in game: a stone first in the line holds the full 2,000 FE for 45 ticks and the target (bottle + 350 mB in place) takes nothing; the relay linked with an empty store moves nothing in 45 ticks. Unit-tested (`an_unlinked_unpowered_or_failed_chainer_moves_nothing`) |
+| **the chainer's combined item/fluid handlers** (every linked machine's slots/tanks exposed at the chainer) | **blocked(no proxy container/tank handler registration)** — `block_container`/`block_fluids` declare only the block's own BE storage at `11cd443`; no registration proxies other BEs' slots/tanks (deviation 38) |
+| **the machine chainer and relay blocks** | **tested** (slice 15) — placed, read back (`facing=east`), and broken into their own items (26.3 loot, 35 ticks each); an unmodded game answers `Unknown block type` for both |
+| large configurable chest, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -1270,12 +1351,57 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     potion's custom effects included — so a mod potion this table does not hold is not
     consumed here, and a loaded run's effects are saved by id, ids the table does not
     carry being dropped on reload.
+38. **The chainer forwards energy only, from a declared transit store** (slice 15):
+    upstream has no buffer (a cable insert goes straight through the handler, capped
+    per call; extraction only on the output face), no slots or tanks, and its item/fluid
+    handlers aggregate the linked machines' storage. Here: (a) the 32,000 FE store is a
+    deviation in shape only — inserts land in it through the declared capability and the
+    tick forwards the same 7,680 FE cap into the targets' buffers through theirs, and
+    the capability is capped per call on both directions and open on every face (the
+    static declaration cannot key insert/extract on the facing output direction);
+    (b) the combined item/fluid handlers are
+    `blocked(no proxy container/tank handler registration)` — the pin's container/tank
+    declarations describe only the block's own BE, so a hopper or pipe at the chainer
+    reaches nothing this slice; (c) the chain's direction is the block's `facing` state
+    on the furnace template, so up/down chains (upstream orientations) are not
+    expressible and a linkable chain bends only through other chainers' facings, which
+    the scan does follow; (d) upstream's tagged barrels/tanks
+    (`#machine_chainer/linkable`) and any foreign mod's machines are not linkable here —
+    only this package's machine blocks join a chain; (e) the links are rescanned every
+    tick (upstream rebuilds on neighbour-notify and every 200 ticks, and saves the
+    count/fail position; here both are recomputed fresh, as the farmers' shapes are);
+    (f) the redstone control (default ignore), casing selection (the chainer's tier is
+    LV here), auto-extract toggles, the client's highlight renderer and the
+    linked-many-chainers advancement are not ported. The chainer's and relay's own
+    recipes are not carried (see Content); the creative tab is the entry point.
 
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Next slice
+
+The tesla family (recorded order), gated: jar inventory first from tag `1.16.5-1.21.1`
+(registration of coil/lethal coil/tower/receiver/hatches/windings/particle generator,
+the network tick and EU costs, blockstate/model/loot), per-part pin gate with
+`blocked(<symbol>)` before coding — the network/graph surface, the renderer and any
+voltage/tier matching are the expected gates. No slice is dispatched on the name alone.
+
 ## Changelog
 
+- **0.1.14 (slice 15, pin `11cd443`)**: the machine chainer and its relay — a
+  straight-line link machine (up to 64 connections: relays pass as filler, this
+  package's machines join, the first other block ends the chain, a parallel or cyclic
+  neighbouring chainer fails everything) whose energy handler forwards FE into each
+  linked electric machine's buffer capped at 3x the LV cable transfer (768 EU a tick)
+  from a declared 32,000 FE transit store, plus the plain machine chainer relay block.
+  The combined item/fluid handlers are `blocked(no proxy container/tank handler
+  registration)` (deviation 38). Proved in game: a stone in the line holds the store
+  at 2,000 FE with the target untouched, the relay linked with an empty store moves
+  nothing, and exactly one canning cycle's 2,000 FE forwards through the chain to
+  fill the chained machine's bottle with both stores parsed spent to 0 (product out
+  through the target's container). `SELFTEST=chainer` inverts the filled-bottle
+  assertion (`EXIT:1`); the beacon, processing-array, farmer, large-furnace, waste,
+  composter, brewery, extractor, honey and distilled legs stay green in the same run.
 - **0.1.13 (slice 14, pin `11cd443`)**: the electric beacon — a pyramid multiblock
   controller (`electric_beacon`) over the jar's four registered shapes (34/83/164/285
   members: beacon-base metal layers with a pipe-casing centre column over a steel casing
@@ -1427,6 +1553,51 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.14 (the machine chainer, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the chainer runtime tests, the chainer declaration test and no implementation | compile failed, exit 101, 80 errors (`Chainer`/`chainer_scan`/`chainer_battery` not found) (`chainer-0.1.14/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3-0.1.13; two further fmt/test-shape fixes from the forwarded ladder's own output) | **173 passed** (was 164), 0 failed, clippy exit 0, fmt exit 0 (`chainer-0.1.14/sdk-ladder.log`) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; seven casing plates) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **278,301 B**, SHA-256 `0632e349...8303`, 313 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`chainer-0.1.14/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.14 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`chainer-0.1.14/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **37** recipe/loot files, every one in the 26.3 dialect, exit 0 (`chainer-0.1.14/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`chainer-0.1.14/sdk-verify-package.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-8a6bbe8f457c` (`chainer-0.1.14/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3-0.1.13; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`chainer-0.1.14/e2e-0.1.14-default.log`); the beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the chainer and the relay |
+| counterfactual | `SELFTEST=chainer tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the chainer forwarded one cycle's FE and the chained machine filled the bottle and spent to 0, so the assertion is alive` + `EXIT:1` (`chainer-0.1.14/e2e-0.1.14-selftest-chainer.log`) |
+
+The chainer lines quoted from `e2e-0.1.14-default.log`:
+
+```
+  unlinked chainer after 45 ticks: … 2000/32000 FE (200 EU), facing east, links 0, relays 0, targets [-], fail -, 7680 FE/t, …
+  unlinked target after 45 ticks: … 0/32000 FE (0 EU), in: 350 mB of minecraft:water, …, slots [0=minecraft:glass_bottle x1, 1=empty, 2=empty, 3=empty], …
+  the unlinked control held its store and the target took nothing
+  linked unpowered chainer after 45 ticks: … 0/32000 FE (0 EU), facing east, links 2, relays 1, targets [72,100,18], fail -, …
+  linked unpowered target after 45 ticks: … slots [0=minecraft:glass_bottle x1, 1=empty, 2=empty, 3=empty], …
+  the linked unpowered control spent and applied nothing
+  chainer after the chained cycle: … 0/32000 FE (0 EU), facing east, links 2, relays 1, targets [72,100,18], fail -, …
+  chained canning machine after the cycle: … 0/32000 FE (0 EU), in: empty, …, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], …
+  one cycle's FE spent to 0 through the chain and the filled bottle read back on the target (parsed chainer FE 2000 -> 0, target FE 0, slot 2 = minecraft:potion(minecraft:water) x1)
+  break machine_chainer at 70,100,18: {"block":"minecraft:air",…,"drops":{"extended_industrialization:machine_chainer":1},…,"ticks":35}
+  break machine_chainer_relay at 71,100,18: {"block":"minecraft:air",…,"drops":{"extended_industrialization:machine_chainer_relay":1},…,"ticks":35}
+```
+
+Two red legs, both harness defects, kept (the port was green throughout): the
+first linked run read the target already filled (`e2e-0.1.14-default-red-order.log`,
+FAIL + EXIT:1) — the still-charged chainer forwarded its 2,000 FE the moment the
+relay linked it, before the harness's `energy 0` landed; the store is now emptied
+while still unlinked. The second failed only at the loot break
+(`e2e-0.1.14-default-red-tp.log`, FAIL + EXIT:1: the block 13.2 away, out of
+reach) — `ctl tp` left the player at the previous site with the chunk unloaded, so
+the break uses the vanilla console tp as slices 11-14's far breaks do. One earlier
+invocation error (no log kept beyond the slot line) ran the e2e with the launcher
+env evaluated from the wrong relative path from inside the port dir, so `CTL`
+never reached the script. The leg is `--headless`; no screenshot exists, and every
+claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.13 (the electric beacon, pin `11cd443`)
 

@@ -8978,6 +8978,383 @@ impl Beacon {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The machine chainer (slice 15)
+// ---------------------------------------------------------------------------
+
+/// The machine chainer's block id (`EIMachines.java:372`).
+pub const CHAINER_ID: &str = "extended_industrialization:machine_chainer";
+/// The chainer relay's block id (`EIBlocks.java:49`): a filler with no inventory
+/// a chainer may link through (`EITags`' `machine_chainer/relay`).
+pub const CHAINER_RELAY_ID: &str = "extended_industrialization:machine_chainer_relay";
+/// How far a chainer's line may reach (`EIConfig.machineChainerMaxConnections`,
+/// default 64).
+pub const CHAINER_MAX_CONNECTIONS: usize = 64;
+/// The transfer multiplier over one cable of the chainer's tier
+/// (`EIConfig.machineChainerMaxTransferMultiplier`, default 3; 0 would be
+/// infinite, which this port does not take).
+pub const CHAINER_TRANSFER_MULTIPLIER: i32 = 3;
+/// One LV cable's transfer a tick in EU (`CableTier.LV.getMaxTransfer()`:
+/// `eu * 8` = 32 * 8). The chainer's casing is LV upstream (`machine_chainer`
+/// model casing `modern_industrialization:lv`).
+pub const CHAINER_LV_CABLE_TRANSFER_EU: i32 = 256;
+/// What one energy-handler call may move through the chainer: the multiplier
+/// times the LV transfer, in FE (3 * 256 EU * 10 FE/EU = 7,680 FE).
+pub const CHAINER_MAX_TRANSFER_FE: i32 =
+    CHAINER_LV_CABLE_TRANSFER_EU * CHAINER_TRANSFER_MULTIPLIER * FE_PER_EU;
+/// The transit store this port declares on the chainer block: upstream has no
+/// buffer at all (a cable's insert goes straight through the handler, capped
+/// per call as above), so here one LV buffer holds what the tick forwards in
+/// the same capped amounts (see `notes.md`).
+pub const CHAINER_BUFFER_FE: i32 = 32_000;
+
+/// The facing step for a direction name, or `None` for a name no block state
+/// carries. The chainer's orientation may point any way upstream, up and down
+/// included; this port's block rides the furnace template, which faces the
+/// four horizontal directions (see `notes.md`).
+fn chainer_step(facing: &str) -> Option<[i32; 3]> {
+    match facing {
+        "north" => Some([0, 0, -1]),
+        "south" => Some([0, 0, 1]),
+        "west" => Some([-1, 0, 0]),
+        "east" => Some([1, 0, 0]),
+        "up" => Some([0, 1, 0]),
+        "down" => Some([0, -1, 0]),
+        _ => None,
+    }
+}
+
+/// Whether `id` is the relay block a chainer links through.
+pub fn is_chainer_relay(id: &str) -> bool {
+    id == CHAINER_RELAY_ID
+}
+
+/// Whether a block of this package may stand in a chainer's line at all: every
+/// block entity this port registers is one of upstream's `MachineBlock`
+/// machines, and the chainer itself is one (its handlers are its own links').
+/// Upstream's tagged barrels and tanks (`#machine_chainer/linkable`) are not
+/// registered by this package (see `notes.md`).
+pub fn is_chainer_linkable(id: &str) -> bool {
+    matches!(
+        id,
+        MACHINE_ID
+            | CHAINER_ID
+            | BEACON_ID
+            | ARRAY_MACHINE_ID
+            | EXTRACTOR_ID
+            | STEEL_EXTRACTOR_ID
+            | "extended_industrialization:lv_solar_panel"
+            | "extended_industrialization:mv_solar_panel"
+            | "extended_industrialization:hv_solar_panel"
+            | "extended_industrialization:bronze_solar_boiler"
+            | "extended_industrialization:steel_solar_boiler"
+            | "extended_industrialization:bronze_composter"
+            | "extended_industrialization:steel_composter"
+            | "extended_industrialization:electric_composter"
+            | "extended_industrialization:steel_brewery"
+            | "extended_industrialization:electric_brewery"
+            | "extended_industrialization:bronze_waste_collector"
+            | "extended_industrialization:steel_waste_collector"
+            | "extended_industrialization:electric_waste_collector"
+            | "extended_industrialization:steam_farmer"
+            | "extended_industrialization:electric_farmer"
+            | "extended_industrialization:large_steam_furnace"
+            | "extended_industrialization:large_electric_furnace"
+            | "extended_industrialization:large_steam_macerator"
+            | "extended_industrialization:large_electric_macerator"
+    )
+}
+
+/// Whether a linked block takes energy through the handler this slice forwards:
+/// the LV electric machines of this package. Upstream also requires the
+/// handler's cable tier to match the chainer's (`canConnect`: LV here), which
+/// every machine below is; steam tiers, panels (extract-only) and boilers take
+/// none this way.
+pub fn chainer_target_takes_energy(id: &str) -> bool {
+    matches!(
+        id,
+        MACHINE_ID
+            | BEACON_ID
+            | ARRAY_MACHINE_ID
+            | EXTRACTOR_ID
+            | "extended_industrialization:electric_composter"
+            | "extended_industrialization:electric_brewery"
+            | "extended_industrialization:electric_waste_collector"
+            | "extended_industrialization:electric_farmer"
+            | "extended_industrialization:large_electric_furnace"
+            | "extended_industrialization:large_electric_macerator"
+    )
+}
+
+/// What a scan of the line in front of a chainer found (`ChainerLinks`): the
+/// linked positions in order (relays included, as upstream counts them), the
+/// positions the energy handler may push into, how many of the links are
+/// relays, and the position that failed the whole chain, if any.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChainerLinks {
+    /// Every linked position, nearest first.
+    pub positions: Vec<[i32; 3]>,
+    /// The linked positions whose block takes energy.
+    pub targets: Vec<[i32; 3]>,
+    /// How many of the linked positions are relay blocks.
+    pub relays: usize,
+    /// The position a failure invalidated everything at, upstream's
+    /// `failPosition`: empty links when this is set.
+    pub fail: Option<[i32; 3]>,
+}
+
+impl ChainerLinks {
+    /// How many connections the chain holds (`ChainerLinks.count`).
+    pub fn count(&self) -> usize {
+        self.positions.len()
+    }
+}
+
+/// Whether a chain scanned from `from` along `step` reaches `needle`, following
+/// nested chainers (upstream's recursive `contains`). Depth-bounded so a ring
+/// of chainers terminates; a ring that closes is exactly the reach being
+/// asked about, so the bound only guards the walk.
+#[allow(clippy::too_many_arguments)]
+fn chainer_chain_reaches(
+    from: [i32; 3],
+    step: [i32; 3],
+    needle: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+    facing_at: &dyn Fn([i32; 3]) -> Option<String>,
+    depth: usize,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    for offset in 1..=CHAINER_MAX_CONNECTIONS as i32 {
+        let pos = [
+            from[0] + step[0] * offset,
+            from[1] + step[1] * offset,
+            from[2] + step[2] * offset,
+        ];
+        if pos == needle {
+            return true;
+        }
+        let Some(id) = block_at(pos) else {
+            return false;
+        };
+        if is_chainer_relay(&id) {
+            continue;
+        }
+        if id == CHAINER_ID {
+            let Some(other) = facing_at(pos).and_then(|face| chainer_step(&face)) else {
+                return false;
+            };
+            if chainer_chain_reaches(pos, other, needle, block_at, facing_at, depth - 1) {
+                return true;
+            }
+            continue;
+        }
+        if !is_chainer_linkable(&id) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Scan the straight line a chainer faces, as `ChainerLinks.invalidate` does:
+/// positions `1..=64` along `facing`, relays passing with no handler, linkable
+/// machines joining (energy targets among them), the first other block ending
+/// the chain quietly, and a neighbouring chainer that faces along or against
+/// the line — or whose own chain reaches back to `origin` — clearing
+/// everything at its position.
+pub fn chainer_scan(
+    origin: [i32; 3],
+    facing: &str,
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+    facing_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> ChainerLinks {
+    let mut links = ChainerLinks::default();
+    let Some(step) = chainer_step(facing) else {
+        return links;
+    };
+    let opposite = [-step[0], -step[1], -step[2]];
+    for offset in 1..=CHAINER_MAX_CONNECTIONS as i32 {
+        let pos = [
+            origin[0] + step[0] * offset,
+            origin[1] + step[1] * offset,
+            origin[2] + step[2] * offset,
+        ];
+        let Some(id) = block_at(pos) else {
+            break;
+        };
+        if is_chainer_relay(&id) {
+            links.positions.push(pos);
+            links.relays += 1;
+            continue;
+        }
+        if id == CHAINER_ID {
+            let other = facing_at(pos).and_then(|face| chainer_step(&face));
+            let cyclic = other.is_some_and(|other_step| {
+                chainer_chain_reaches(pos, other_step, origin, block_at, facing_at, 16)
+            });
+            if other == Some(step) || other == Some(opposite) || cyclic {
+                return ChainerLinks {
+                    fail: Some(pos),
+                    ..ChainerLinks::default()
+                };
+            }
+            links.positions.push(pos);
+            links.targets.push(pos);
+            continue;
+        }
+        if !is_chainer_linkable(&id) {
+            break;
+        }
+        links.positions.push(pos);
+        if chainer_target_takes_energy(&id) {
+            links.targets.push(pos);
+        }
+    }
+    links
+}
+
+/// One target the energy handler may push into: where it stands and how much
+/// FE it holds against its capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainerTarget {
+    /// The block's position.
+    pub pos: [i32; 3],
+    /// The FE it currently holds.
+    pub amount: i32,
+    /// Its buffer's capacity in FE.
+    pub capacity: i32,
+}
+
+/// What one chainer tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainerTick {
+    /// How many connections the chain held (0 when it failed).
+    pub links: usize,
+    /// The FE forwarded into the linked machines.
+    pub moved_fe: i32,
+    /// Whether the chain failed and nothing was forwarded.
+    pub failed: bool,
+}
+
+/// What the chainer tick reads and writes outside its own store: the chain in
+/// front of it, each target's fill, and the push into a target.
+pub trait ChainerPorts {
+    /// The chain as scanned now.
+    fn links(&self) -> ChainerLinks;
+    /// One target's current fill.
+    fn target(&mut self, pos: [i32; 3]) -> ChainerTarget;
+    /// Puts up to `amount` FE into the target at `pos`, answering how much it
+    /// took (never more than its room or the chainer's per-call cap).
+    fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32;
+}
+
+/// The chainer state that is saved: its transit store, and nothing else
+/// (upstream saves only the link count and the fail position, both recomputed
+/// here fresh each tick — see `notes.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChainerSaved {
+    /// The FE waiting to be forwarded.
+    pub energy: i32,
+}
+
+/// The machine chainer: a transit store and the tick that forwards it into the
+/// chain's machines, capped per tick at the tier transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chainer {
+    /// The FE waiting to be forwarded.
+    pub energy: i32,
+}
+
+impl Chainer {
+    /// The chainer a saved state describes, clamped to the store.
+    pub fn from_saved(saved: &ChainerSaved) -> Self {
+        Self {
+            energy: saved.energy.clamp(0, CHAINER_BUFFER_FE),
+        }
+    }
+
+    /// The state to save back.
+    pub fn saved(&self) -> ChainerSaved {
+        ChainerSaved {
+            energy: self.energy.clamp(0, CHAINER_BUFFER_FE),
+        }
+    }
+
+    /// What `amount` FE more would leave in the store (the harness control's
+    /// arithmetic, as the other machines').
+    pub fn insert_fe(&self, amount: i32) -> i32 {
+        self.energy
+            .saturating_add(amount.max(0))
+            .min(CHAINER_BUFFER_FE)
+    }
+
+    /// One tick of `ChainerEnergyHandler.receive` over the chain: up to the
+    /// per-call cap out of the store, distributed in link order into each
+    /// target's room. A failed chain forwards nothing; unlinked or unpowered,
+    /// the store simply stands.
+    pub fn tick(&mut self, ports: &mut dyn ChainerPorts) -> ChainerTick {
+        let links = ports.links();
+        if links.fail.is_some() {
+            return ChainerTick {
+                links: 0,
+                moved_fe: 0,
+                failed: true,
+            };
+        }
+        let mut budget = self.energy.min(CHAINER_MAX_TRANSFER_FE);
+        let mut moved = 0;
+        for pos in &links.targets {
+            if budget <= 0 {
+                break;
+            }
+            let target = ports.target(*pos);
+            let room = (target.capacity - target.amount).max(0);
+            let want = room.min(budget);
+            if want <= 0 {
+                continue;
+            }
+            let got = ports.receive(*pos, want).clamp(0, want);
+            budget -= got;
+            moved += got;
+        }
+        self.energy = (self.energy - moved).clamp(0, CHAINER_BUFFER_FE);
+        ChainerTick {
+            links: links.count(),
+            moved_fe: moved,
+            failed: false,
+        }
+    }
+}
+
+/// What `/extended_industrialization info` prints for a chainer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainerStatus {
+    /// The FE in the transit store.
+    pub energy: i32,
+    /// The store's capacity.
+    pub capacity: i32,
+    /// The facing the chain runs along.
+    pub facing: String,
+    /// The scanned chain.
+    pub links: ChainerLinks,
+    /// The FE one tick may forward.
+    pub max_transfer_fe: i32,
+}
+
+impl Chainer {
+    /// The readout for a chainer facing `facing` with the given chain.
+    pub fn status(&self, facing: &str, links: ChainerLinks) -> ChainerStatus {
+        ChainerStatus {
+            energy: self.energy,
+            capacity: CHAINER_BUFFER_FE,
+            facing: facing.to_owned(),
+            links,
+            max_transfer_fe: CHAINER_MAX_TRANSFER_FE,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12716,5 +13093,320 @@ mod tests {
             Beacon::from_saved(&BeaconSaved::default()).effects,
             Vec::new()
         );
+    }
+
+    // -- the machine chainer (slice 15) --------------------------------------
+
+    struct ChainerBench {
+        links: ChainerLinks,
+        amounts: std::collections::HashMap<[i32; 3], i32>,
+        received: Vec<([i32; 3], i32)>,
+    }
+
+    impl ChainerBench {
+        fn new(links: ChainerLinks) -> Self {
+            Self {
+                links,
+                amounts: std::collections::HashMap::new(),
+                received: Vec::new(),
+            }
+        }
+    }
+
+    impl ChainerPorts for ChainerBench {
+        fn links(&self) -> ChainerLinks {
+            self.links.clone()
+        }
+
+        fn target(&mut self, pos: [i32; 3]) -> ChainerTarget {
+            ChainerTarget {
+                pos,
+                amount: self.amounts.get(&pos).copied().unwrap_or(0),
+                capacity: CAPACITY_FE,
+            }
+        }
+
+        fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32 {
+            let room = CAPACITY_FE - self.amounts.get(&pos).copied().unwrap_or(0);
+            let got = amount.min(room).max(0);
+            *self.amounts.entry(pos).or_insert(0) += got;
+            self.received.push((pos, got));
+            got
+        }
+    }
+
+    fn chainer_world(blocks: &[([i32; 3], &str)]) -> std::collections::HashMap<[i32; 3], String> {
+        blocks
+            .iter()
+            .map(|(pos, id)| (*pos, (*id).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_chainer_numbers_are_the_jars() {
+        // EIConfig defaults: 64 connections, transfer multiplier 3 (0 would be
+        // infinite); CableTier.LV.getMaxTransfer() is eu * 8 = 32 * 8 = 256 EU/t,
+        // so one handler call may move 3 * 256 EU = 768 EU = 7,680 FE.
+        assert_eq!(CHAINER_ID, "extended_industrialization:machine_chainer");
+        assert_eq!(
+            CHAINER_RELAY_ID,
+            "extended_industrialization:machine_chainer_relay"
+        );
+        assert_eq!(CHAINER_MAX_CONNECTIONS, 64);
+        assert_eq!(CHAINER_TRANSFER_MULTIPLIER, 3);
+        assert_eq!(CHAINER_LV_CABLE_TRANSFER_EU, 256);
+        assert_eq!(CHAINER_MAX_TRANSFER_FE, 7_680);
+        assert_eq!(CHAINER_BUFFER_FE, 32_000, "the declared LV transit store");
+        assert!(is_chainer_relay(CHAINER_RELAY_ID));
+        assert!(!is_chainer_relay(CHAINER_ID));
+        assert!(is_chainer_linkable(
+            "extended_industrialization:electric_canning_machine"
+        ));
+        assert!(is_chainer_linkable(
+            "extended_industrialization:steam_farmer"
+        ));
+        assert!(!is_chainer_linkable("minecraft:chest"));
+        assert!(!is_chainer_linkable(
+            "extended_industrialization:steel_machine_casing"
+        ));
+        assert!(chainer_target_takes_energy(
+            "extended_industrialization:electric_canning_machine"
+        ));
+        assert!(!chainer_target_takes_energy(
+            "extended_industrialization:steam_farmer"
+        ));
+        assert!(!chainer_target_takes_energy(
+            "extended_industrialization:lv_solar_panel"
+        ));
+    }
+
+    #[test]
+    fn a_chainer_scans_a_straight_line_through_relays_to_a_machine() {
+        // ChainerLinks.invalidate: walk the facing line, relays pass with no
+        // handler, a machine joins, the first other block ends the chain.
+        let origin = [0, 100, 0];
+        let world = chainer_world(&[
+            ([1, 100, 0], CHAINER_RELAY_ID),
+            ([2, 100, 0], CHAINER_RELAY_ID),
+            (
+                [3, 100, 0],
+                "extended_industrialization:electric_canning_machine",
+            ),
+            ([4, 100, 0], "minecraft:stone"),
+            ([5, 100, 0], "extended_industrialization:electric_brewery"),
+        ]);
+        let facing_at = |_pos: [i32; 3]| None;
+        let links = chainer_scan(origin, "east", &|pos| world.get(&pos).cloned(), &facing_at);
+        assert_eq!(links.positions.len(), 3);
+        assert_eq!(links.count(), 3, "relays count as connections");
+        assert_eq!(links.relays, 2);
+        assert_eq!(links.targets, vec![[3, 100, 0]]);
+        assert_eq!(links.fail, None);
+        // The same line read westward finds nothing.
+        let west = chainer_scan(origin, "west", &|pos| world.get(&pos).cloned(), &facing_at);
+        assert_eq!(west.count(), 0);
+        assert!(west.targets.is_empty());
+    }
+
+    #[test]
+    fn a_chainer_stops_at_the_first_unlinkable_block_and_at_64() {
+        let origin = [0, 100, 0];
+        let world = chainer_world(&[
+            ([1, 100, 0], "minecraft:stone"),
+            (
+                [2, 100, 0],
+                "extended_industrialization:electric_canning_machine",
+            ),
+        ]);
+        let links = chainer_scan(origin, "east", &|pos| world.get(&pos).cloned(), &|_| None);
+        assert_eq!(links.count(), 0, "stone first: nothing is linked");
+        assert_eq!(links.fail, None);
+        // Seventy relays east: the config cap of 64 bounds the scan.
+        let mut long: Vec<([i32; 3], &str)> = Vec::new();
+        for i in 1..=70 {
+            long.push(([i, 100, 0], CHAINER_RELAY_ID));
+        }
+        let world = chainer_world(&long);
+        let links = chainer_scan(origin, "east", &|pos| world.get(&pos).cloned(), &|_| None);
+        assert_eq!(links.count(), CHAINER_MAX_CONNECTIONS);
+        assert_eq!(links.relays, CHAINER_MAX_CONNECTIONS);
+        assert!(links.targets.is_empty());
+    }
+
+    #[test]
+    fn a_parallel_chainer_and_a_cycle_fail_everything() {
+        // MachineBlockLinkable: a chainer facing along (or against) our line, or
+        // one whose links reach back to our origin, fails the whole chain.
+        let origin = [0, 100, 0];
+        let world = chainer_world(&[([1, 100, 0], CHAINER_RELAY_ID), ([2, 100, 0], CHAINER_ID)]);
+        // A perpendicular neighbour is a plain link, not a failure.
+        let mut facings: std::collections::HashMap<[i32; 3], &'static str> =
+            std::collections::HashMap::new();
+        facings.insert([2, 100, 0], "south");
+        let links = chainer_scan(origin, "east", &|pos| world.get(&pos).cloned(), &|pos| {
+            facings.get(&pos).map(|s| (*s).to_owned())
+        });
+        assert_eq!(links.fail, None, "perpendicular chainer joins as a target");
+        assert!(links.targets.contains(&[2, 100, 0]));
+        // Facing on along our line: everything fails.
+        facings.insert([2, 100, 0], "east");
+        let links = chainer_scan(origin, "east", &|pos| world.get(&pos).cloned(), &|pos| {
+            facings.get(&pos).map(|s| (*s).to_owned())
+        });
+        assert_eq!(links.fail, Some([2, 100, 0]));
+        assert_eq!(links.count(), 0, "a failure clears the whole chain");
+        assert!(links.targets.is_empty());
+        // Facing back at us fails the same way.
+        facings.insert([2, 100, 0], "west");
+        let links = chainer_scan(origin, "east", &|pos| world.get(&pos).cloned(), &|pos| {
+            facings.get(&pos).map(|s| (*s).to_owned())
+        });
+        assert_eq!(links.fail, Some([2, 100, 0]));
+        // A bent cycle: A -east-> B -south-> C -west-> D -north-> A.
+        let bent = chainer_world(&[
+            ([1, 0, 0], CHAINER_RELAY_ID),
+            ([2, 0, 0], CHAINER_ID),
+            ([2, 0, 1], CHAINER_ID),
+            (
+                [1, 0, 1],
+                "extended_industrialization:electric_canning_machine",
+            ),
+            ([0, 0, 1], CHAINER_ID),
+        ]);
+        let mut bent_facings: std::collections::HashMap<[i32; 3], &'static str> =
+            std::collections::HashMap::new();
+        bent_facings.insert([2, 0, 0], "south");
+        bent_facings.insert([2, 0, 1], "west");
+        bent_facings.insert([0, 0, 1], "north");
+        let links = chainer_scan([0, 0, 0], "east", &|pos| bent.get(&pos).cloned(), &|pos| {
+            bent_facings.get(&pos).map(|s| (*s).to_owned())
+        });
+        assert_eq!(
+            links.fail,
+            Some([2, 0, 0]),
+            "B's chain reaches A's cell, so A fails at B: {links:?}"
+        );
+        assert_eq!(links.count(), 0);
+    }
+
+    #[test]
+    fn one_cycle_of_fe_moves_through_the_chained_machine_to_zero() {
+        // The jar's canning cycle is 2 EU x 100 = 200 EU = 2,000 FE (slice 1):
+        // exactly that in the chainer's store forwards in one tick (the 7,680 FE
+        // cap allows it), leaving the store spent to 0 and the target holding
+        // the cycle's FE.
+        let links = ChainerLinks {
+            positions: vec![[1, 100, 0], [2, 100, 0]],
+            targets: vec![[2, 100, 0]],
+            relays: 1,
+            fail: None,
+        };
+        let mut bench = ChainerBench::new(links);
+        let mut chainer = Chainer::from_saved(&ChainerSaved { energy: 2_000 });
+        let tick = chainer.tick(&mut bench);
+        assert_eq!(tick.moved_fe, 2_000);
+        assert_eq!(tick.links, 2);
+        assert!(!tick.failed);
+        assert_eq!(chainer.energy, 0, "the store spent to 0");
+        assert_eq!(bench.received, vec![([2, 100, 0], 2_000)]);
+        assert_eq!(bench.amounts.get(&[2, 100, 0]), Some(&2_000));
+    }
+
+    #[test]
+    fn an_unlinked_unpowered_or_failed_chainer_moves_nothing() {
+        // No targets in line: the store is held, exactly as a handler over no
+        // wrappers answers 0.
+        let empty = ChainerLinks {
+            positions: Vec::new(),
+            targets: Vec::new(),
+            relays: 0,
+            fail: None,
+        };
+        let mut bench = ChainerBench::new(empty);
+        let mut chainer = Chainer::from_saved(&ChainerSaved { energy: 2_000 });
+        let tick = chainer.tick(&mut bench);
+        assert_eq!(tick.moved_fe, 0);
+        assert_eq!(chainer.energy, 2_000, "unlinked: nothing leaves the store");
+        assert!(bench.received.is_empty());
+        // Linked but unpowered: nothing arrives at the target either.
+        let linked = ChainerLinks {
+            positions: vec![[1, 100, 0]],
+            targets: vec![[1, 100, 0]],
+            relays: 0,
+            fail: None,
+        };
+        let mut bench = ChainerBench::new(linked);
+        let mut chainer = Chainer::from_saved(&ChainerSaved::default());
+        let tick = chainer.tick(&mut bench);
+        assert_eq!(tick.moved_fe, 0);
+        assert_eq!(chainer.energy, 0);
+        assert!(bench.received.is_empty());
+        // A failed chain invalidates everything (ChainerLinks.invalidate).
+        let failed = ChainerLinks {
+            positions: Vec::new(),
+            targets: Vec::new(),
+            relays: 0,
+            fail: Some([1, 100, 0]),
+        };
+        let mut bench = ChainerBench::new(failed);
+        let mut chainer = Chainer::from_saved(&ChainerSaved { energy: 2_000 });
+        let tick = chainer.tick(&mut bench);
+        assert!(tick.failed);
+        assert_eq!(tick.moved_fe, 0);
+        assert_eq!(chainer.energy, 2_000);
+        assert!(bench.received.is_empty());
+    }
+
+    #[test]
+    fn the_forwarding_is_capped_per_tick_and_bounded_by_each_targets_room() {
+        // ChainerEnergyHandler.receive caps the whole call at the tier's
+        // 3x transfer, then distributes in link order; a full target takes none.
+        let links = ChainerLinks {
+            positions: vec![[1, 100, 0], [2, 100, 0]],
+            targets: vec![[1, 100, 0], [2, 100, 0]],
+            relays: 0,
+            fail: None,
+        };
+        let mut bench = ChainerBench::new(links);
+        bench.amounts.insert([1, 100, 0], CAPACITY_FE - 1_000);
+        let mut chainer = Chainer::from_saved(&ChainerSaved { energy: 32_000 });
+        let tick = chainer.tick(&mut bench);
+        assert_eq!(tick.moved_fe, CHAINER_MAX_TRANSFER_FE, "768 EU a tick");
+        assert_eq!(
+            bench.received,
+            vec![
+                ([1, 100, 0], 1_000),
+                ([2, 100, 0], CHAINER_MAX_TRANSFER_FE - 1_000)
+            ]
+        );
+        assert_eq!(chainer.energy, 32_000 - CHAINER_MAX_TRANSFER_FE);
+        // Both targets full: nothing moves however much the store holds.
+        let mut bench = ChainerBench::new(ChainerLinks {
+            positions: vec![[1, 100, 0]],
+            targets: vec![[1, 100, 0]],
+            relays: 0,
+            fail: None,
+        });
+        bench.amounts.insert([1, 100, 0], CAPACITY_FE);
+        let mut chainer = Chainer::from_saved(&ChainerSaved { energy: 5_000 });
+        let tick = chainer.tick(&mut bench);
+        assert_eq!(tick.moved_fe, 0);
+        assert_eq!(chainer.energy, 5_000);
+    }
+
+    #[test]
+    fn a_chainers_saved_state_round_trips_and_clamps() {
+        let chainer = Chainer::from_saved(&ChainerSaved { energy: 99_999 });
+        assert_eq!(chainer.energy, CHAINER_BUFFER_FE, "clamped to the store");
+        assert_eq!(
+            chainer.saved(),
+            ChainerSaved {
+                energy: CHAINER_BUFFER_FE
+            }
+        );
+        assert_eq!(Chainer::from_saved(&ChainerSaved { energy: -50 }).energy, 0);
+        assert_eq!(Chainer::from_saved(&ChainerSaved::default()).energy, 0);
+        let chainer = Chainer::from_saved(&ChainerSaved { energy: 31_000 });
+        assert_eq!(chainer.insert_fe(2_000), CHAINER_BUFFER_FE);
     }
 }

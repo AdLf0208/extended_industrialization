@@ -74,5 +74,9 @@
   "block.extended_industrialization.clean_stainless_steel_machine_casing": "Clean Stainless Steel Machine Casing",
   "item.extended_industrialization.clean_stainless_steel_machine_casing": "Clean Stainless Steel Machine Casing",
   "block.extended_industrialization.stainless_steel_machine_casing_pipe": "Stainless Steel Machine Casing Pipe",
-  "item.extended_industrialization.stainless_steel_machine_casing_pipe": "Stainless Steel Machine Casing Pipe"
+  "item.extended_industrialization.stainless_steel_machine_casing_pipe": "Stainless Steel Machine Casing Pipe",
+  "block.extended_industrialization.machine_chainer": "Machine Chainer",
+  "item.extended_industrialization.machine_chainer": "Machine Chainer",
+  "block.extended_industrialization.machine_chainer_relay": "Machine Chainer Relay",
+  "item.extended_industrialization.machine_chainer_relay": "Machine Chainer Relay"
 }

@@ -22,18 +22,19 @@ use crate::runtime::{
     ARRAY_MACHINE_ID, ArrayFamily, ArrayMachine, ArraySaved, BATCH_STEAM_TANK_MB, BEACON_BUFFER_FE,
     BEACON_ID, BEACON_POTIONS, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
     BatchTier, Beacon, BeaconPorts, BeaconSaved, Boiler, BoilerPorts, BoilerSpec, BoilerTier,
-    Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, COMPOSTED_MANURE, Calcification, Canning,
-    CellInSlot, CellSpec, Composter, ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE,
-    EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest,
-    FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK,
-    ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec,
-    PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved,
-    Sky, Status, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
-    TANK_CAPACITY_MB, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
-    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
-    beacon_potion, beacon_range, boiler, brewery_recipe_id, composter_recipe_id, farmer_can_plant,
-    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel,
-    recipe, waste_area,
+    Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, CHAINER_BUFFER_FE, CHAINER_ID,
+    CHAINER_MAX_TRANSFER_FE, COMPOSTED_MANURE, Calcification, Canning, CellInSlot, CellSpec,
+    Chainer, ChainerLinks, ChainerPorts, ChainerSaved, ChainerTarget, Composter, ComposterSaved,
+    ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor,
+    ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier,
+    GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK,
+    PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM,
+    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor,
+    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, WATER,
+    WasteCollector, WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id,
+    batch_formed_shape, batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler,
+    brewery_recipe_id, chainer_scan, composter_recipe_id, farmer_can_plant, farmer_harvestable,
+    farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -113,6 +114,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     declare_array(r);
     declare_beacon(r);
+    declare_chainer(r);
 }
 
 /// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
@@ -3527,6 +3529,219 @@ fn beacon_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option
     ))
 }
 
+/// The machine chainer (`EIMachines.java:372`): its own block entity type and
+/// Part, and one energy buffer — upstream registers item, fluid and sided
+/// energy handlers that aggregate the linked machines' own, with no inventory
+/// of its own; this port declares the LV transit store its tick forwards from
+/// (see `notes.md`). No container and no tanks are declared.
+fn declare_chainer(r: &mut dyn Registrar) {
+    let block = r.block_key(CHAINER_ID);
+    let kind = r
+        .block_entity_type("machine_chainer_block_entity")
+        .blocks(&["machine_chainer"])
+        .build();
+    let _ = r.block_entity_part(&kind, ChainerPart);
+    r.block_energy(&block, chainer_battery());
+}
+
+/// The chainer's buffer: a 32,000 FE transit store (one LV buffer, as every
+/// electric machine here declares) whose per-call insert and extract are both
+/// capped at the jar's handler cap, 3x the LV cable transfer (7,680 FE), on
+/// every face — upstream's insertable/extractable split follows the facing
+/// output direction, which a static declaration cannot key on (see `notes.md`).
+pub(crate) fn chainer_battery() -> ModEnergyBuffer {
+    ModEnergyBuffer {
+        capacity: CHAINER_BUFFER_FE,
+        max_insert: CHAINER_MAX_TRANSFER_FE,
+        max_extract: CHAINER_MAX_TRANSFER_FE,
+        insert_faces: [true; 6],
+        extract_faces: [true; 6],
+    }
+}
+
+/// The chain in front of a chainer at `origin` facing `facing`, read fresh from
+/// the level's blocks and facings (`ChainerLinks.invalidate`).
+fn chainer_links_at(
+    host: &dyn Host,
+    level: mod_api::LevelRef,
+    origin: [i32; 3],
+    facing: &str,
+) -> ChainerLinks {
+    chainer_scan(
+        origin,
+        facing,
+        &|pos| block_id_at(host, level, pos),
+        &|pos| level.block_property(host, pos, "facing"),
+    )
+}
+
+/// A chainer tick's view: the chain it scans and the energy capability of each
+/// machine in it, through which the forwarded FE actually arrives.
+struct ChainerView<'a> {
+    host: &'a mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    origin: [i32; 3],
+    facing: String,
+}
+
+impl ChainerPorts for ChainerView<'_> {
+    fn links(&self) -> ChainerLinks {
+        let base: &dyn Host = &*self.host;
+        chainer_links_at(base, self.level, self.origin, &self.facing)
+    }
+
+    fn target(&mut self, pos: [i32; 3]) -> ChainerTarget {
+        match self.level.capability(&mut *self.host, &ENERGY, pos, None) {
+            Some(battery) => ChainerTarget {
+                pos,
+                amount: battery.amount(&mut *self.host) as i32,
+                capacity: battery.capacity(&mut *self.host) as i32,
+            },
+            None => ChainerTarget {
+                pos,
+                amount: 0,
+                capacity: 0,
+            },
+        }
+    }
+
+    fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32 {
+        if amount <= 0 {
+            return 0;
+        }
+        let Some(battery) = self.level.capability(&mut *self.host, &ENERGY, pos, None) else {
+            return 0;
+        };
+        let want = amount as u32;
+        let got = self
+            .host
+            .transaction(|host, tx| Ok::<u32, ()>(battery.insert(host, tx, want)))
+            .unwrap_or(0);
+        i32::try_from(got).unwrap_or(i32::MAX)
+    }
+}
+
+/// The machine chainer's block-entity Part: upstream's tick rebuilds its links
+/// and forwards through its handlers; here the chain is matched fresh each
+/// tick and the store's capped share is pushed into each linked machine's
+/// buffer through its energy capability.
+struct ChainerPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for ChainerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ChainerPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let facing = level
+            .block_property(base, pos, "facing")
+            .unwrap_or_default();
+        let before = Chainer::from_saved(&ChainerSaved {
+            energy: be_int(&fields.nbt, "energy"),
+        });
+        let mut after = before;
+        {
+            let mut view = ChainerView {
+                host,
+                level,
+                origin: pos,
+                facing,
+            };
+            after.tick(&mut view);
+        }
+        if after != before {
+            set_be_int(&mut fields.nbt, "energy", after.energy);
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The machine chainer at `pos`, when the block there is one, and its entity.
+fn chainer_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<BlockEntityRef> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    if id != CHAINER_ID {
+        return None;
+    }
+    host.block_entity(level, pos)
+}
+
+/// A machine chainer's info line: its transit store, the direction its chain
+/// runs, how many connections the freshly scanned chain holds (relays among
+/// them), where its energy targets stand, and the position that failed the
+/// chain, if any.
+fn chainer_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let level = entity.level(host);
+    let facing = level
+        .and_then(|level| level.block_property(host, pos, "facing"))
+        .unwrap_or_default();
+    let links = level.map_or_else(ChainerLinks::default, |level| {
+        chainer_links_at(host, level, pos, &facing)
+    });
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let chainer = Chainer::from_saved(&ChainerSaved {
+        energy: be_int(&nbt, "energy"),
+    });
+    let status = chainer.status(&facing, links);
+    let targets: Vec<String> = status
+        .links
+        .targets
+        .iter()
+        .map(|target| format!("{},{},{}", target[0], target[1], target[2]))
+        .collect();
+    let targets = if targets.is_empty() {
+        "-".to_owned()
+    } else {
+        targets.join(" ")
+    };
+    let fail = status.links.fail.map_or_else(
+        || "-".to_owned(),
+        |at| format!("{},{},{}", at[0], at[1], at[2]),
+    );
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), facing {}, links {}, relays {}, targets [{}], fail {}, {} FE/t, t={now}",
+        CHAINER_ID,
+        pos[0],
+        pos[1],
+        pos[2],
+        status.energy,
+        status.capacity,
+        status.energy / FE_PER_EU,
+        status.facing,
+        status.links.count(),
+        status.links.relays,
+        targets,
+        fail,
+        status.max_transfer_fe,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
@@ -4135,9 +4350,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = chainer_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match chainer_line(base, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array or an electric beacon).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon or a machine chainer).",
     );
 }
 
@@ -4258,6 +4481,16 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let mut beacon = Beacon::from_saved(&beacon_state(&nbt));
         beacon.energy = 0;
         (entity, beacon.insert_fe(amount.max(0)))
+    } else if let Some(entity) = chainer_at(base, command, pos) {
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut chainer = Chainer::from_saved(&ChainerSaved {
+            energy: be_int(&nbt, "energy"),
+        });
+        chainer.energy = 0;
+        (entity, chainer.insert_fe(amount.max(0)))
     } else {
         say(
             host,
@@ -4857,6 +5090,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && farmer_at(base, command, pos).is_none()
         && batch_at(base, command, pos).is_none()
         && array_at(base, command, pos).is_none()
+        && chainer_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -5708,5 +5942,18 @@ mod tests {
         );
         assert!(battery.insert_faces.iter().all(|face| *face));
         assert!(battery.extract_faces.iter().all(|face| !*face));
+    }
+
+    #[test]
+    fn the_chainer_declares_its_transit_store_capped_at_its_transfer() {
+        // No slots and no tanks upstream (its handlers are the linked machines');
+        // here the declared buffer is the transit store the tick forwards from,
+        // capped per call at the jar's 3x LV transfer on both directions.
+        let battery = chainer_battery();
+        assert_eq!(battery.capacity, CHAINER_BUFFER_FE);
+        assert_eq!(battery.max_insert, CHAINER_MAX_TRANSFER_FE);
+        assert_eq!(battery.max_extract, CHAINER_MAX_TRANSFER_FE);
+        assert!(battery.insert_faces.iter().all(|face| *face));
+        assert!(battery.extract_faces.iter().all(|face| *face));
     }
 }

@@ -15,6 +15,12 @@
     "extended_industrialization:electric_brewery",
     "extended_industrialization:bronze_waste_collector",
     "extended_industrialization:steel_waste_collector",
-    "extended_industrialization:electric_waste_collector"
+    "extended_industrialization:electric_waste_collector",
+    "extended_industrialization:steam_farmer",
+    "extended_industrialization:electric_farmer",
+    "extended_industrialization:bronze_plated_bricks",
+    "extended_industrialization:bronze_machine_casing_pipe",
+    "extended_industrialization:steel_machine_casing",
+    "extended_industrialization:steel_machine_casing_pipe"
   ]
 }

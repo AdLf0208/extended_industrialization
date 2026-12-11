@@ -1773,6 +1773,621 @@ impl SteamWasteCollector {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The farmers (slice 11)
+// ---------------------------------------------------------------------------
+
+/// The electric farmer's energy buffer: one LV energy hatch's store (`new
+/// EnergyComponent(this, 3200)` EU on an LV hatch), in FE. Upstream sums its matched energy
+/// hatches; this port declares the controller's own buffer instead (see `notes.md`).
+pub const FARMER_BUFFER_FE: i32 = 32_000;
+/// One farmer tank: 16 buckets. Upstream's fluid comes from fluid hatches in the shape's
+/// pipe layer; this port declares the steam and water tanks on the controller (see
+/// `notes.md`), at the 16-bucket size the steam machines here use.
+pub const FARMER_TANK_MB: i32 = 16_000;
+/// The process tick wraps here (`FarmerComponent.tick`: `60 * 20`).
+pub const FARMER_PROCESS_WRAP: i32 = 1200;
+
+/// The farmers' two tiers (`EIMachines.java:130-137`): the steam farmer on bronze plated
+/// bricks (`SteamFarmerBlockEntity`, baseEuCost 32, two shapes) and the electric farmer on
+/// steel machine casing (`ElectricFarmerBlockEntity`, baseEuCost 64, four shapes). Both are
+/// `FarmerBlockEntity` multiblocks over a dirt disc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FarmerTier {
+    /// `steam_farmer`: 32 EU/t paid in millibuckets of steam out of a fluid input.
+    Steam,
+    /// `electric_farmer`: 64 EU/t paid out of its energy hatches' buffers.
+    Electric,
+}
+
+impl FarmerTier {
+    /// Every tier, in registration order.
+    pub const ALL: [Self; 2] = [Self::Steam, Self::Electric];
+
+    /// The tier with this block id, if one of the two farmers carries it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.id() == id)
+    }
+
+    /// The block id (`EIMachines.java:130-137`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Steam => "extended_industrialization:steam_farmer",
+            Self::Electric => "extended_industrialization:electric_farmer",
+        }
+    }
+
+    /// Whether the tier pays in steam millibuckets (`SteamFarmerBlockEntity.consumeEu`
+    /// draws out of the fluid inputs, 1 mB of steam = 1 EU) rather than FE.
+    pub const fn is_steam(self) -> bool {
+        matches!(self, Self::Steam)
+    }
+
+    /// EU the farmer consumes a tick while its shape holds: the `baseEuCost` (32 steam,
+    /// 64 electric; the guide states both).
+    pub const fn eu_per_tick(self) -> i32 {
+        match self {
+            Self::Steam => 32,
+            Self::Electric => 64,
+        }
+    }
+
+    /// Ticks between harvesting runs (`FarmerProcessRates`: steam `HARVESTING (1, 2 * 20)`,
+    /// electric `(Integer.MAX_VALUE, 5)`).
+    pub const fn harvest_interval(self) -> i32 {
+        match self {
+            Self::Steam => 40,
+            Self::Electric => 5,
+        }
+    }
+
+    /// Ticks between planting runs (steam `PLANTING (1, 10)`, electric `(1, 5)`).
+    pub const fn planting_interval(self) -> i32 {
+        match self {
+            Self::Steam => 10,
+            Self::Electric => 5,
+        }
+    }
+
+    /// Harvesting operations one run may do: 1 on steam, unbounded (`Integer.MAX_VALUE`)
+    /// on electric.
+    const fn max_harvest_ops(self) -> i32 {
+        match self {
+            Self::Steam => 1,
+            Self::Electric => i32::MAX,
+        }
+    }
+
+    /// EU one harvesting interval costs: 32 x 40 = 1,280 on steam, 64 x 5 = 320 on electric.
+    pub const fn harvest_cycle_eu(self) -> i32 {
+        self.eu_per_tick() * self.harvest_interval()
+    }
+
+    /// How many shapes the tier registers (the `ShapeWrapper` sizes): 2 and 4.
+    pub const fn shape_count(self) -> usize {
+        match self {
+            Self::Steam => 2,
+            Self::Electric => 4,
+        }
+    }
+
+    /// The shape index this port's controller is built to: the smallest (index 0). Upstream
+    /// cycles shapes in its GUI (`ShapeSelection`); there is no GUI here (see `notes.md`).
+    pub const fn shape_index(self) -> usize {
+        0
+    }
+
+    /// The tower's base casing block: MI's `bronze_plated_bricks` on steam and
+    /// `steel_machine_casing` on electric (`SteamFarmerBlockEntity`/`ElectricFarmerBlockEntity`
+    /// `withCasing`), declared in this package's own namespace because a package may only own
+    /// its own (see `notes.md`).
+    pub const fn base_block(self) -> &'static str {
+        match self {
+            Self::Steam => "extended_industrialization:bronze_plated_bricks",
+            Self::Electric => "extended_industrialization:steel_machine_casing",
+        }
+    }
+
+    /// The tower's pipe casing block (the middle layers, where hatches sit upstream):
+    /// `bronze_machine_casing_pipe` and `steel_machine_casing_pipe`.
+    pub const fn pipe_block(self) -> &'static str {
+        match self {
+            Self::Steam => "extended_industrialization:bronze_machine_casing_pipe",
+            Self::Electric => "extended_industrialization:steel_machine_casing_pipe",
+        }
+    }
+
+    /// The tier's tank capacities in slot order: the locked steam input ahead of the water
+    /// input on steam (`SteamHelper.consumeSteamEu` draws from the fluid inputs; the farmer
+    /// also drinks water to hydrate), the water input alone on electric.
+    pub const fn tank_capacities(self) -> &'static [i32] {
+        match self {
+            Self::Steam => &[FARMER_TANK_MB, FARMER_TANK_MB],
+            Self::Electric => &[FARMER_TANK_MB],
+        }
+    }
+
+    /// The steam input slot, ahead of the water input on the steam tier.
+    pub const fn steam_tank(self) -> Option<usize> {
+        match self {
+            Self::Steam => Some(0),
+            Self::Electric => None,
+        }
+    }
+
+    /// The water input slot: behind the steam slot on steam, the only tank on electric.
+    pub const fn water_tank(self) -> usize {
+        match self {
+            Self::Steam => 1,
+            Self::Electric => 0,
+        }
+    }
+}
+
+/// What a shape member block is: a base-casing block (top, second and bottom tower layers),
+/// a pipe-casing block (the middle layers, hatch positions upstream), or a farmer-dirt
+/// block of the disc the crops stand on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FarmerRole {
+    Base,
+    Pipe,
+    Dirt,
+}
+
+/// One block of a farmer shape, at its template offset from the controller
+/// (`FarmerBlockEntity.ShapeWrapper.complete`'s `ShapeTemplate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarmerMember {
+    /// The template offset `(x, y, z)`; the controller itself `(0, 0, 0)` is not a member.
+    pub offset: [i32; 3],
+    pub role: FarmerRole,
+}
+
+/// A farmer shape: the template of `FarmerBlockEntity.ShapeWrapper.complete` for one tier
+/// and size index, in template coordinates. The tower is `size + 4` layers of 3x3 (z 0..=2,
+/// x -1..=1): the first, second and last layers are base casing, every layer between is
+/// pipe casing (the hollow centre filled with pipe casing), and the disc at `y = -1` is
+/// every `(x, z)` with `x*x + z*z` strictly below `(4.5 + 2*size)^2` truncated, outside the
+/// 3x3 the tower stands on, at template `(x, -1, z + 1)`.
+pub fn farmer_shape(tier: FarmerTier, size: usize) -> Vec<FarmerMember> {
+    let mut members: Vec<FarmerMember> = Vec::new();
+    let put = |offset: [i32; 3], role: FarmerRole, members: &mut Vec<FarmerMember>| {
+        if offset == [0, 0, 0] {
+            return;
+        }
+        if let Some(held) = members.iter_mut().find(|member| member.offset == offset) {
+            held.role = role;
+        } else {
+            members.push(FarmerMember { offset, role });
+        }
+    };
+    let height = size as i32 + 4;
+    let mut y = 0;
+    while y > -height {
+        let bottom = y == -height + 1;
+        let top = y == 0;
+        let top_second = y == -1;
+        let middle = !bottom && !top && !top_second;
+        let role = if middle {
+            FarmerRole::Pipe
+        } else {
+            FarmerRole::Base
+        };
+        for x in -1..=1 {
+            for z in 0..=2 {
+                if middle && x == 0 && z == 1 {
+                    continue;
+                }
+                put([x, y, z], role, &mut members);
+            }
+        }
+        if middle {
+            put([0, y, 1], FarmerRole::Pipe, &mut members);
+        }
+        y -= 1;
+    }
+    for offset in farmer_dirt_offsets(tier, size) {
+        put(offset, FarmerRole::Dirt, &mut members);
+    }
+    members
+}
+
+/// The dirt disc's template offsets, in upstream's order (x outer, z inner): the tiles the
+/// farmer works, the crop of each standing one above its dirt.
+pub fn farmer_dirt_offsets(tier: FarmerTier, size: usize) -> Vec<[i32; 3]> {
+    let _ = tier;
+    let max_distance = 4.5 + size as f64 * 2.0;
+    let rounded = max_distance.ceil() as i32;
+    let max_squared = (max_distance * max_distance) as i32;
+    let mut offsets = Vec::new();
+    for x in -rounded..=rounded {
+        for z in -rounded..=rounded {
+            if x.abs() <= 1 && z.abs() <= 1 {
+                continue;
+            }
+            if x * x + z * z < max_squared {
+                offsets.push([x, -1, z + 1]);
+            }
+        }
+    }
+    offsets
+}
+
+/// A template offset in the world: MI's `ShapeMatcher.toWorldPos` rotation for the
+/// controller's facing (north `(-x, y, z)`, south `(x, y, -z)`, east `(-z, y, -x)`, and the
+/// upstream default branch west `(z, y, x)`).
+pub fn farmer_to_world(controller: [i32; 3], facing: &str, offset: [i32; 3]) -> [i32; 3] {
+    let [x, y, z] = offset;
+    let rotated = match facing {
+        "north" => [-x, y, z],
+        "south" => [x, y, -z],
+        "east" => [-z, y, -x],
+        _ => [z, y, x],
+    };
+    [
+        controller[0] + rotated[0],
+        controller[1] + rotated[1],
+        controller[2] + rotated[2],
+    ]
+}
+
+/// The world positions of a shape's dirt tiles, in upstream's tile order.
+pub fn farmer_tiles(
+    tier: FarmerTier,
+    size: usize,
+    facing: &str,
+    controller: [i32; 3],
+) -> Vec<[i32; 3]> {
+    farmer_dirt_offsets(tier, size)
+        .into_iter()
+        .map(|offset| farmer_to_world(controller, facing, offset))
+        .collect()
+}
+
+/// Whether a block may stand in the disc: the jar's `farmer_dirt` tag — soul sand, netherrack,
+/// the vanilla dirt tag, the sand tag and nylium — read at 26.3 as the dirt-like blocks, plus
+/// water, whose fluid state the upstream `DIRT` member also accepts.
+pub fn is_farmer_dirt(block_id: &str) -> bool {
+    matches!(
+        block_id,
+        "minecraft:dirt"
+            | "minecraft:grass_block"
+            | "minecraft:farmland"
+            | "minecraft:coarse_dirt"
+            | "minecraft:rooted_dirt"
+            | "minecraft:podzol"
+            | "minecraft:mycelium"
+            | "minecraft:mud"
+            | "minecraft:soul_sand"
+            | "minecraft:soul_soil"
+            | "minecraft:netherrack"
+            | "minecraft:sand"
+            | "minecraft:red_sand"
+            | "minecraft:crimson_nylium"
+            | "minecraft:warped_nylium"
+            | "minecraft:water"
+    )
+}
+
+/// Whether the blocks `block_at` reports complete a farmer shape: every base member is the
+/// tier's base casing, every pipe member its pipe casing, and every dirt member farmer dirt.
+/// A hatch in a pipe position is upstream's other way to match one; hatches are not ported
+/// (see `notes.md`), so a missing pipe block breaks the shape here as anywhere.
+pub fn farmer_shape_matches(
+    tier: FarmerTier,
+    size: usize,
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> bool {
+    farmer_shape(tier, size).into_iter().all(|member| {
+        let pos = farmer_to_world(controller, facing, member.offset);
+        match (member.role, block_at(pos)) {
+            (FarmerRole::Base, Some(id)) => id == tier.base_block(),
+            (FarmerRole::Pipe, Some(id)) => id == tier.pipe_block(),
+            (FarmerRole::Dirt, Some(id)) => is_farmer_dirt(&id),
+            _ => false,
+        }
+    })
+}
+
+/// How the farmer may harvest a crop block: a tall crop column (the jar's
+/// `farmer_simple_tall_crop_size` data map, cactus and sugar cane at max height 3, harvested
+/// whole when taller than one block), or a bush crop at its maximum age
+/// (`BushBlockHarvestable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FarmerHarvestKind {
+    Tall {
+        /// The data map's `max_height`: the column is scanned `0..=max_height` blocks up.
+        max_height: i32,
+    },
+    Bush,
+}
+
+/// The harvestable kind of the crop block `block_id` at `age` (the block's `age` property,
+/// when it has one), if the farmer harvests it.
+pub fn farmer_harvestable(block_id: &str, age: Option<i32>) -> Option<FarmerHarvestKind> {
+    match block_id {
+        "minecraft:cactus" | "minecraft:sugar_cane" => {
+            Some(FarmerHarvestKind::Tall { max_height: 3 })
+        }
+        "minecraft:wheat" | "minecraft:carrots" | "minecraft:potatoes" if age == Some(7) => {
+            Some(FarmerHarvestKind::Bush)
+        }
+        "minecraft:beetroot" if age == Some(3) => Some(FarmerHarvestKind::Bush),
+        "minecraft:nether_wart" if age == Some(3) => Some(FarmerHarvestKind::Bush),
+        "minecraft:sweet_berry_bush" if age == Some(3) => Some(FarmerHarvestKind::Bush),
+        "minecraft:cocoa" if age == Some(2) => Some(FarmerHarvestKind::Bush),
+        _ => None,
+    }
+}
+
+/// Whether an item is low-priority output that may be discarded when the outputs are full
+/// (`farmer_voidable` tag: sticks, apples and kin, saplings included).
+pub fn farmer_voidable(item_id: &str) -> bool {
+    matches!(
+        item_id,
+        "minecraft:stick"
+            | "minecraft:apple"
+            | "minecraft:moss_carpet"
+            | "minecraft:mangrove_roots"
+            | "minecraft:weeping_vines"
+            | "minecraft:nether_wart_block"
+            | "minecraft:warped_wart_block"
+            | "minecraft:shroomlight"
+            | "minecraft:oak_sapling"
+            | "minecraft:spruce_sapling"
+            | "minecraft:birch_sapling"
+            | "minecraft:jungle_sapling"
+            | "minecraft:acacia_sapling"
+            | "minecraft:dark_oak_sapling"
+            | "minecraft:cherry_sapling"
+            | "minecraft:pale_oak_sapling"
+            | "minecraft:mangrove_propagule"
+    )
+}
+
+/// Whether an item may be planted: the jar's `farmer_plantable` tag (seeds and crops,
+/// saplings and fungi included, wheat and beetroot removed by the tag itself), restricted
+/// here to the block items this port places (see `notes.md`).
+pub fn farmer_plantable(item_id: &str) -> bool {
+    matches!(
+        item_id,
+        "minecraft:cactus"
+            | "minecraft:sugar_cane"
+            | "minecraft:bamboo"
+            | "minecraft:crimson_fungus"
+            | "minecraft:warped_fungus"
+            | "minecraft:oak_sapling"
+            | "minecraft:spruce_sapling"
+            | "minecraft:birch_sapling"
+            | "minecraft:jungle_sapling"
+            | "minecraft:acacia_sapling"
+            | "minecraft:dark_oak_sapling"
+            | "minecraft:cherry_sapling"
+            | "minecraft:pale_oak_sapling"
+            | "minecraft:mangrove_propagule"
+    )
+}
+
+/// Whether `item_id` can be planted on the soil block `soil_id` below the tile's crop cell
+/// (`FarmerPlantable.canPlace`'s sustain check, read for the plantables above): fungi want
+/// their nylium, sugar cane additionally wants water beside its soil (the glue checks the
+/// neighbours), and the rest take any farmer dirt.
+pub fn farmer_can_plant(item_id: &str, soil_id: &str) -> bool {
+    match item_id {
+        "minecraft:crimson_fungus" => soil_id == "minecraft:crimson_nylium",
+        "minecraft:warped_fungus" => soil_id == "minecraft:warped_nylium",
+        _ => farmer_plantable(item_id) && is_farmer_dirt(soil_id),
+    }
+}
+
+/// One harvest the glue offers the tick: the blocks to break and the drops they roll (one
+/// loot roll per block, upstream's `LootTableHarvestableBehavior.getDrops`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FarmerHarvest {
+    pub blocks: Vec<[i32; 3]>,
+    pub drops: Vec<(String, u32)>,
+}
+
+/// What a farmer's tick reads and writes outside its own state: whether its shape holds,
+/// its steam tank and water, the crops standing on its tiles, and its item slots.
+pub trait FarmerPorts {
+    /// Whether the multiblock shape currently matches (`FarmerBlockEntity.tick`'s
+    /// `isShapeValid`).
+    fn formed(&self) -> bool;
+    /// Takes up to `amount` millibuckets of steam out of the steam input, answering how
+    /// much it took (`SteamFarmerBlockEntity.consumeEu`).
+    fn take_steam(&mut self, amount: i32) -> i32;
+    /// The first mature crop in tile order and the drops it rolls, without breaking it
+    /// (`HarvestingFarmerTask`'s scan). `None` when no tile holds a harvestable crop.
+    fn mature_crop(&mut self) -> Option<FarmerHarvest>;
+    /// Breaks one harvested block (`level.setBlock(pos, air)` upstream).
+    fn remove_block(&mut self, pos: [i32; 3]);
+    /// Whether `count` of `item` fits the output slots (`insertDrops` simulated).
+    fn output_room(&self, item: &str, count: u32) -> bool;
+    /// Puts up to `count` of `item` in the output slots, answering what did not fit.
+    fn put_item(&mut self, item: &str, count: u32) -> u32;
+    /// The plantable items in the input slots, in slot order.
+    fn plantables(&self) -> Vec<String>;
+    /// Takes one of `item` out of the input slots, answering whether one was there.
+    fn take_plantable(&mut self, item: &str) -> bool;
+    /// The crop cells standing empty (air, or a fluid's legacy block), in tile order.
+    fn empty_tiles(&self) -> Vec<[i32; 3]>;
+    /// Plants `item` at `pos` when it can stand there (`FarmerPlantable.plant`), answering
+    /// whether it went in. The item is not consumed here.
+    fn try_plant(&mut self, pos: [i32; 3], item: &str) -> bool;
+}
+
+/// What one farmer tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FarmerTick {
+    /// EU the tick consumed (steam millibuckets on the steam tier).
+    pub energy_used_eu: i64,
+    /// Millibuckets of steam the tick consumed (steam tier only).
+    pub steam_used_mb: i32,
+    /// Whether the farmer paid for this tick.
+    pub active: bool,
+    /// Whether this tick harvested at least one crop.
+    pub harvested: bool,
+    /// Whether this tick planted a crop.
+    pub planted: bool,
+}
+
+/// What `/extended_industrialization info` prints for a farmer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarmerStatus {
+    pub formed: bool,
+    /// Stored FE (electric tier; 0 on steam).
+    pub energy_fe: i32,
+    /// Stored FE in EU.
+    pub eu: i32,
+    /// Steam in the steam tank (steam tier; 0 on electric).
+    pub steam_mb: i32,
+    /// Water in the water tank.
+    pub water_mb: i32,
+    /// Process ticks banked toward the next task run (`processTick`, saved upstream).
+    pub process_ticks: i32,
+    /// Whether the shape holds and the store can pay a tick.
+    pub active: bool,
+}
+
+/// A farmer's state: its tier, its FE buffer (electric) and its process tick. The shape,
+/// the tanks, the crops and the slots belong to the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Farmer {
+    pub tier: FarmerTier,
+    /// Stored FE (the block entity's saved `energy`).
+    pub energy: i32,
+    /// Ticks paid toward the next task interval (`processTick`).
+    pub process_ticks: i32,
+}
+
+impl Farmer {
+    /// The farmer a saved compound describes, clamped to what upstream can reach.
+    pub fn from_saved(tier: FarmerTier, energy: i32, process_ticks: i32) -> Self {
+        Self {
+            tier,
+            energy: energy.clamp(0, FARMER_BUFFER_FE),
+            process_ticks: process_ticks.clamp(0, FARMER_PROCESS_WRAP - 1),
+        }
+    }
+
+    /// What the readout says now.
+    pub fn status(&self, formed: bool, steam_mb: i32, water_mb: i32) -> FarmerStatus {
+        FarmerStatus {
+            formed,
+            energy_fe: self.energy,
+            eu: self.energy / FE_PER_EU,
+            steam_mb: steam_mb.max(0),
+            water_mb: water_mb.max(0),
+            process_ticks: self.process_ticks,
+            active: formed
+                && match self.tier {
+                    FarmerTier::Steam => steam_mb > 0,
+                    FarmerTier::Electric => self.energy >= FE_PER_EU,
+                },
+        }
+    }
+
+    /// `FarmerBlockEntity.tick` with `FarmerComponent.tick`: with the shape valid, pay the
+    /// tier's EU a tick (steam millibuckets out of the steam input, FE out of the buffer);
+    /// only then does the process tick advance, and on its intervals the harvesting task
+    /// (first) and the planting task run. Tilling is off by default upstream and its GUI
+    /// toggle is not ported; hydrating and fertilizing are not ported (see `notes.md`).
+    pub fn tick(&mut self, ports: &mut dyn FarmerPorts) -> FarmerTick {
+        let mut tick = FarmerTick::default();
+        if !ports.formed() {
+            return tick;
+        }
+        match self.tier {
+            FarmerTier::Steam => {
+                let taken = ports.take_steam(self.tier.eu_per_tick()).max(0);
+                if taken == 0 {
+                    return tick;
+                }
+                tick.steam_used_mb = taken;
+                tick.energy_used_eu = i64::from(taken);
+            }
+            FarmerTier::Electric => {
+                let moved_eu = i64::from(self.tier.eu_per_tick())
+                    .min(i64::from(self.energy / FE_PER_EU))
+                    .max(0);
+                if moved_eu == 0 {
+                    return tick;
+                }
+                self.energy -= i32::try_from(moved_eu * i64::from(FE_PER_EU)).unwrap_or(0);
+                tick.energy_used_eu = moved_eu;
+            }
+        }
+        tick.active = true;
+        self.process_ticks += 1;
+        let process_tick = self.process_ticks;
+        if process_tick % self.tier.harvest_interval() == 0 {
+            tick.harvested = self.harvest(&mut *ports);
+        }
+        if process_tick % self.tier.planting_interval() == 0 {
+            tick.planted = self.plant(&mut *ports);
+        }
+        if self.process_ticks >= FARMER_PROCESS_WRAP {
+            self.process_ticks = 0;
+        }
+        tick
+    }
+
+    /// One harvesting run: harvest mature crops in tile order until the tier's operation
+    /// limit, each only when every non-voidable drop fits the outputs (upstream simulates
+    /// the insert before breaking anything).
+    fn harvest(&mut self, ports: &mut dyn FarmerPorts) -> bool {
+        let mut harvested = false;
+        let mut operations = 0;
+        while operations < self.tier.max_harvest_ops() {
+            let Some(crop) = ports.mature_crop() else {
+                break;
+            };
+            if crop.blocks.is_empty() || crop.drops.is_empty() {
+                break;
+            }
+            let fits = crop
+                .drops
+                .iter()
+                .filter(|(item, _)| !farmer_voidable(item))
+                .all(|(item, count)| ports.output_room(item, *count));
+            if !fits {
+                break;
+            }
+            for (item, count) in &crop.drops {
+                let _ = ports.put_item(item, *count);
+            }
+            for pos in &crop.blocks {
+                ports.remove_block(*pos);
+            }
+            harvested = true;
+            operations += 1;
+        }
+        harvested
+    }
+
+    /// One planting run: plant on the first empty tile a plantable input can stand on
+    /// (upstream's `PlantingFarmerTask` under its default modes; with one plantable type
+    /// the modes agree), taking the item from the inputs.
+    fn plant(&mut self, ports: &mut dyn FarmerPorts) -> bool {
+        let plantables = ports.plantables();
+        if plantables.is_empty() {
+            return false;
+        }
+        for pos in ports.empty_tiles() {
+            for item in &plantables {
+                if ports.try_plant(pos, item) {
+                    ports.take_plantable(item);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 /// The recipe with this id, if the table holds it.
 pub fn recipe(id: &str) -> Option<&'static CanningRecipe> {
     RECIPES.iter().find(|recipe| recipe.id == id)
@@ -7700,6 +8315,445 @@ mod tests {
         machine.insert_fe(32_000);
         assert_eq!(run_brewery(&mut machine, &mut bench, 40), None);
         assert_eq!(machine.energy, 32_000);
+    }
+
+    /// A bench for a farmer: its shape, its steam tank, one mature tall crop to harvest
+    /// (a two-high cactus column dropping two cactus), its outputs and its planting.
+    #[derive(Debug, Default)]
+    struct FarmerBench {
+        formed: bool,
+        steam: i32,
+        harvests: Vec<FarmerHarvest>,
+        removed: Vec<[i32; 3]>,
+        outputs: Vec<(String, u32)>,
+        no_room: Vec<String>,
+        empty_tiles: Vec<[i32; 3]>,
+        plantables: Vec<String>,
+        planted: Vec<([i32; 3], String)>,
+    }
+
+    impl FarmerBench {
+        fn new() -> Self {
+            Self {
+                formed: true,
+                ..Self::default()
+            }
+        }
+
+        fn with_cactus_column(mut self) -> Self {
+            self.harvests.push(FarmerHarvest {
+                blocks: vec![[3, 100, -3], [3, 101, -3]],
+                drops: vec![("minecraft:cactus".to_owned(), 2)],
+            });
+            self
+        }
+    }
+
+    impl FarmerPorts for FarmerBench {
+        fn formed(&self) -> bool {
+            self.formed
+        }
+
+        fn take_steam(&mut self, amount: i32) -> i32 {
+            let taken = amount.max(0).min(self.steam);
+            self.steam -= taken;
+            taken
+        }
+
+        fn mature_crop(&mut self) -> Option<FarmerHarvest> {
+            self.harvests.first().cloned()
+        }
+
+        fn remove_block(&mut self, pos: [i32; 3]) {
+            self.removed.push(pos);
+            if let Some(crop) = self.harvests.first()
+                && crop.blocks.contains(&pos)
+            {
+                self.harvests.remove(0);
+            }
+        }
+
+        fn output_room(&self, item: &str, _count: u32) -> bool {
+            !self.no_room.iter().any(|held| held == item)
+        }
+
+        fn put_item(&mut self, item: &str, count: u32) -> u32 {
+            if self.no_room.iter().any(|held| held == item) {
+                return count;
+            }
+            self.outputs.push((item.to_owned(), count));
+            0
+        }
+
+        fn plantables(&self) -> Vec<String> {
+            self.plantables.clone()
+        }
+
+        fn take_plantable(&mut self, item: &str) -> bool {
+            if let Some(position) = self.plantables.iter().position(|held| held == item) {
+                self.plantables.remove(position);
+                true
+            } else {
+                false
+            }
+        }
+
+        fn empty_tiles(&self) -> Vec<[i32; 3]> {
+            self.empty_tiles.clone()
+        }
+
+        fn try_plant(&mut self, pos: [i32; 3], item: &str) -> bool {
+            self.planted.push((pos, item.to_owned()));
+            true
+        }
+    }
+
+    #[test]
+    fn the_farmer_tiers_are_the_jars_two_with_their_numbers() {
+        // EIMachines.java:130-137 and the two block entities: steam pays 32 EU/t of steam
+        // (FarmerBlockEntity baseEuCost 32) and harvests every 2*20 ticks (SteamFarmer
+        // PROCESS_RATES HARVESTING (1, 2*20)) and plants every 10; electric pays 64 EU/t
+        // (baseEuCost 64) and harvests and plants every 5 (ElectricFarmerBlockEntity
+        // PROCESS_RATES HARVESTING (Integer.MAX_VALUE, 5), PLANTING (1, 5)). The guide says
+        // it plainly: 32 EU/t steam, 64 EU/t electric.
+        assert_eq!(
+            FarmerTier::Steam.id(),
+            "extended_industrialization:steam_farmer"
+        );
+        assert_eq!(
+            FarmerTier::Electric.id(),
+            "extended_industrialization:electric_farmer"
+        );
+        assert_eq!(FarmerTier::Steam.eu_per_tick(), 32);
+        assert_eq!(FarmerTier::Electric.eu_per_tick(), 64);
+        assert_eq!(FarmerTier::Steam.harvest_interval(), 40);
+        assert_eq!(FarmerTier::Electric.harvest_interval(), 5);
+        assert_eq!(FarmerTier::Steam.planting_interval(), 10);
+        assert_eq!(FarmerTier::Electric.planting_interval(), 5);
+        assert_eq!(FarmerTier::Steam.harvest_cycle_eu(), 1280);
+        assert_eq!(FarmerTier::Electric.harvest_cycle_eu(), 320);
+        assert_eq!(
+            FarmerTier::Steam.base_block(),
+            "extended_industrialization:bronze_plated_bricks"
+        );
+        assert_eq!(
+            FarmerTier::Steam.pipe_block(),
+            "extended_industrialization:bronze_machine_casing_pipe"
+        );
+        assert_eq!(
+            FarmerTier::Electric.base_block(),
+            "extended_industrialization:steel_machine_casing"
+        );
+        assert_eq!(
+            FarmerTier::Electric.pipe_block(),
+            "extended_industrialization:steel_machine_casing_pipe"
+        );
+        assert_eq!(FarmerTier::Steam.shape_count(), 2);
+        assert_eq!(FarmerTier::Electric.shape_count(), 4);
+        assert_eq!(FarmerTier::Steam.tank_capacities(), &[16_000, 16_000][..]);
+        assert_eq!(FarmerTier::Electric.tank_capacities(), &[16_000][..]);
+        assert_eq!(
+            FarmerTier::from_id(FarmerTier::Steam.id()),
+            Some(FarmerTier::Steam)
+        );
+        assert_eq!(
+            FarmerTier::from_id(FarmerTier::Electric.id()),
+            Some(FarmerTier::Electric)
+        );
+        assert_eq!(
+            FarmerTier::from_id("extended_industrialization:brewery"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_farmer_shapes_are_the_jars_tower_over_a_dirt_disc() {
+        // FarmerBlockEntity.ShapeWrapper.complete(): height = size + 4; the top, second and
+        // bottom 3x3 layers are the base casing, every layer between is the pipe casing with
+        // hatches allowed and the centre filled with pipe; the dirt disc at y=-1 has radius
+        // 4.5 + 2*size (distance squared strictly below the truncated square), skipping the
+        // 3x3 the tower stands on.
+        for (tier, size, dirt, pipe_layers) in [
+            (FarmerTier::Steam, 0, 52, 1),
+            (FarmerTier::Steam, 1, 128, 2),
+            (FarmerTier::Electric, 0, 52, 1),
+            (FarmerTier::Electric, 3, 340, 4),
+        ] {
+            let shape = farmer_shape(tier, size);
+            let base = shape.iter().filter(|m| m.role == FarmerRole::Base).count();
+            let pipe = shape.iter().filter(|m| m.role == FarmerRole::Pipe).count();
+            let dirt_count = shape.iter().filter(|m| m.role == FarmerRole::Dirt).count();
+            assert_eq!(base, 26, "{tier:?} shape {size}: base casing blocks");
+            assert_eq!(pipe, 9 * pipe_layers, "{tier:?} shape {size}: pipe blocks");
+            assert_eq!(dirt_count, dirt, "{tier:?} shape {size}: dirt disc");
+            assert_eq!(farmer_dirt_offsets(tier, size).len(), dirt);
+            assert!(
+                !shape.iter().any(|m| m.offset == [0, 0, 0]),
+                "the controller's own cell is not a member"
+            );
+        }
+        // The smallest disc's first tiles, in upstream's x-then-z order.
+        assert_eq!(
+            farmer_dirt_offsets(FarmerTier::Steam, 0)[..3],
+            [[-4, -1, 0], [-4, -1, 1], [-4, -1, 2]]
+        );
+    }
+
+    #[test]
+    fn the_farmer_template_rotates_as_mi_s_shape_matcher_does() {
+        // ShapeMatcher.toWorldPos: north (-x,y,z), south (x,y,-z), east (-z,y,-x), else (west) (z,y,x).
+        let controller = [10, 104, 10];
+        let offset = [2, -1, 3];
+        assert_eq!(farmer_to_world(controller, "north", offset), [8, 103, 13]);
+        assert_eq!(farmer_to_world(controller, "south", offset), [12, 103, 7]);
+        assert_eq!(farmer_to_world(controller, "east", offset), [7, 103, 8]);
+        assert_eq!(farmer_to_world(controller, "west", offset), [13, 103, 12]);
+    }
+
+    #[test]
+    fn a_complete_farmer_shape_matches_and_a_wrong_block_breaks_it() {
+        use std::collections::HashMap;
+        let controller = [0, 104, 0];
+        let build = |tier: FarmerTier, facing: &str| {
+            let mut world: HashMap<[i32; 3], String> = HashMap::new();
+            for member in farmer_shape(tier, 0) {
+                let id = match member.role {
+                    FarmerRole::Base => tier.base_block(),
+                    FarmerRole::Pipe => tier.pipe_block(),
+                    FarmerRole::Dirt => "minecraft:dirt",
+                };
+                world.insert(
+                    farmer_to_world(controller, facing, member.offset),
+                    id.to_owned(),
+                );
+            }
+            world
+        };
+        let world = build(FarmerTier::Steam, "south");
+        fn at<'w>(
+            world: &'w HashMap<[i32; 3], String>,
+        ) -> impl Fn([i32; 3]) -> Option<String> + 'w {
+            move |pos: [i32; 3]| world.get(&pos).cloned()
+        }
+        // The centre pipe block, south facing: template (0,-2,1) -> world (0,-2,-1) from the
+        // controller, and it is pipe casing.
+        assert_eq!(
+            world.get(&[0, 102, -1]).map(String::as_str),
+            Some(FarmerTier::Steam.pipe_block())
+        );
+        assert!(farmer_shape_matches(
+            FarmerTier::Steam,
+            0,
+            "south",
+            controller,
+            &at(&world)
+        ));
+        // The same blocks read facing north do not match: the disc lies the other way.
+        assert!(!farmer_shape_matches(
+            FarmerTier::Steam,
+            0,
+            "north",
+            controller,
+            &at(&world)
+        ));
+        // One wrong casing block breaks the shape.
+        let mut wrong = world.clone();
+        wrong.insert([1, 104, 0], "minecraft:stone".to_owned());
+        assert!(!farmer_shape_matches(
+            FarmerTier::Steam,
+            0,
+            "south",
+            controller,
+            &at(&wrong)
+        ));
+        // A missing pipe block breaks it (the mis-shaped control).
+        let mut missing = world;
+        missing.remove(&[0, 102, -1]);
+        assert!(!farmer_shape_matches(
+            FarmerTier::Steam,
+            0,
+            "south",
+            controller,
+            &at(&missing)
+        ));
+        // A farmer-dirt substitute (grass block, in the jar's farmer_dirt tag) still matches.
+        let mut grass = build(FarmerTier::Steam, "south");
+        grass.insert([-4, 103, 0], "minecraft:grass_block".to_owned());
+        assert!(farmer_shape_matches(
+            FarmerTier::Steam,
+            0,
+            "south",
+            controller,
+            &at(&grass)
+        ));
+    }
+
+    #[test]
+    fn the_harvestable_kinds_are_the_jars_data_map_and_the_bush_crops() {
+        // FarmerSimpleTallCropSize (the jar's data map): cactus and sugar cane, max height 3.
+        // BushBlockHarvestable: a BushBlock crop at its maximum age.
+        assert_eq!(
+            farmer_harvestable("minecraft:cactus", None),
+            Some(FarmerHarvestKind::Tall { max_height: 3 })
+        );
+        assert_eq!(
+            farmer_harvestable("minecraft:sugar_cane", Some(0)),
+            Some(FarmerHarvestKind::Tall { max_height: 3 })
+        );
+        assert_eq!(
+            farmer_harvestable("minecraft:wheat", Some(7)),
+            Some(FarmerHarvestKind::Bush)
+        );
+        assert_eq!(farmer_harvestable("minecraft:wheat", Some(6)), None);
+        assert_eq!(
+            farmer_harvestable("minecraft:nether_wart", Some(3)),
+            Some(FarmerHarvestKind::Bush)
+        );
+        assert_eq!(farmer_harvestable("minecraft:stone", None), None);
+    }
+
+    #[test]
+    fn the_steam_farmer_spends_1280_mb_of_steam_to_harvest_one_cactus_column() {
+        // 32 mB of steam a tick (32 EU) for 40 ticks deposits the column's two cactus on
+        // tick 40 and spends the tank to zero; before that tick nothing is harvested.
+        let mut bench = FarmerBench::new().with_cactus_column();
+        bench.steam = 1280;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        for _ in 0..39 {
+            farmer.tick(&mut bench);
+        }
+        assert_eq!(bench.steam, 32, "39 ticks at 32 mB of steam");
+        assert!(bench.outputs.is_empty(), "nothing harvested before tick 40");
+        assert_eq!(farmer.process_ticks, 39);
+        let tick = farmer.tick(&mut bench);
+        assert!(tick.harvested);
+        assert_eq!(tick.steam_used_mb, 32);
+        assert_eq!(bench.steam, 0);
+        assert_eq!(
+            bench.outputs,
+            vec![("minecraft:cactus".to_owned(), 2)],
+            "two cactus blocks, one drop each"
+        );
+        assert_eq!(bench.removed, vec![[3, 100, -3], [3, 101, -3]]);
+        assert_eq!(farmer.process_ticks, 40);
+        // With an empty tank the farmer neither spends nor advances its process tick.
+        farmer.tick(&mut bench);
+        assert_eq!(farmer.process_ticks, 40);
+    }
+
+    #[test]
+    fn the_electric_farmer_spends_320_eu_in_5_ticks_and_harvests_every_column() {
+        // 64 EU a tick (640 FE); the electric harvesting rate's max operations is
+        // Integer.MAX_VALUE, so one interval tick harvests every mature column it finds.
+        let mut bench = FarmerBench::new().with_cactus_column();
+        bench.harvests.push(FarmerHarvest {
+            blocks: vec![[5, 100, -3]],
+            drops: vec![("minecraft:cactus".to_owned(), 1)],
+        });
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 3200, 0);
+        for _ in 0..4 {
+            farmer.tick(&mut bench);
+        }
+        assert!(bench.outputs.is_empty());
+        assert_eq!(farmer.energy, 640);
+        let tick = farmer.tick(&mut bench);
+        assert!(tick.harvested);
+        assert_eq!(tick.energy_used_eu, 64);
+        assert_eq!(farmer.energy, 0, "exactly 320 EU spent");
+        assert_eq!(bench.outputs.len(), 2, "both columns in one interval tick");
+        assert_eq!(bench.removed.len(), 3);
+    }
+
+    #[test]
+    fn an_unformed_or_unpowered_farmer_spends_nothing_and_advances_nothing() {
+        let mut bench = FarmerBench::new().with_cactus_column();
+        bench.formed = false;
+        bench.steam = 1280;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 7);
+        for _ in 0..40 {
+            farmer.tick(&mut bench);
+        }
+        assert_eq!(bench.steam, 1280, "a mis-shaped farmer spends no steam");
+        assert!(bench.outputs.is_empty());
+        assert_eq!(
+            farmer.process_ticks, 7,
+            "process tick stands while unformed"
+        );
+        // Formed but steam-less: same standstill.
+        bench.formed = true;
+        bench.steam = 0;
+        for _ in 0..40 {
+            farmer.tick(&mut bench);
+        }
+        assert_eq!(farmer.process_ticks, 7);
+        assert!(bench.outputs.is_empty());
+    }
+
+    #[test]
+    fn a_farmer_with_full_outputs_harvests_nothing_but_still_spends() {
+        // HarvestingFarmerTask simulates the insert first: a crop whose drops do not fit a
+        // non-voidable output is left standing (and the tick's EU is spent regardless).
+        let mut bench = FarmerBench::new().with_cactus_column();
+        bench.no_room.push("minecraft:cactus".to_owned());
+        bench.steam = 1280;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        for _ in 0..40 {
+            farmer.tick(&mut bench);
+        }
+        assert_eq!(bench.steam, 0, "the EU is spent either way");
+        assert!(bench.removed.is_empty(), "the crop was not broken");
+        assert_eq!(bench.harvests.len(), 1);
+    }
+
+    #[test]
+    fn a_voidable_drop_is_discarded_when_the_outputs_are_full() {
+        // EITags farmer_voidable: sticks and apples have low priority; with no room for the
+        // stick the cactus still goes out and the crop is harvested.
+        let mut bench = FarmerBench::new();
+        bench.harvests.push(FarmerHarvest {
+            blocks: vec![[3, 100, -3]],
+            drops: vec![
+                ("minecraft:stick".to_owned(), 1),
+                ("minecraft:cactus".to_owned(), 1),
+            ],
+        });
+        bench.no_room.push("minecraft:stick".to_owned());
+        bench.steam = 1280;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        for _ in 0..40 {
+            farmer.tick(&mut bench);
+        }
+        assert_eq!(
+            bench.outputs,
+            vec![("minecraft:cactus".to_owned(), 1)],
+            "the stick was discarded, the cactus kept"
+        );
+        assert_eq!(bench.removed, vec![[3, 100, -3]]);
+    }
+
+    #[test]
+    fn the_farmer_plants_on_its_planting_interval_from_its_inputs() {
+        // Steam planting: every 10 ticks (1 operation) at 32 EU/t; the planted item is
+        // taken from the input slots when it goes in.
+        let mut bench = FarmerBench::new();
+        bench.empty_tiles = vec![[-4, 104, 0]];
+        bench.plantables = vec!["minecraft:cactus".to_owned()];
+        bench.steam = 1280;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        for _ in 0..9 {
+            farmer.tick(&mut bench);
+        }
+        assert!(bench.planted.is_empty(), "nothing planted before tick 10");
+        farmer.tick(&mut bench);
+        assert_eq!(
+            bench.planted,
+            vec![([-4, 104, 0], "minecraft:cactus".to_owned())]
+        );
+        assert!(
+            bench.plantables.is_empty(),
+            "the cactus came out of the inputs"
+        );
+        assert_eq!(bench.steam, 1280 - 320, "10 ticks at 32 mB of steam");
     }
 
     #[test]

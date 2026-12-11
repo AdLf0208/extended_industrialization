@@ -10,10 +10,10 @@ use std::array;
 
 use mod_api::{
     self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
-    BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, Command, CommandArgumentValue,
-    CommandInvocation, ComponentTypesEvent, Compound, Direction, ENERGY, FLUIDS, Flow,
-    FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, Identifier, InteractionResult,
-    ItemKey, ItemStack, LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks,
+    BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, BlockUpdateFlags, Command,
+    CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction, ENERGY,
+    FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, Identifier,
+    InteractionResult, ItemKey, ItemStack, LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
     Text, UseItemOnEvent,
 };
@@ -22,12 +22,14 @@ use crate::runtime::{
     BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, Boiler, BoilerPorts, BoilerSpec, BoilerTier, Brewery,
     BrewerySaved, BreweryTier, CAPACITY_FE, COMPOSTED_MANURE, Calcification, Canning, CellInSlot,
     CellSpec, Composter, ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID,
-    EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, HONEY, INPUT_SLOTS, INPUT_TANK,
-    ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec,
-    PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved,
-    Sky, Status, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
+    EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest,
+    FarmerHarvestKind, FarmerPorts, FarmerTier, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec,
+    MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
+    SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status,
+    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
     TANK_CAPACITY_MB, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather, boiler,
-    brewery_recipe_id, composter_recipe_id, hive_pos, panel, recipe, waste_area,
+    brewery_recipe_id, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
+    farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -98,6 +100,9 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     for tier in WasteTier::ALL {
         declare_waste_collector(r, tier);
+    }
+    for tier in FarmerTier::ALL {
+        declare_farmer(r, tier);
     }
 }
 
@@ -2255,6 +2260,458 @@ fn waste_line(
 }
 
 // ---------------------------------------------------------------------------
+// The farmers (slice 11)
+// ---------------------------------------------------------------------------
+
+/// One farmer (`EIMachines.java:130-137`): a block entity type of its own, the two input
+/// and two output slots, and its tier's tanks — the locked steam input ahead of the water
+/// input on steam, the water tank alone on electric, which also declares the LV insert-only
+/// buffer. Upstream these slots and tanks live on the hatches matched into the shape's pipe
+/// layer; this port declares them on the controller, the harness-power and automation path
+/// every earlier machine here uses (see `notes.md`).
+fn declare_farmer(r: &mut dyn Registrar, tier: FarmerTier) {
+    let path = tier.id().rsplit(':').next().unwrap_or(tier.id());
+    let block = r.block_key(tier.id());
+    let kind = r
+        .block_entity_type(&format!("{path}_block_entity"))
+        .blocks(&[path])
+        .build();
+    let _ = r.block_entity_part(&kind, FarmerPart { tier });
+    r.block_container(&block, container());
+    r.block_fluids(&block, farmer_tanks(tier));
+    if !tier.is_steam() {
+        r.block_energy(&block, battery());
+    }
+}
+
+/// A farmer tier's tanks: every tank is an input (steam and water in; nothing is drawn out
+/// of a farmer's tanks), reached from every face, as `MachineInventoryComponent` orders its
+/// fluid inputs.
+pub(crate) fn farmer_tanks(tier: FarmerTier) -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = tier.tank_capacities().to_vec();
+    let all: Vec<usize> = (0..tanks.tanks.len()).collect();
+    tanks.faces = array::from_fn(|_| all.clone());
+    tanks.inputs = all;
+    tanks.outputs = Vec::new();
+    tanks
+}
+
+/// The block id at `pos` in `level`, read through the host.
+fn block_id_at(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> Option<String> {
+    level.block(host, pos).map(|block| block.id(host))
+}
+
+/// Whether a farmer of `tier` at `pos` facing `facing` currently matches its smallest
+/// shape (`FarmerShapeMatcher`'s rematch, read fresh every tick: the runtime rule the
+/// brief names, in place of MI's chunk listeners).
+fn farmer_formed(
+    host: &dyn Host,
+    level: mod_api::LevelRef,
+    tier: FarmerTier,
+    facing: &str,
+    pos: [i32; 3],
+) -> bool {
+    farmer_shape_matches(tier, tier.shape_index(), facing, pos, &|at| {
+        block_id_at(host, level, at)
+    })
+}
+
+/// A farmer's world as its tick sees it: whether the shape holds, the tiles it works, its
+/// tanks and slots, and the level it breaks and plants in.
+struct FarmerView<'a> {
+    host: &'a mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    tier: FarmerTier,
+    formed: bool,
+    tiles: Vec<[i32; 3]>,
+    tanks: Vec<Tank>,
+    items: &'a mut Vec<Option<ItemStack>>,
+}
+
+impl FarmerView<'_> {
+    fn base(&self) -> &dyn Host {
+        &*self.host
+    }
+
+    fn block_id(&self, pos: [i32; 3]) -> Option<String> {
+        block_id_at(self.base(), self.level, pos)
+    }
+
+    /// The drops `pos` rolls: one loot roll of its block (`getDrops`), handed back without
+    /// breaking it. A refused roll harvests nothing.
+    fn drops_at(&mut self, pos: [i32; 3]) -> Option<Vec<(String, u32)>> {
+        let stacks = self
+            .level
+            .block_drops(&mut *self.host, pos, None, None)
+            .ok()??;
+        Some(
+            stacks
+                .iter()
+                .map(|stack| (stack.item().id(self.base()), stack.count()))
+                .filter(|(_, count)| *count > 0)
+                .collect(),
+        )
+    }
+}
+
+impl FarmerPorts for FarmerView<'_> {
+    fn formed(&self) -> bool {
+        self.formed
+    }
+
+    fn take_steam(&mut self, amount: i32) -> i32 {
+        let Some(index) = self.tier.steam_tank() else {
+            return 0;
+        };
+        let Some(tank) = self.tanks.get_mut(index) else {
+            return 0;
+        };
+        if tank.fluid.as_deref() != Some(STEAM) {
+            return 0;
+        }
+        let taken = amount.max(0).min(tank.amount);
+        tank.amount -= taken;
+        if tank.amount == 0 {
+            tank.fluid = None;
+        }
+        taken
+    }
+
+    fn mature_crop(&mut self) -> Option<FarmerHarvest> {
+        let tiles = self.tiles.clone();
+        for dirt in &tiles {
+            let crop_pos = [dirt[0], dirt[1] + 1, dirt[2]];
+            let Some(block_id) = self.block_id(crop_pos) else {
+                continue;
+            };
+            let age = self
+                .level
+                .block_property(self.base(), crop_pos, "age")
+                .and_then(|text| text.parse::<i32>().ok());
+            let Some(kind) = farmer_harvestable(&block_id, age) else {
+                continue;
+            };
+            match kind {
+                FarmerHarvestKind::Tall { max_height } => {
+                    let mut blocks = Vec::new();
+                    for dy in 0..=max_height {
+                        let pos = [crop_pos[0], crop_pos[1] + dy, crop_pos[2]];
+                        if self.block_id(pos).as_deref() == Some(block_id.as_str()) {
+                            blocks.push(pos);
+                        } else {
+                            break;
+                        }
+                    }
+                    if blocks.len() <= 1 {
+                        continue;
+                    }
+                    let mut drops = Vec::new();
+                    for pos in &blocks {
+                        drops.extend(self.drops_at(*pos)?);
+                    }
+                    if drops.is_empty() {
+                        continue;
+                    }
+                    return Some(FarmerHarvest { blocks, drops });
+                }
+                FarmerHarvestKind::Bush => {
+                    let drops = self.drops_at(crop_pos)?;
+                    if drops.is_empty() {
+                        continue;
+                    }
+                    return Some(FarmerHarvest {
+                        blocks: vec![crop_pos],
+                        drops,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn remove_block(&mut self, pos: [i32; 3]) {
+        if let Some(air) = self.host.block_state_id("minecraft:air") {
+            let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+            let _ = self.level.set_block(&mut *self.host, pos, air, flags);
+        }
+    }
+
+    fn output_room(&self, item: &str, count: u32) -> bool {
+        let host = self.base();
+        let limit = stack_size(host, item);
+        let mut room = 0u32;
+        for index in INPUT_SLOTS..SLOTS {
+            match self.items.get(index).and_then(Option::as_ref) {
+                Some(stack) if stack.item().id(host) == item => {
+                    room += limit.saturating_sub(stack.count());
+                }
+                Some(_) => {}
+                None => room += limit,
+            }
+        }
+        room >= count
+    }
+
+    fn put_item(&mut self, item: &str, count: u32) -> u32 {
+        let host: &dyn Host = &*self.host;
+        let Some(key) = item_key(host, item) else {
+            return count;
+        };
+        let Some(unit) = ItemStack::new(key, 1) else {
+            return count;
+        };
+        let limit = stack_size(host, item).max(1);
+        let mut left = count;
+        for index in INPUT_SLOTS..SLOTS {
+            if left == 0 {
+                break;
+            }
+            match self.items.get_mut(index).and_then(Option::as_mut) {
+                Some(stack) if stack.item().id(host) == item => {
+                    let fits = limit.saturating_sub(stack.count()).min(left);
+                    if fits > 0 && stack.grow(fits).is_ok() {
+                        left -= fits;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let fits = limit.min(left);
+                    let mut stack = unit.clone();
+                    if stack.set_count(fits).is_ok() {
+                        self.items[index] = Some(stack);
+                        left -= fits;
+                    }
+                }
+            }
+        }
+        left
+    }
+
+    fn plantables(&self) -> Vec<String> {
+        let host = self.base();
+        (0..INPUT_SLOTS)
+            .filter_map(|index| self.items.get(index).and_then(Option::as_ref))
+            .filter(|stack| stack.count() > 0)
+            .map(|stack| stack.item().id(host))
+            .filter(|id| farmer_plantable(id))
+            .collect()
+    }
+
+    fn take_plantable(&mut self, item: &str) -> bool {
+        let host: &dyn Host = &*self.host;
+        for index in 0..INPUT_SLOTS {
+            let Some(stack) = self.items.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            if stack.item().id(host) != item || stack.count() == 0 {
+                continue;
+            }
+            let held = stack.count();
+            self.items[index] = if held <= 1 {
+                ItemStack::new(stack.item(), 0)
+            } else {
+                let mut kept = stack.clone();
+                let _ = kept.set_count(held - 1);
+                Some(kept)
+            };
+            return true;
+        }
+        false
+    }
+
+    fn empty_tiles(&self) -> Vec<[i32; 3]> {
+        self.tiles
+            .iter()
+            .map(|dirt| [dirt[0], dirt[1] + 1, dirt[2]])
+            .filter(|pos| {
+                matches!(
+                    self.block_id(*pos).as_deref(),
+                    Some("minecraft:air") | Some("minecraft:water")
+                )
+            })
+            .collect()
+    }
+
+    fn try_plant(&mut self, pos: [i32; 3], item: &str) -> bool {
+        let soil = [pos[0], pos[1] - 1, pos[2]];
+        let Some(soil_id) = self.block_id(soil) else {
+            return false;
+        };
+        if !farmer_can_plant(item, &soil_id) {
+            return false;
+        }
+        if item == "minecraft:sugar_cane" {
+            let watered = [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|[dx, dz]| {
+                self.block_id([soil[0] + dx, soil[1], soil[2] + dz])
+                    .as_deref()
+                    == Some("minecraft:water")
+            });
+            if !watered {
+                return false;
+            }
+        }
+        let Some(state) = self.host.block_state_id(item) else {
+            return false;
+        };
+        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+        matches!(
+            self.level.set_block(&mut *self.host, pos, state, flags),
+            Ok(true)
+        )
+    }
+}
+
+/// A farmer's block-entity Part: upstream's `FarmerBlockEntity.tick` — the shape is matched
+/// fresh, then the tier's EU is drawn and `FarmerComponent.tick` runs its tasks.
+struct FarmerPart {
+    tier: FarmerTier,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for FarmerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for FarmerPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let tier = self.tier;
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        if fields.items.len() < SLOTS {
+            fields.items.resize(SLOTS, None);
+        }
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let facing = level
+            .block_property(base, pos, "facing")
+            .unwrap_or_else(|| "west".to_owned());
+        let formed = farmer_formed(base, level, tier, &facing, pos);
+        let tiles = farmer_tiles(tier, tier.shape_index(), &facing, pos);
+        let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
+        let before = Farmer::from_saved(
+            tier,
+            be_int(&fields.nbt, "energy"),
+            be_int(&fields.nbt, "processTicks"),
+        );
+        let mut after = before;
+        let tanks = {
+            let mut view = FarmerView {
+                host,
+                level,
+                tier,
+                formed,
+                tiles,
+                tanks: before_tanks.clone(),
+                items: &mut fields.items,
+            };
+            after.tick(&mut view);
+            view.tanks
+        };
+        if after != before || tanks != before_tanks {
+            set_be_int(&mut fields.nbt, "energy", after.energy);
+            set_be_int(&mut fields.nbt, "processTicks", after.process_ticks);
+            write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
+        } else if slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The farmer at `pos`, when the block there is one of the two, and the block entity behind it.
+fn farmer_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<(FarmerTier, BlockEntityRef)> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    let tier = FarmerTier::from_id(&id)?;
+    let entity = host.block_entity(level, pos)?;
+    Some((tier, entity))
+}
+
+/// A farmer's info line: whether its shape holds, its store (steam or FE), its water, the
+/// process tick, its four slots and whether it is active.
+fn farmer_line(
+    host: &dyn Host,
+    tier: FarmerTier,
+    entity: BlockEntityRef,
+    pos: [i32; 3],
+) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let tanks = read_tanks_n(&nbt, tier.tank_capacities());
+    let level = entity.level(host);
+    let facing = level
+        .and_then(|level| level.block_property(host, pos, "facing"))
+        .unwrap_or_else(|| "west".to_owned());
+    let formed = level.is_some_and(|level| farmer_formed(host, level, tier, &facing, pos));
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let amount = |index: usize, fluid: &str| match tanks.get(index) {
+        Some(tank) if tank.fluid.as_deref() == Some(fluid) => tank.amount.max(0),
+        _ => 0,
+    };
+    let water_mb = amount(tier.water_tank(), WATER);
+    let steam_mb = tier.steam_tank().map_or(0, |index| amount(index, STEAM));
+    let farmer = Farmer::from_saved(tier, be_int(&nbt, "energy"), be_int(&nbt, "processTicks"));
+    let status = farmer.status(formed, steam_mb, water_mb);
+    let slots: Vec<String> = (0..SLOTS)
+        .map(
+            |index| match entity.item_slot(host, index as u32).ok().flatten() {
+                Some(stack) => format!("{index}={}", slot_text(host, &stack)),
+                None => format!("{index}=empty"),
+            },
+        )
+        .collect();
+    let store = match tier.steam_tank() {
+        Some(_) => format!(
+            "steam {}/{} mB of {STEAM}",
+            status.steam_mb,
+            crate::runtime::FARMER_TANK_MB
+        ),
+        None => format!(
+            "{}/{} FE ({} EU)",
+            status.energy_fe,
+            crate::runtime::FARMER_BUFFER_FE,
+            status.eu
+        ),
+    };
+    Some(format!(
+        "{} at {},{},{}: {store}, formed {}, shape {}, water {} mB of {WATER}, process {}/{}, slots [{}], active {}, t={now}",
+        tier.id(),
+        pos[0],
+        pos[1],
+        pos[2],
+        yes_no(status.formed),
+        tier.shape_index(),
+        status.water_mb,
+        status.process_ticks,
+        crate::runtime::FARMER_PROCESS_WRAP,
+        slots.join(", "),
+        yes_no(status.active),
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
 
@@ -2830,9 +3287,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some((tier, entity)) = farmer_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match farmer_line(base, tier, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery or a waste collector).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector or a farmer).",
     );
 }
 
@@ -2908,10 +3373,24 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let mut collector = WasteCollector::from_saved(be_int(&nbt, "energy"), 0);
         collector.energy = 0;
         (entity, collector.insert_fe(amount.max(0)))
+    } else if let Some((tier, entity)) = farmer_at(base, command, pos) {
+        if tier.is_steam() {
+            say(
+                host,
+                "That block entity is not an electric farmer; nothing was changed.",
+            );
+            return;
+        }
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let _ = Farmer::from_saved(tier, be_int(&nbt, "energy"), 0);
+        (entity, amount.clamp(0, crate::runtime::FARMER_BUFFER_FE))
     } else {
         say(
             host,
-            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery or an electric waste collector; nothing was changed.",
+            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector or an electric farmer; nothing was changed.",
         );
         return;
     };
@@ -2962,6 +3441,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let composter = composter_at(base, command, pos);
     let brewery = brewery_at(base, command, pos);
     let waste = waste_at(base, command, pos);
+    let farmer = farmer_at(base, command, pos);
     if machine.is_none()
         && panel.is_none()
         && boiler.is_none()
@@ -2969,6 +3449,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && composter.is_none()
         && brewery.is_none()
         && waste.is_none()
+        && farmer.is_none()
     {
         say(
             host,
@@ -3073,6 +3554,49 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         target_tank = tier.steam_tank().unwrap_or(INPUT_TANK);
     }
+    // A farmer's tanks are inputs only: steam ahead of water on the steam tier, the water
+    // tank alone on electric.
+    if let Some((tier, _)) = farmer {
+        let accepted = match tier.steam_tank() {
+            Some(steam_tank) => {
+                if fluid == STEAM {
+                    target_tank = steam_tank;
+                    true
+                } else if fluid == WATER {
+                    target_tank = tier.water_tank();
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                if fluid == WATER {
+                    target_tank = tier.water_tank();
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if !accepted {
+            say(
+                host,
+                match tier.steam_tank() {
+                    Some(steam_tank) => format!(
+                        "The {}'s tanks hold {STEAM} (tank {}) or {WATER} (tank {}) only; nothing was inserted.",
+                        tier.id(),
+                        steam_tank,
+                        tier.water_tank()
+                    ),
+                    None => format!(
+                        "The {}'s input tank holds {WATER} only; nothing was inserted.",
+                        tier.id()
+                    ),
+                },
+            );
+            return;
+        }
+    }
     if machine.is_some() && fluid != WATER && fluid != HONEY {
         say(
             host,
@@ -3165,6 +3689,15 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 want_i32,
             )
         } else if let Some((tier, entity)) = waste {
+            fill_recipe_tank(
+                host,
+                entity,
+                tier.tank_capacities(),
+                target_tank,
+                fluid,
+                want_i32,
+            )
+        } else if let Some((tier, entity)) = farmer {
             fill_recipe_tank(
                 host,
                 entity,
@@ -3391,6 +3924,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && composter_at(base, command, pos).is_none()
         && brewery_at(base, command, pos).is_none()
         && waste_at(base, command, pos).is_none()
+        && farmer_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -3447,6 +3981,18 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     };
+    // A farmer's tanks are inputs only (steam and water in), so there is no output tank for
+    // a fluid drain to read; say so rather than draining its water.
+    {
+        let base: &dyn Host = host;
+        if farmer_at(base, command, pos).is_some() {
+            say(
+                host,
+                "That block entity has no fluid output tank; nothing was extracted.",
+            );
+            return;
+        }
+    }
     let (ours, tank_index) = {
         let base: &dyn Host = host;
         let extractor = extractor_at(base, command, pos).is_some();
@@ -4135,5 +4681,39 @@ mod tests {
         assert_eq!(battery.capacity, 32_000, "3200 EU behind buildInsertable");
         assert_eq!(battery.max_insert, 32_000);
         assert_eq!(battery.max_extract, 0);
+    }
+
+    #[test]
+    fn the_farmers_declare_their_tanks_and_the_controllers_slots() {
+        let steam = farmer_tanks(FarmerTier::Steam);
+        assert_eq!(
+            steam.tanks,
+            vec![16_000, 16_000],
+            "steam input ahead of the water input"
+        );
+        assert_eq!(steam.inputs, vec![0, 1], "both tanks take a fill");
+        assert!(
+            steam.outputs.is_empty(),
+            "nothing is drawn out of a farmer's tanks"
+        );
+        assert_eq!(steam.faces.len(), 6);
+        let electric = farmer_tanks(FarmerTier::Electric);
+        assert_eq!(electric.tanks, vec![16_000], "the water tank alone");
+        assert_eq!(electric.inputs, vec![0]);
+        assert!(electric.outputs.is_empty());
+        let battery = battery();
+        assert_eq!(
+            battery.capacity, 32_000,
+            "one LV energy hatch's 3200 EU buffer"
+        );
+        assert_eq!(battery.max_insert, 32_000);
+        assert_eq!(battery.max_extract, 0);
+        let container = container();
+        assert_eq!(
+            container.slots, 4,
+            "two inputs and two outputs on the controller"
+        );
+        assert_eq!(container.inputs, vec![0, 1]);
+        assert_eq!(container.outputs, vec![2, 3]);
     }
 }

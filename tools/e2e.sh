@@ -82,6 +82,19 @@
 # fluid capability. A powered source-less electric collector and a steam-less steel collector
 # with an animal over it spend and harvest nothing. SELFTEST=waste flips the electric harvest.
 #
+# Farmers (slice 11): the first multiblock family — a 3x3 casing tower (four layers at the
+# smallest shape) over a dirt disc, controller facing south. Formed, the electric farmer pays
+# 64 EU/t and every 5 ticks harvests a two-high sugar cane column (the jar's tall-crop
+# data map; water beside its soil so it stands at this pin) into its output slots for
+# exactly 320 EU, then plants a sapling from
+# its inputs for another 320 EU; the steam farmer pays 32 mB of steam a tick and harvests
+# every 40 ticks for exactly 1,280 mB. A steam farmer missing its centre pipe block does not
+# form, spends nothing and harvests nothing until the block goes in. SELFTEST=farmer flips
+# the electric harvest. (Cactus columns and wheat were probed first and rejected:
+# cactus pops off dirt and sand at this pin (`e2e-0.1.10-default-red-cactus.log`) and
+# wheat seeds roll 1-4 here (`e2e-0.1.10-default-red-wheatseeds.log`), so the in-game
+# tall crop is sugar cane beside water, whose per-block loot is exactly one item.)
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -248,6 +261,12 @@ waste_manure_of() { sed -nE 's/.*manure ([0-9]+)\/[0-9]+ mB of extended_industri
 waste_pumping_of() { sed -nE 's/.*pumping ([0-9]+)\/[0-9]+, animals.*/\1/p' <<<"$1"; }
 # animals_of LINE: the animals counted over a waste collector.
 animals_of() { sed -nE 's/.*animals ([0-9]+),.*/\1/p' <<<"$1"; }
+# farmer_formed_of LINE: whether a farmer's shape currently matches.
+farmer_formed_of() { sed -nE 's/.*formed (yes|no),.*/\1/p' <<<"$1"; }
+# farmer_process_of LINE: a farmer's banked process ticks.
+farmer_process_of() { sed -nE 's/.*process ([0-9]+)\/1200.*/\1/p' <<<"$1"; }
+# farmer_water_of LINE: the millibuckets of water in a farmer's water tank.
+farmer_water_of() { sed -nE 's/.*water ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
 
 # put_slot X Y Z INDEX ITEM [COUNT]: fill one of the machine's slots through the container
 # capability, the way vanilla's `/item replace block` reaches any container. The reply is printed so
@@ -346,7 +365,9 @@ control() {
               extended_industrialization:electric_brewery \
               extended_industrialization:bronze_waste_collector \
               extended_industrialization:steel_waste_collector \
-              extended_industrialization:electric_waste_collector; do
+              extended_industrialization:electric_waste_collector \
+              extended_industrialization:steam_farmer \
+              extended_industrialization:electric_farmer; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -1756,6 +1777,177 @@ echo "  fluiddrain: $REPLY"
 ctl command "kill @e[type=minecraft:cow]" >/dev/null
 ctl wait 4
 
+echo "== the farmers: the documented shape forms, harvests one cycle and plants =="
+# The smallest shape (index 0) of FarmerBlockEntity.ShapeWrapper: a 3x3 tower of four layers
+# (base casing top, second and bottom; pipe casing between, centre filled) with the controller
+# at the top layer's front-centre, over a dirt disc at the second layer (radius 4.5, the 3x3
+# excluded). Facing south the template maps (x, y, z) to world (x, y, -z) from the controller,
+# so the tower stands at x-1..x+1, z-2..z and the disc spreads around it. Random ticks are off
+# so a placed sugar cane cannot grow a third block mid-cycle; the farmer's own ticks are
+# paid block-entity ticks, not random ticks.
+ctl command "gamerule random_tick_speed 0" >/dev/null
+ctl command "fill 8 100 7 26 110 26 minecraft:air" >/dev/null
+ctl wait 6
+EFX=14; EFY=104; EFZ=14
+NOTELECTRIC=extended_industrialization:electric_farmer
+ctl tp "$EFX.5" "$EFY" "$((EFZ + 3)).5" >/dev/null
+ctl wait 10
+ctl command "fill 9 103 8 19 103 19 minecraft:dirt" >/dev/null
+ctl command "fill 13 104 12 15 104 14 extended_industrialization:steel_machine_casing" >/dev/null
+ctl command "fill 13 103 12 15 103 14 extended_industrialization:steel_machine_casing" >/dev/null
+ctl command "fill 13 102 12 15 102 14 extended_industrialization:steel_machine_casing_pipe" >/dev/null
+ctl command "fill 13 101 12 15 101 14 extended_industrialization:steel_machine_casing" >/dev/null
+ctl command "setblock $EFX $EFY $EFZ $NOTELECTRIC[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$EFX" "$EFY" "$EFZ" | jq -r '.name // .block // empty')
+echo "  block($EFX,$EFY,$EFZ) = $got"
+[ "$got" = "$NOTELECTRIC" ] || fail "expected $NOTELECTRIC at $EFX,$EFY,$EFZ, got '$got'"
+line=$(info "$EFX" "$EFY" "$EFZ")
+echo "  formed electric farmer: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the documented electric shape did not form: $line"
+[ "$(farmer_process_of "$line")" = 0 ] || fail "a fresh farmer has banked process ticks: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "a fresh electric farmer holds FE: $line"
+echo "  the documented shape formed (controller readout: formed yes)"
+# One harvesting cycle: a two-high sugar cane column on a disc tile at
+# controller+(3,0,-3) (water beside its soil, or it pops at this pin), and exactly one
+# cycle's FE (64 EU x 5 = 320 EU = 3,200 FE).
+EFCROPX=17; EFROPY=104; EFROPZ=11
+ctl command "setblock $((EFCROPX + 1)) $((EFROPY - 1)) $EFROPZ minecraft:water" >/dev/null
+ctl command "setblock $EFCROPX $EFROPY $EFROPZ minecraft:sugar_cane" >/dev/null
+ctl command "setblock $EFCROPX 105 $EFROPZ minecraft:sugar_cane" >/dev/null
+ctl wait 6
+STATE=$(ctl block "$EFCROPX" 105 "$EFROPZ" | jq -r '.name // .block // empty')
+echo "  sugar cane column top: $STATE"
+[ "$STATE" = "minecraft:sugar_cane" ] || fail "the two-high sugar cane column did not stand: $STATE"
+say "extended_industrialization energy 3200 $EFX $EFY $EFZ"
+REPLY=$(wait_chat "Energy set to 3200 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 3200 FE." ] || fail "the electric farmer's buffer did not take 3,200 FE: $REPLY"
+FARMER_HARVESTED=0
+for _ in $(seq 1 30); do
+    line=$(info "$EFX" "$EFY" "$EFZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:sugar_cane x2" ]; then
+        FARMER_HARVESTED=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the electric harvest run: $line"
+if [ "$SELFTEST" = farmer ]; then
+    # The flipped assertion: it says the farmer harvested nothing, which the run disproves.
+    [ "$FARMER_HARVESTED" = 0 ] \
+        || fail "SELFTEST: the electric farmer harvested 2 sugar cane for exactly 320 EU spent, so the assertion is alive"
+fi
+[ "$FARMER_HARVESTED" = 1 ] || fail "the electric farmer harvested no sugar cane in one 5-tick interval: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the electric harvest did not spend exactly 320 EU (3,200 FE): $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the electric farmer stopped forming: $line"
+CROP=$(ctl block "$EFCROPX" "$EFROPY" "$EFROPZ" | jq -r '.name // .block // empty')
+echo "  harvested sugar cane cell: $CROP"
+[ "$CROP" = "minecraft:air" ] || fail "the harvested sugar cane still stands ($CROP): $line"
+echo "  one cycle's store spent to 0 and 2 sugar cane out (parsed FE 3200 -> 0, slot 2 = minecraft:sugar_cane x2)"
+# The products leave through the container capability, as a hopper would take them.
+put_slot "$EFX" "$EFY" "$EFZ" 2 minecraft:air
+ctl wait 6
+line=$(info "$EFX" "$EFY" "$EFZ")
+echo "  electric farmer after the product was taken out: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the harvested sugar cane did not leave through the container: $line"
+echo "  the harvested product left through the container capability"
+# Planting: one oak sapling in an input slot, exactly one planting cycle's FE (64 EU x 5);
+# the first disc tile's crop cell (controller+(-4,0,0)) gains the sapling, the input spent.
+put_slot "$EFX" "$EFY" "$EFZ" 0 minecraft:oak_sapling
+say "extended_industrialization energy 3200 $EFX $EFY $EFZ"
+REPLY=$(wait_chat "Energy set to 3200 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 3200 FE." ] || fail "the electric farmer's buffer did not refill: $REPLY"
+FARMER_PLANTED=0
+for _ in $(seq 1 30); do
+    PLANTED_AT=$(ctl block 10 "$EFY" "$EFZ" | jq -r '.name // .block // empty')
+    if [ "$PLANTED_AT" = "minecraft:oak_sapling" ]; then
+        FARMER_PLANTED=1
+        break
+    fi
+    ctl wait 5 >/dev/null
+done
+echo "  first disc tile's crop cell after the planting run: $PLANTED_AT"
+[ "$FARMER_PLANTED" = 1 ] || fail "the electric farmer planted no sapling on its first empty tile: $line"
+line=$(info "$EFX" "$EFY" "$EFZ")
+echo "  electric farmer after planting: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the planted sapling was not taken from the inputs: $line"
+echo "  planted from the input slots on the 5-tick planting interval, the sapling consumed"
+
+echo "== the steam farmer: a mis-shaped control spends and harvests nothing until it forms =="
+SFX=20; SFY=104; SFZ=18
+NOTSTEAM=extended_industrialization:steam_farmer
+ctl tp "$SFX.5" "$SFY" "$((SFZ + 3)).5" >/dev/null
+ctl wait 10
+ctl command "fill 15 103 12 25 103 23 minecraft:dirt" >/dev/null
+ctl command "fill 19 104 16 21 104 18 extended_industrialization:bronze_plated_bricks" >/dev/null
+ctl command "fill 19 103 16 21 103 18 extended_industrialization:bronze_plated_bricks" >/dev/null
+ctl command "fill 19 102 16 21 102 18 extended_industrialization:bronze_machine_casing_pipe" >/dev/null
+ctl command "fill 19 101 16 21 101 18 extended_industrialization:bronze_plated_bricks" >/dev/null
+# The mis-shape: the pipe layer's centre block (template (0,-2,1), world (0,-2,-1)) is missing.
+ctl command "setblock 20 102 17 minecraft:air" >/dev/null
+ctl command "setblock $SFX $SFY $SFZ $NOTSTEAM[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$SFX" "$SFY" "$SFZ" | jq -r '.name // .block // empty')
+echo "  block($SFX,$SFY,$SFZ) = $got"
+[ "$got" = "$NOTSTEAM" ] || fail "expected $NOTSTEAM at $SFX,$SFY,$SFZ, got '$got'"
+SFCROPX=23; SFCROPZ=15
+ctl command "setblock $((SFCROPX + 1)) $((SFY - 1)) $SFCROPZ minecraft:water" >/dev/null
+ctl command "setblock $SFCROPX $SFY $SFCROPZ minecraft:sugar_cane" >/dev/null
+ctl command "setblock $SFCROPX 105 $SFCROPZ minecraft:sugar_cane" >/dev/null
+ctl wait 6
+say "extended_industrialization fluid 1280 $SFX $SFY $SFZ steam"
+REPLY=$(wait_chat "Inserted 1280 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 1280 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the steam farmer's steam tank did not take 1,280 mB: $REPLY"
+line=$(info "$SFX" "$SFY" "$SFZ")
+echo "  mis-shaped steam farmer: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "a farmer missing a pipe block formed: $line"
+[ "$(steam_of "$line")" = 1280 ] || fail "the mis-shaped steam farmer's tank does not hold 1,280 mB: $line"
+ctl wait 45
+line=$(info "$SFX" "$SFY" "$SFZ")
+echo "  mis-shaped steam farmer after 45 ticks: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "the mis-shaped steam farmer formed in 45 ticks: $line"
+[ "$(steam_of "$line")" = 1280 ] || fail "the mis-shaped steam farmer spent steam: $line"
+[ "$(farmer_process_of "$line")" = 0 ] || fail "the mis-shaped steam farmer banked process ticks: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the mis-shaped steam farmer harvested sugar cane: $line"
+CROP=$(ctl block "$SFCROPX" "$SFY" "$SFCROPZ" | jq -r '.name // .block // empty')
+echo "  control sugar cane cell: $CROP"
+[ "$CROP" = "minecraft:sugar_cane" ] || fail "the mis-shaped farmer harvested the control sugar cane ($CROP): $line"
+echo "  the mis-shaped control spent nothing, banked nothing and harvested nothing"
+# Complete the shape: the same tank now pays for exactly one harvesting interval (32 x 40).
+ctl command "setblock 20 102 17 extended_industrialization:bronze_machine_casing_pipe" >/dev/null
+ctl wait 8
+line=$(info "$SFX" "$SFY" "$SFZ")
+echo "  completed steam farmer: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the completed steam shape did not form: $line"
+STEAM_HARVESTED=0
+for _ in $(seq 1 40); do
+    line=$(info "$SFX" "$SFY" "$SFZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:sugar_cane x2" ]; then
+        STEAM_HARVESTED=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the steam harvest run: $line"
+[ "$STEAM_HARVESTED" = 1 ] || fail "the steam farmer harvested no sugar cane in one 40-tick interval: $line"
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steam harvest did not spend exactly 1,280 mB of steam (32 mB/t x 40): $line"
+CROP=$(ctl block "$SFCROPX" "$SFY" "$SFCROPZ" | jq -r '.name // .block // empty')
+echo "  harvested steam-farmer sugar cane cell: $CROP"
+[ "$CROP" = "minecraft:air" ] || fail "the steam-harvested sugar cane still stands ($CROP): $line"
+echo "  one cycle's steam spent to 0 and 2 sugar cane out (parsed steam 1280 -> 0, slot 2 = minecraft:sugar_cane x2)"
+put_slot "$SFX" "$SFY" "$SFZ" 2 minecraft:air
+ctl wait 6
+line=$(info "$SFX" "$SFY" "$SFZ")
+echo "  steam farmer after the product was taken out: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the steam-harvested sugar cane did not leave through the container: $line"
+echo "  the steam-harvested product left through the container capability"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
@@ -1868,6 +2060,32 @@ for pair in "$ELW:electric" "$STW:steel" "$BRW:bronze"; do
         || fail "the broken ${tier}_waste_collector did not drop its own item: $BROKE"
 done
 echo "  each waste collector's loot table dropped one of its own item"
+# The controllers sit at y=104, four above the arena floor the other breaks stand on, so
+# each break stands on a temporary stone at the controller's own level. The move there is
+# the vanilla console tp, not `ctl tp`: by break time the farmer chunk has unloaded and
+# `ctl tp` leaves the player at the waste collectors (15.3 blocks out of reach — the
+# red-farmerbreak log, twice); the console tp loads the chunk it lands in.
+ctl command "setblock 14 103 16 minecraft:stone" >/dev/null
+ctl command "tp @s 14.5 104 16.5" >/dev/null
+ctl wait 6
+ctl look-at-block "$EFX" 104 "$EFZ" up >/dev/null || true
+ctl wait 2
+BROKE=$(ctl break "$EFX" 104 "$EFZ" 2>&1 || true)
+echo "  break electric_farmer at $EFX,104,$EFZ: $BROKE"
+jq -e --arg id "extended_industrialization:electric_farmer" \
+    '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+    || fail "the broken electric_farmer did not drop its own item: $BROKE"
+ctl command "setblock 20 103 20 minecraft:stone" >/dev/null
+ctl command "tp @s 20.5 104 20.5" >/dev/null
+ctl wait 6
+ctl look-at-block "$SFX" 104 "$SFZ" up >/dev/null || true
+ctl wait 2
+BROKE=$(ctl break "$SFX" 104 "$SFZ" 2>&1 || true)
+echo "  break steam_farmer at $SFX,104,$SFZ: $BROKE"
+jq -e --arg id "extended_industrialization:steam_farmer" \
+    '.block == "minecraft:air" and (.drops[$id] // 0) >= 1' <<<"$BROKE" >/dev/null \
+    || fail "the broken steam_farmer did not drop its own item: $BROKE"
+echo "  each farmer's loot table dropped one of its own item"
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl quit >/dev/null 2>&1 || true
@@ -1875,4 +2093,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

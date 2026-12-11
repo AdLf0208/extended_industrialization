@@ -36,5 +36,17 @@
   "item.extended_industrialization.steel_waste_collector": "Steel Waste Collector",
   "block.extended_industrialization.electric_waste_collector": "Electric Waste Collector",
   "item.extended_industrialization.electric_waste_collector": "Electric Waste Collector",
-  "item.extended_industrialization.mulch": "Mulch"
+  "item.extended_industrialization.mulch": "Mulch",
+  "block.extended_industrialization.steam_farmer": "Steam Farmer",
+  "item.extended_industrialization.steam_farmer": "Steam Farmer",
+  "block.extended_industrialization.electric_farmer": "Electric Farmer",
+  "item.extended_industrialization.electric_farmer": "Electric Farmer",
+  "block.extended_industrialization.bronze_plated_bricks": "Bronze Plated Bricks",
+  "item.extended_industrialization.bronze_plated_bricks": "Bronze Plated Bricks",
+  "block.extended_industrialization.bronze_machine_casing_pipe": "Bronze Machine Casing Pipe",
+  "item.extended_industrialization.bronze_machine_casing_pipe": "Bronze Machine Casing Pipe",
+  "block.extended_industrialization.steel_machine_casing": "Steel Machine Casing",
+  "item.extended_industrialization.steel_machine_casing": "Steel Machine Casing",
+  "block.extended_industrialization.steel_machine_casing_pipe": "Steel Machine Casing Pipe",
+  "item.extended_industrialization.steel_machine_casing_pipe": "Steel Machine Casing Pipe"
 }

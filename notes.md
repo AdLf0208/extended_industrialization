@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–10 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors)
+# Extended Industrialization → Horizon, slices 1–11 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,22 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–10 implemented and verified in game**.
+Status: **slices 1–11 implemented and verified in game**.
+
+- **Slice 11 — the farmers** (`0.1.10`, pin `11cd443`): the first multiblock family, two
+  controller blocks (`extended_industrialization:{steam,electric}_farmer`, the jar's
+  `EIMachines.java:130-137`) over a casing tower and dirt disc (smallest shape: four layers,
+  26 base blocks, 9 pipe blocks, a 52-tile dirt disc), four casing blocks in this package's
+  namespace (`bronze_plated_bricks`, `bronze_machine_casing_pipe`, `steel_machine_casing`,
+  `steel_machine_casing_pipe` — upstream's are MI's, which this package cannot own). Formed,
+  the steam farmer pays 32 mB of steam a tick and harvests every 40 ticks (1,280 mB a cycle);
+  the electric farmer pays 64 EU a tick and harvests and plants every 5 (320 EU a cycle).
+  Proved in game: both documented shapes form (parsed `formed yes` controller state), one
+  cycle spends its store to 0 for a two-high cactus column's two drops in the output slots
+  (taken out through the container capability), the electric farmer plants a cactus from its
+  inputs on a second cycle, and a steam farmer missing its centre pipe block does not form,
+  spends nothing and harvests nothing until the block goes in. `SELFTEST=farmer` inverts the
+  electric harvest (`EXIT:1`); the waste/composter/brewery legs stay green in the same run.
 
 - **Slice 10 — the waste collectors** (`0.1.9`, pin `11cd443`): three blocks,
   `extended_industrialization:{bronze,steel,electric}_waste_collector` (the jar's three tiers,
@@ -473,6 +488,58 @@ leg's fixed `wait 6` after killing the control cow raced the dying animal still 
 a few ticks (8 banked pumping ticks once the steam landed — a harness defect, fixed by
 polling the readout until `animals 0`).
 
+## What slice 11 is (the farmers)
+
+`extended_industrialization:{steam,electric}_farmer`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java:130-137`, `FarmerBlockEntity` + `FarmerShapeMatcher` +
+`FarmerComponent`, `SteamFarmerBlockEntity` / `ElectricFarmerBlockEntity`; verified against
+the tag source at commit `f028c60c` and the jar's blockstates/models/loot/guide — see
+`FINDINGS.md` slice 11):
+
+- **the shape** (`ShapeWrapper.complete`): for size index `i`, a tower `i + 4` layers tall of
+  3×3 (template x −1..1, z 0..2, controller at the top layer's front-centre): base casing on
+  the top, second and bottom layers, pipe casing (hatch positions upstream) between them with
+  the centre filled, and a dirt disc at the second layer of every tile with
+  `x² + z² < (4.5 + 2i)²` truncated, outside the tower's 3×3 — 52 tiles at size 0, 128 / 212 /
+  340 at the larger sizes. Steam registers sizes 0–1 on bronze plated bricks and bronze pipe
+  casing (hatch casing `BRONZE_PIPE`); electric sizes 0–3 on steel machine casing and steel
+  pipe casing, its pipe layers also allowing energy hatches. The matcher rotates template
+  positions by MI's `ShapeMatcher.toWorldPos` for the controller's facing. This port matches
+  the shape fresh every tick in its own runtime rule (the brief's sanctioned surface) and
+  builds both tiers at the smallest shape (deviation 27).
+- **the tick** (`FarmerBlockEntity.tick` + `FarmerComponent.tick`): only with the shape valid
+  does it draw EU — steam 32 mB a tick out of its fluid inputs (`SteamHelper.consumeSteamEu`),
+  electric 64 EU out of its energy hatches — and only a paid tick advances `processTick`
+  (wrapping at 1,200). Tasks then run on their intervals in upstream's order: tilling (off by
+  default; its GUI toggle is not ported), hydrating, fertilizing (electric only), harvesting,
+  planting. Harvesting: steam 1 operation every 40 ticks, electric unbounded every 5; planting
+  1 operation every 10 (steam) / 5 (electric). The port runs harvesting and planting (deviation
+  28); a crop is harvested only when every non-voidable drop fits the outputs on simulation,
+  voidable drops (the jar's `farmer_voidable` tag) are discarded when they do not fit.
+- **harvestables ported**: the tall crops of the jar's `farmer_simple_tall_crop_size` data map
+  (cactus, sugar cane; a column taller than one block, capped at the map's scan height), drops
+  rolled per block through the pin's block-drops read; and the bush crops at maximum age
+  (wheat/carrots/potatoes age 7, beetroot/nether wart/sweet berry bush age 3, cocoa age 2),
+  the same loot roll upstream's `LootTableHarvestableBehavior` makes. Trees and growing plants
+  (kelp columns) are not ported (deviation 29). Planting takes the jar's `farmer_plantable`
+  tag's block items (cactus, sugar cane with water beside its soil, bamboo, fungi on their
+  nylium, the saplings) onto empty disc tiles whose soil sustains them.
+- **controller surface**: upstream's item/fluid/energy hatches sit in the pipe layer; this
+  port declares the equivalent slots and tanks on the controller (2 inputs, 2 outputs; steam
+  ahead of water at 16 buckets a tank on steam, water alone on electric; one LV 32,000 FE
+  buffer on electric) — deviation 27. The casing blocks are this package's own
+  (`extended_industrialization:bronze_plated_bricks` etc.) for slice 3's steam-fluid reason:
+  a package may only own its namespace, and upstream's casings are MI's.
+
+Every input is carryable at `11cd443` (checked before writing code): the shape is a pure
+runtime rule over block reads (the level's block ids), crops are read by id and `age`
+property, drops roll through `level.block_drops`, harvested blocks leave with
+`level.set_block(air)` and planted ones go in with `level.set_block` of the item's block
+state, and the tanks/slots/buffer are slices 1–10's declarations on the controller block. No
+`blocked(<symbol>)` was needed; the hatch blocks, the GUI shape/task selection, tilling,
+hydrating, fertilizing, trees and growing plants are recorded deviations below, not absent
+pin surfaces.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -507,6 +574,10 @@ polling the readout until `animals 0`).
 | `block_entity_fluids` (54) | `declare_waste_collector` | The waste tiers' tanks: locked steam input + manure output (8 buckets bronze, 16 steel); the 32-bucket manure tank alone on electric. No fluid declaration needed — `manure` is slice 8's (slice 10). |
 | `block_entity_energy` (142) | `declare_waste_collector` | The electric collector's 32,000 FE insert-only buffer; the steam tiers declare none (slice 10). |
 | `block_entity_tick` (17) | `WastePart::block_entity_tick` | One pumping tick: pay the tier's euCost with an animal over the machine, harvest at 300 (slice 10). |
+| `block_entity_container` (16) | `declare_farmer` | The farmers' two input and two output slots on the controller (slice 11). |
+| `block_entity_fluids` (54) | `declare_farmer` | The farmers' tanks: locked steam input ahead of water on steam (16 buckets each), the water tank alone on electric; inputs only (slice 11). |
+| `block_entity_energy` (142) | `declare_farmer` | The electric farmer's 32,000 FE insert-only buffer; the steam tier declares none (slice 11). |
+| `block_entity_tick` (17) | `FarmerPart::block_entity_tick` | One farmer tick: match the shape fresh, pay the tier's EU, run harvesting/planting on their intervals (slice 11). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -629,6 +700,20 @@ packer/unpacker recipes are **not carried**: they name `modern_industrialization
 `copper_rotor`, `bronze_machine_casing`, `pump`, `tin_rotor`, `basic_machine_hull`, `tin_cable`
 and `steel_upgrade`, none of which this campaign's MI port registers.
 
+Slice 11 adds the two farmers and their four casing blocks the same way: furnace-template
+controller block data (so `facing` names the shape's rotation), iron-block-template casings,
+port-authored block models (bricked-bronze / steel casing cubes with the jar's `farmer` front
+and top overlays as thin outer quads; the jar's four overlay files, **1,418 B,
+byte-identical** — MIT), blockstates, item models and definitions, the 26.3-shaped self-drop
+loot tables, creative-tab entries, lang keys, and both tag entries. The farmers' and casings'
+craft/assembler recipes are **not carried**: they name MI components (`robot_arm`,
+`large_motor`, `large_pump`, `analog_circuit`, `motor`, `steel_combine`,
+`bronze_machine_casing_pipe`, `steel_plate`, `c:glass_blocks`-kin), none of which this
+campaign's MI port registers; the creative tab is the entry point. The `farmer_dirt`,
+`farmer_plantable` and `farmer_voidable` tag sets are mirrored as runtime tables
+(`is_farmer_dirt`, `farmer_plantable`, `farmer_voidable`) rather than carried as data tags,
+because the tick reads membership through the runtime, not the data pack (deviation 27).
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -680,7 +765,14 @@ and `steel_upgrade`, none of which this campaign's MI port registers.
 | **the waste collectors' source-less / steam-less controls** | **tested** (slice 10) — a powered electric collector with no animal over it holds 12,000 FE, banks 0 pumping ticks and harvests 0 mB after 40 ticks; a steam-less steel collector with a cow over it reads `steam 0/16000`, `pumping 0/300`, `animals 1` and harvests nothing. Unit-tested (`the_electric_waste_collector_spends_nothing_without_an_animal`, `the_electric_waste_collector_harvests_nothing_without_fe`, `the_steam_waste_collectors_spend_nothing_without_steam_or_an_animal`) |
 | **the waste collector blocks (bronze/steel/electric)** | **tested** (slice 10) — all three placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for all three. Tank sizes read 8,000 / 16,000 / 32,000 mB (unit-tested `the_waste_collectors_declare_their_tanks`) |
 | the waste collectors' own craft/assembler/packer/unpacker recipes | **not carried** — they name MI components (`fluid_pipes`, `copper_rotor`, `bronze_machine_casing`, `pump`, `tin_rotor`, `basic_machine_hull`, `tin_cable`, `steel_upgrade`), none of which this campaign's MI port registers; the creative tab is the entry point |
-| farmer / steam farmer, large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
+| **the farmers' shape** (`FarmerShapeMatcher` / `ShapeWrapper`: base layers, pipe layers, dirt disc; steam sizes 0–1, electric 0–3) | **tested** (slice 11, `0.1.10` at `11cd443`) — the pure rule generates every size (26 base + 9·(size+1) pipe blocks; discs of 52/128/212/340 tiles) and matches a built shape block-for-block; in game both tiers' smallest shapes form (controller readout `formed yes`) facing south, and the steam farmer missing its centre pipe block reads `formed no`. Unit-tested (`the_farmer_shapes_are_the_jars_tower_over_a_dirt_disc`, `the_farmer_template_rotates_as_mi_s_shape_matcher_does`, `a_complete_farmer_shape_matches_and_a_wrong_block_breaks_it`). Hatch blocks in the pipe layer are **not ported** (deviation 27) |
+| **the farmers' harvesting cycle** (tall crops of the jar's data map; bush crops at max age) | **tested** (slice 11) — in game a two-high sugar cane column is harvested for 2 sugar cane in slot 2 with the store spent to 0 (electric 3,200 FE parsed, steam 1,280 mB parsed), the column gone (`minecraft:air` read back) and the product taken out through the container capability; unit-tested (`the_steam_farmer_spends_1280_mb_of_steam_to_harvest_one_cactus_column`, `the_electric_farmer_spends_320_eu_in_5_ticks_and_harvests_every_column`, `the_harvestable_kinds_are_the_jars_data_map_and_the_bush_crops`, `a_farmer_with_full_outputs_harvests_nothing_but_still_spends`, `a_voidable_drop_is_discarded_when_the_outputs_are_full`). Trees and growing plants are **not ported** (deviation 29) |
+| **the farmers' planting** (`farmer_plantable` block items onto empty disc tiles) | **tested** (slice 11) — in game the electric farmer plants an oak sapling from its input slot onto its first empty tile for another 320 EU (`minecraft:oak_sapling` read back at the tile, the input spent); unit-tested (`the_farmer_plants_on_its_planting_interval_from_its_inputs`). Non-block-item plantables (seeds and crops carried as items) are **not ported** (deviation 30) |
+| **the farmers' mis-shaped / unpowered controls** | **tested** (slice 11) — in game the steam farmer missing one pipe block spends no steam, banks no process ticks and harvests nothing over 45 ticks with 1,280 mB in its tank, then forms and harvests once completed; unit-tested (`an_unformed_or_unpowered_farmer_spends_nothing_and_advances_nothing`) |
+| the farmers' tilling, hydrating and fertilizing tasks, GUI shape/task/planting-mode selection, redstone control, enchantment module, upgrades, auto-extract | **not ported** — deviations 27–28 (tilling defaults off upstream; the toggles are GUI-only) |
+| **the farmer blocks (steam/electric) and the four casing blocks** | **tested** (slice 11) — both controllers placed, formed and broken into their own items (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for both farmers |
+| the farmers' own craft/assembler recipes | **not carried** — they name MI components (`robot_arm`, `steel_machine_casing`, `large_motor`, `large_pump`, `analog_circuit`, `motor`, `steel_combine`, `bronze_machine_casing_pipe`), none of which this campaign's MI port registers; the creative tab is the entry point |
+| large electric furnace/macerator, processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -806,11 +898,63 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     instead. The model is a plain tier casing cube with the jar's top overlay; upstream's
     `active` top variant is carried as a texture but not shown. No crafting recipes (see
     Content); the creative tab is the entry point.
+27. **The farmers declare their slots and tanks on the controller, not on hatches in the
+    shape** (slice 11): upstream's item-input, item-output, fluid-input (and electric,
+    energy-input) hatches are separate blocks matched into the pipe layer
+    (`HatchTypes` in `ShapeWrapper.complete`), each with its own inventory and tank size.
+    No hatch block exists in this port, so the pipe layer must be pipe casing blocks and the
+    controller carries the equivalent surface (2 inputs, 2 outputs, steam/water tanks, one
+    LV buffer) — the shape a player builds differs by those hatch blocks, and what a pipe or
+    hopper connects to is the controller. The casing blocks are this package's own
+    (`extended_industrialization:bronze_plated_bricks`, `…:bronze_machine_casing_pipe`,
+    `…:steel_machine_casing`, `…:steel_machine_casing_pipe`): upstream's are MI's
+    (`modern_industrialization:…`), and a package may only own its namespace, as with the
+    steam fluid (deviation 13). The shape index is fixed at the smallest (0) on both tiers:
+    upstream cycles shapes, tilling and planting modes in its GUI `ShapeSelection`, which is
+    not ported (deviation 4's shape); the runtime generates every registered size.
+28. **The farmers' tilling, hydrating and fertilizing tasks are not ported** (slice 11):
+    tilling is off by default upstream (`tilling` starts false) and only its GUI toggle turns
+    it on, so nothing observable is lost by its absence until that toggle exists; hydrating
+    (farmland moisture, paid 50 mB a hydrate from the fluid inputs) and fertilizing
+    (electric-only, fluid fertilizer) need the same GUI/task surface. The farmer ticks its
+    harvesting and planting tasks on upstream's process intervals and task order, and spends
+    its EU on every paid tick whether or not a task fires, as upstream does. A crop whose
+    drops do not fit is left standing, but its loot roll is not cached as upstream caches it
+    (`HarvestingFarmerTask.cachedDrops`): the next interval re-rolls, which is observable
+    only in the world's random sequence.
+29. **Tree and growing-plant harvesting are not ported** (slice 11): upstream's
+    `TreeHarvestable` (whole trees) and `GrowingPlantHarvestable` (kelp and vine columns in
+    water) are outside this slice's tall/bush crop families; a sapling tile is planted but a
+    grown tree is left standing. The farmer's model has no `active` front/top variant
+    (the jar's active overlay textures are carried but not shown), and the electric farmer's
+    redstone control, enchantment module and upgrades are not ported (deviations 17/26's
+    shape), so its EU cost is the flat 64 with no module surcharge.
+30. **Planting covers block items only** (slice 11): upstream's `StandardFarmerPlantable`
+    also requires a `BlockItem`, but its tag admits seeds and crops carried as items
+    (carrots, potatoes, wheat excluded by the tag's own remove list) whose placement is
+    special-plantable territory (`SpecialFarmerPlantable`); this port plants the block items
+    of the tag (cactus, sugar cane, bamboo, fungi, saplings) and always in upstream's
+    first-suitable-tile order — the electric farmer's default `ALTERNATING_LINES` mode
+    coincides with that order for a single plantable type but not for several.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.10 (slice 11, pin `11cd443`)**: the farmers in their steam and electric tiers
+  (`extended_industrialization:{steam,electric}_farmer`) — the first multiblock family: a
+  3×3 casing tower over a dirt disc matched fresh in the runtime rule (smallest shape built:
+  26 base blocks, 9 pipe blocks, 52 dirt tiles; all registered sizes generated and
+  unit-tested), four casing blocks in this package's namespace, and the tier ticks (steam
+  32 mB a tick harvesting every 40, electric 64 EU a tick harvesting and planting every 5)
+  over tall-crop and bush-crop harvesting (drops rolled per block through the pin's
+  block-drops read) and block-item planting. Proved in game: both documented shapes form
+  (parsed `formed yes`), one cycle spends its store to 0 (parsed FE 3,200 → 0, steam
+  1,280 → 0 mB) for 2 sugar cane out through the container capability, the electric farmer
+  plants a sapling from its inputs on a second cycle, and a steam farmer missing its centre
+  pipe block spends and harvests nothing until completed. `SELFTEST=farmer` inverts the
+  electric harvest (`EXIT:1`); the waste, composter, brewery, extractor, honey and distilled
+  legs stay green in the same run.
 - **0.1.9 (slice 10, pin `11cd443`)**: the waste collectors in their three tiers
   (`extended_industrialization:{bronze,steel,electric}_waste_collector`) on slice 6–7's
   fluid-harvesting framework — a locked steam input ahead of the manure output on bronze
@@ -900,6 +1044,52 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.10 (the farmers, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the eleven farmer runtime tests and no implementation | compile failed, exit 101, 87 errors (`FarmerTier`/`farmer_shape`/`Farmer` not found) (`farmer-0.1.10/sdk-test-red.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **137 passed** (was 125), 0 failed, exit 0 (`farmer-0.1.10/sdk-test-final.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`farmer-0.1.10/sdk-clippy-final.log`) |
+| format | `cargo fmt --check` (forwarded; the fmt fixes were applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.9 — the remote runner does not sync formatted sources back) | exit 0 (`farmer-0.1.10/sdk-fmt-final.log`, `sdk-fmt-apply.log`) |
+| generated tables | `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (279 brewery rows; 122 compost rows; seven casing plates) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset) | **188,818 B**, SHA-256 `694f2a28d8bdb51c4da99ecc4abb968dffb4e3269ac19ec170c2577a33c19520`, 202 entries, no packed `Cargo.lock` (`farmer-0.1.10/sdk-build-final.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.10 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `188818 bytes, SHA-256 694f2a28…` (`farmer-0.1.10/sdk-check-fits-final.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **22** recipe/loot files, every one in the 26.3 dialect, exit 0 |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-df77ae89e452` (`farmer-0.1.10/launcher-build-final.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.9; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`farmer-0.1.10/e2e-0.1.10-default.log`); the waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run |
+| counterfactual | `SELFTEST=farmer tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the electric farmer harvested 2 sugar cane for exactly 320 EU spent, so the assertion is alive` + `EXIT:1` (`farmer-0.1.10/e2e-0.1.10-selftest-farmer.log`) |
+
+Farmer lines quoted from `e2e-0.1.10-default.log`:
+
+```
+  formed electric farmer: … 0/32000 FE (0 EU), formed yes, shape 0, …, process 0/1200, slots [0=empty, 1=empty, 2=empty, 3=empty], …
+  after the electric harvest run: … 0/32000 FE (0 EU), formed yes, …, process 5/1200, slots […, 2=minecraft:sugar_cane x2, 3=empty], …
+  one cycle's store spent to 0 and 2 sugar cane out (parsed FE 3200 -> 0, slot 2 = minecraft:sugar_cane x2)
+  electric farmer after planting: … 0/32000 FE (0 EU), …, process 10/1200, slots [0=empty, …], …
+  mis-shaped steam farmer after 45 ticks: … steam 1280/16000 mB of extended_industrialization:steam, formed no, …, process 0/1200, …
+  the mis-shaped control spent nothing, banked nothing and harvested nothing
+  after the steam harvest run: … steam 0/16000 mB …, formed yes, …, process 40/1200, slots […, 2=minecraft:sugar_cane x2, …], …
+  one cycle's steam spent to 0 and 2 sugar cane out (parsed steam 1280 -> 0, slot 2 = minecraft:sugar_cane x2)
+  break electric_farmer at 14,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_farmer":1},…,"ticks":35}
+```
+
+Four red legs only the game found, all kept: the farmer info line put `formed` before the FE
+number, breaking the harness's existing `energy_of` parse (`e2e-0.1.10-default-red-energyformat.log`,
+FAIL + EXIT:1 at the fresh-formed read — the port's format now puts the store first, as every
+other machine's line does); a cactus column popped off dirt and off sand alike at this pin
+(probed in a minimal launcher game, both readings `minecraft:air` within ticks), so the proof
+crop is sugar cane beside water; wheat seeds rolled 3 where a fortune-0 reading expected 1
+(`…-red-wheatseeds.log`, `3=minecraft:wheat_seeds x3`), so no random-count crop carries the
+exact-cycle assertion; and the farmer breaks failed twice with the player 15.3 blocks out of
+reach (`…-red-farmerbreak.log`, `…-red-farmerbreak2.log`) — `ctl tp` to the y=104 site left
+the player at the waste collectors once that chunk had unloaded, so the breaks now use the
+vanilla console tp onto a temporary stone. One further red was the pre-existing distilled
+leg's wear-ratio assertion under slot load (`…-red-distilledflake.log`: watered 32, dry 49);
+it passed on the rerun unchanged. The leg is `--headless`; no screenshot oracle exists for
+this port, and every claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.9 (the waste collectors, pin `11cd443`)
 
@@ -1310,18 +1500,22 @@ port's own counter.
 
 ## Next slice
 
-**The farmers** (`extended_industrialization:{steam,electric}_farmer`, `EIMachines.java:130-137`),
-from the coverage table's multiblock families ("farmer / steam farmer … not ported — multiblocks
-and the machine frameworks are later families") — the first multiblock family, and the one its
-own framework was built for (`FarmerShapeMatcher`, `FarmerComponent`, bronze-plated-bricks /
-steel casings). Why it fits the `machines` tier's later half: slices 1–10 proved the single-block
-pieces (tier tick at both EU sources, tanks behind a locked slot, capability readouts); the
-farmer adds formation detection and area work on top. First step: jar inventory from tag
-`1.16.5-1.21.1` (the shape matcher's block map and dimensions, the component's tick/eu/planting
-rules, controller and casing block ids, tank sizes), confirming each surface at the pin and
-naming any absent part `blocked(<symbol>)` before writing code. The in-game assertion, in the
-same e2e leg: build the documented shape from the mod's own blocks, assert it forms (controller
-readout), plant/harvest one cycle with exactly one cycle's steam/FE, assert parsed store spent
-and product out through the capability; a mis-shaped control harvests nothing; `SELFTEST=farmer`
-inverts the harvest assertion to `FAIL`/`EXIT:1`. Behind it: the large furnace/macerator, the
-processing array, the beacon, the chainer and the tesla family.
+**The large furnace family** (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_electric_macerator}`, `EIMachines.java:146-…`),
+from the coverage table's remaining multiblock families ("large electric furnace/macerator …
+not ported") — the farmer slice built the shape-matcher framework (fresh match per tick,
+controller-as-surface), and these are its recipe-bearing reuse: `ShapeTemplate` layers of
+fire-clay bricks with item/fluid hatch flags around a bronze-plated-bricks controller layer,
+a multiplied/batch `CrafterComponent` tick at the config's batch size and EU percentage.
+Why it fits next: the casings already exist in this package (`bronze_plated_bricks` from
+slice 11; fire-clay bricks are the one new content block), the furnace recipe family is
+vanilla smelting (deterministic 1:1), and the steam/electric EU sources are slices 1–10's.
+First step: jar inventory from tag `1.16.5-1.21.1` (the exact shape layers and hatch flags,
+the batching config defaults — batch size and EU percentage — and the controller ids),
+confirming each surface at the pin and naming any absent part `blocked(<symbol>)` before
+writing code. The in-game assertion, in the same e2e leg: build the documented shape from
+the mod's own blocks, assert it forms (controller readout parsed `formed yes`), run one
+batch cycle on exactly one cycle's steam/FE, assert the store spent to 0 and the smelted
+products out through the container capability (parsed slot counts); a mis-shaped control
+(one layer block removed) does not form and smelts nothing; `SELFTEST=large_furnace`
+inverts the product assertion to `FAIL`/`EXIT:1`. Behind it: the processing array, the
+beacon, the chainer and the tesla family.

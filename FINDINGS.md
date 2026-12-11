@@ -230,3 +230,40 @@ animal count is a level entity query over the column box filtered to the pin's a
 and the tick is slices 6–7's framework at the waste parameters. The electric twin's
 `RedstoneControlComponent` and both twins' fluid auto-extract are not ported (deviation 26);
 the manure leaves through the fluid capability instead.
+
+## Slice 11 — the farmers (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the two farmer
+blockstates/models/loot tables, the farmer overlays, the `farmer_simple_tall_crop_size` data
+map, the `farmer_dirt`/`farmer_plantable`/`farmer_voidable` tags, the craft/assembler recipes,
+the guide) and the tag source (`EIMachines.java:130-137`, `FarmerBlockEntity.java`
+[`ShapeWrapper.complete`], `FarmerShapeMatcher.java`, `SteamFarmerBlockEntity.java`,
+`ElectricFarmerBlockEntity.java`, `FarmerComponent.java` and its task classes; MI's
+`ShapeTemplate`/`ShapeMatcher` read at MI master for the template coordinates and the
+`toWorldPos` rotation):
+
+| What | Upstream | Where |
+|---|---|---|
+| machines | `hook.builder("steam_farmer", …, SteamFarmerBlockEntity::new).builtinModel(BRONZE_PLATED_BRICKS, "farmer", front+top+active)` and electric twin on `STEEL`; both `FarmerBlockEntity extends BasicMultiblockMachineBlockEntity` | `EIMachines.java:130-138` |
+| shape sizes | steam `ShapeWrapper(2)`: heights 4, 5; electric `ShapeWrapper(4)`: heights 4–7 (`height = i + 4`) | the two block entities' `SHAPES` |
+| shape layers | top (`y=0`), second (`y=-1`) and bottom (`y=-height+1`) layers are the base casing 3×3 (`add3by3` x −1..1, z 0..2, controller cell removed at build); middle layers are pipe casing, hollow centre skipped then filled with pipe casing at `(0, y, 1)`; hatch flags only on middle layers: `ITEM_INPUT, ITEM_OUTPUT, FLUID_INPUT` (+ `ENERGY_INPUT` electric) | `ShapeWrapper.complete:270-286`; MI `ShapeTemplate.add3by3` |
+| casings | steam base `MI bronze_plated_bricks`, pipe `MI bronze_machine_casing_pipe`, hatch casing `Casings.BRONZE_PIPE` (imitates the pipe block); electric base `MI steel_machine_casing`, pipe `MI steel_machine_casing_pipe`, hatch `STEEL_PIPE` | `Steam/ElectricFarmerBlockEntity` static `SHAPES`; `EIMachines.java:84-85` |
+| dirt disc | at `y=-1`: every `(x, z)` with `x²+z² < (int)((4.5 + 2i)²)`, skipping `|x|≤1 ∧ |z|≤1`, added at template `(x, -1, z+1)`; the `DIRT` member accepts the `farmer_dirt` tag blocks or a water fluid state; crops stand on `dirtPos.above()` | `ShapeWrapper.complete:288-307,225-230`; jar tag `farmer_dirt` (soul_sand, netherrack, `#minecraft:dirt`, `#c:sands`, `#neoforge:villager_farmlands`, `#nylium`, modded farmlands) |
+| rotation | `toWorldPos`: NORTH `(−x,y,z)`, SOUTH `(x,y,−z)`, EAST `(−z,y,−x)`, WEST `(z,y,x)` | MI `ShapeMatcher.toWorldPos:71-82` |
+| tick | `FarmerBlockEntity.tick`: if enabled and shape valid, `consumeEu(getEuCost())`; only a positive draw marks active and calls `farmer.tick()`. Base euCost 32 (steam) / 64 (electric, guide: "32 EU/t of steam … 64 EU/t"); steam draws out of the fluid inputs (`SteamHelper.consumeSteamEu`), electric sums its matched energy hatches | `FarmerBlockEntity.java:175-200,143-149`; the two `consumeEu` overrides |
+| component tick | `processTick++` (wrap at `60*20` after the tasks run); tasks run in `FarmerTaskType` order | `FarmerComponent.tick:187-209` |
+| process rates | steam: TILLING (1,1), HYDRATING (1,1), HARVESTING (1, 2*20), PLANTING (1,10); electric: TILLING (1,1), HYDRATING (1,1), FERTILIZING (1,1), HARVESTING (Integer.MAX_VALUE, 5), PLANTING (1,5). A task runs when `processTick % interval == 0`, at most `maxOperations` successes | `Steam/ElectricFarmerBlockEntity.PROCESS_RATES`; `FarmerTask.run:48-61` |
+| harvesting | first tile (`FarmerBlockMap` order = the disc offsets' order) whose crop has a handler and `isFullyGrown`: handlers are `BushBlockHarvestable` (BushBlock with an integer `age`, fully grown at max age; the one crop block), `SimpleTallCropHarvestable` (data-map blocks, whole column `0..=maxHeight` when taller than one), `GrowingPlantHarvestable` (upward growing plants, column of 2+), `TreeHarvestable`; drops are the per-block loot rolls (`state.getDrops`), simulated into the item outputs first — voidable-tagged drops (`farmer_voidable`) may be discarded when they do not fit, others block the harvest (and cache the drops); harvested blocks become air (or their fluid's legacy block) | `HarvestingFarmerTask.java`; the four harvestable classes; jar data map (`cactus`, `sugar_cane`, max_height 3) |
+| planting | plantables from the item inputs (`farmer_plantable` tag), tried on each tile in order under the planting mode (steam default AS_NEEDED: any plantable on the first suitable tile; electric default ALTERNATING_LINES: `line % plantables.size()` — coincident for one type); a tile plants when its crop cell is air/its fluid's legacy block and the placement state can stand on the soil; the item is taken from the inputs | `PlantingFarmerTask.java`; `PlantingMode.java`; `StandardFarmerPlantable`/`SpecialFarmerPlantable` |
+| tilling / hydrating | tilling only when the GUI toggle is on (`tilling` defaults false) and water is simulated available (50 mB): dirt-tag blocks become farmland via the hoe-till tool state. Hydrating: farmland below moisture 7 is set to 7, paying 50 mB of water a tile | `TillingFarmerTask.java`; `HydratingFarmerTask.java`; `FarmerComponent.consumeWater/tick` |
+| recipes | craft/assembler rows only (`recipe/machines/farmer/…`), naming MI components (`robot_arm`, `large_motor`, `large_pump`, `steel_machine_casing`, `analog_circuit`, `motor`, `steel_combine`, `bronze_machine_casing_pipe`) — not carried, as for slices 1–10 | jar data |
+
+At the pin every input the ported half names is carryable: the shape is a pure rule over
+block reads (MI's chunk listeners are replaced by a fresh match each tick); crop ids and
+`age` read off the level; drops roll through the pin's block-drops read
+(`level.block_drops`, the analogue of upstream's `state.getDrops`); harvested blocks leave
+with `level.set_block(air)` and planted ones go in with `level.set_block` of the block item's
+state. Upstream's hatch blocks (item/fluid/energy) have no counterpart in this port, so the
+controller carries the equivalent slots/tanks/buffer (deviation 27), and the GUI shape/Tilling/
+planting-mode selection, hydrating, fertilizing, trees and growing plants are not ported
+(deviations 28–30).

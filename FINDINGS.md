@@ -300,3 +300,40 @@ the buffer sit on the controller in place of the shape's hatches (deviation 31) 
 `blocked(<symbol>)` was needed. Upstream's hatch blocks, the steam steel-upgrade hatch and
 overclock catalysts, the GUI shape selection, upgrades/redstone/overdrive and the macerator's
 tag/material rows are recorded deviations below.
+
+## Slice 13 — the processing array (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the
+`processing_array` blockstate/model/loot table, its two front overlays, the craft/assembler
+recipes, the empty-by-default `processing_array_blacklist` item tag — no data file in the
+jar, so the default blacklist is empty) and the tag source
+(`EIMachines.java:140-143`, `ProcessingArrayBlockEntity.java`,
+`ProcessingArrayMachineComponent.java`, `ProcessingArrayMachineSlot.java`,
+`EIConfig.java`; the multiplied classes in tesseract-neoforge —
+`MultipliedCrafterComponent`, `EuCostTransformers`, the abstract electric multiplied
+block entity — read at master `ba46c224` as analysis only, clone deleted):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `processing_array` on `AbstractElectricMultipliedCraftingMultiblockBlockEntity` at `MachineTier.LV` (base 8, ceiling 32, 3,200 EU buffer through its energy hatches) — an electric **multiplied** multiblock like slice 12's, not a hatch-interface block | `EIMachines.java:140-143`; `ProcessingArrayBlockEntity` constructor |
+| shapes | **four** registered templates (`SPLIT` truncated by `processingArrayMaxSize`, default 4), not two: depths 3, 5, 7, 9 — `x` −1..1, `y` −1..1, `z` 0..depth−1, controller `(0,0,0)` removed: **26 / 44 / 62 / 80 members** | `ProcessingArrayBlockEntity` static builder; `EIConfig.processingArrayMaxSize` (default 4) |
+| shape members | centre column `x==0 && y==0` is MI stainless casing **pipe**; middle-row sides `x!=0 && y==0` are a `PredicateSimpleMember` on the common `glass_blocks` tag with `minecraft:glass` as fallback; everything else MI **clean stainless steel machine casing** | the static builder (`SimpleMember`, `PredicateSimpleMember`) |
+| hatch flags (casing positions only; glass/pipe carry none) | front layer `z==0`: `ENERGY_INPUT`; top row `y==1, z>0`: `ITEM_INPUT + FLUID_INPUT`; bottom row `y==-1, z>0`: `ITEM_OUTPUT + FLUID_OUTPUT` | the static builder's `HatchFlags` |
+| machine slot | **not a placed block**: a GUI slot (`HackySlot`, `CONFIGURABLE_STACKS`) holding a stack of machine **items** (`ProcessingArrayMachineComponent`, saved as `machinesStack`, dropped on break); the slot's max stack is the active shape's cap | `ProcessingArrayMachineSlot`; `ProcessingArrayMachineComponent` |
+| acceptance rule | the item is not in `processing_array_blacklist` (empty by default), is a `BlockItem`, its block is a `MachineBlock`, and its block entity instance is an `ElectricCraftingMachineBlockEntity` — of EI's registrations: the **electric** tier of the single-block crafting families (bending machine, alloy smelter, canning machine, composter, brewery). This port registers the electric canning machine, electric composter and electric brewery (bending/alloy are not ported — MI items) | `ProcessingArrayMachineSlot.isMachine/getMachine`; `EIMachines.singleBlockCrafting` |
+| recipe type + batch cap | `getRecipeType()` is the placed machine's; `getMaxMultiplier()` is the placed machines' **count** (capped in practice by the shape's slot max: `(int)(8 * 2^index)` = 8/16/32/64 for shapes 0–3). Not a size × machines product: the count already cannot exceed the shape's cap | `getRecipeType/getMaxMultiplier/getMachineStackSize` |
+| EU semantics | `EuCostTransformers.percentage(processingArrayEU)`, default **1.0** (`EIConfig.Batch​ingMachines`, the tooltip line omitted at 1): total = `(long)(totalEu × multiplier × 1.0)`; per-tick base/recipe/ceiling transform the same way | `getEuCostTransformer`; `EIConfig.java:158-163`; `PercentageEuCostTransformer` |
+| multiplier | `MultipliedCrafterComponent.calculateMultiplier` (slice 12's): item-input multiplier, item-output binary search, fluid-input and fluid-output multipliers against `getMaxMultiplier()`; any stage ≤ 1 yields 1 | tesseract `MultipliedCrafterComponent` |
+| shape selection | GUI `ShapeSelection` cycles the four shapes, refusing a shrink below the placed machines' count; the matched shape at any tick is what this port reads (deviation 33) | `ProcessingArrayBlockEntity` constructor |
+| recipes (own block) | craft/assembler rows (`recipe/machines/processing_array/…`), naming MI components (`robot_arm`, `digital_circuit`, `assembler`, `clean_stainless_steel_machine_casing`) — not carried, as for slices 1–12; the creative tab is the entry point | jar data |
+
+At the pin every input the ported half names is carryable on the farmers'/slice-12
+discipline: the shape is a pure runtime rule over block reads (fresh match per tick; the
+matched index gives the machine cap the placed count is clamped to); the tick is slice 12's
+multiplied tick generalised over each accepted family's recipe list (the array's own recipe
+type is the placed machine's); the machine stack is a fifth container slot on the controller;
+tanks, recipe slots and the LV buffer sit on the controller in place of the shape's hatches
+(deviation 33) — no `blocked(<symbol>)` was needed. Upstream's hatch blocks, the GUI machine
+slot and shape selection, upgrades/redstone/overdrive (the slot panel the array re-registers
+when upgrades are disallowed) and the bending/alloy families (not ported in this package at
+all) are recorded deviations/gates below.

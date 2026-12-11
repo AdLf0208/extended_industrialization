@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–12 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family)
+# Extended Industrialization → Horizon, slices 1–13 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–12 implemented and verified in game**.
+Status: **slices 1–13 implemented and verified in game**.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -36,6 +36,25 @@ Status: **slices 1–12 implemented and verified in game**.
   12 ladder): each documented shape forms (parsed `formed yes`), one batch cycle spends its
   store to 0 with the multiplied products out through the container capability, and a steam
   furnace missing one fire-clay block smelts nothing until the block goes in.
+
+- **Slice 13 — the processing array** (`0.1.12`, pin `11cd443`): one electric multiplied
+  multiblock controller (`extended_industrialization:processing_array`, the jar's
+  `EIMachines.java:140-143`) over the jar's four registered shapes (depths 3, 5, 7, 9 —
+  26 / 44 / 62 / 80 members: clean stainless casing, a pipe casing down the centre column,
+  glass at the middle row's sides), two casing blocks in this package's namespace. Matched
+  fresh in the runtime rule (the farmers' discipline); slot 4 of the controller's container
+  takes a stack of whole electric crafting machine items — the placed machine's recipe type
+  runs, the batch capped by the placed count clamped to the shape's cap (8 / 16 / 32 / 64),
+  at `processingArrayEU` 1.0 (the full multiplied total). Accepted families are the electric
+  tiers this port registers — canning machine, composter, brewery (bending machine and alloy
+  smelter are gated: not ported in this package, deviation 34). Proved in game: the small
+  shape forms (parsed `formed yes`, shape 0), one canning machine in the slot fills one
+  glass bottle from 350 mB of water for exactly 2,000 FE (store parsed 2000 → 0, batch 1,
+  the product out through the container capability), and a mis-shaped control missing one
+  casing corner spends and runs nothing until the block goes in.
+  `SELFTEST=processing_array` inverts the product assertion (`EXIT:1`); the farmer,
+  large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green
+  in the same run.
 
 - **Slice 11 — the farmers** (`0.1.10`, pin `11cd443`): the first multiblock family, two
   controller blocks (`extended_industrialization:{steam,electric}_farmer`, the jar's
@@ -598,6 +617,56 @@ runtime rule over block reads; the container, the steam tank and the LV buffer a
 blocks, the steam steel-upgrade, overclock catalysts/upgrades/redstone/overdrive and the
 GUI shape selection are recorded deviations below, not absent pin surfaces.
 
+## What slice 13 is (the processing array)
+
+`extended_industrialization:processing_array`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java:140-143`, `ProcessingArrayBlockEntity` +
+`ProcessingArrayMachineComponent` / `ProcessingArrayMachineSlot`, `EIConfig.java`;
+verified against the jar's blockstate/model/loot table, its two front overlays, the
+craft/assembler recipes and the empty-by-default `processing_array_blacklist` item tag —
+see `FINDINGS.md` slice 13):
+
+- **the shapes**: the jar registers **four** templates, not two (the brief's pointer
+  corrected by the artefact): depths 3, 5, 7, 9 (`x` −1..1, `y` −1..1, `z` 0..depth−1,
+  controller `(0,0,0)` removed; 26 / 44 / 62 / 80 members). The centre column
+  (`x==0 && y==0`) is stainless casing **pipe**, the middle-row sides (`x!=0 && y==0`) a
+  glass block (the common `glass_blocks` tag, `minecraft:glass` as fallback), everything
+  else clean stainless steel machine casing. This port matches the shapes fresh every tick
+  in its runtime rule (the farmers' discipline) and takes the matched index's machine cap
+  (8 / 16 / 32 / 64); the casing blocks are this package's own
+  (`clean_stainless_steel_machine_casing`, `stainless_steel_machine_casing_pipe` —
+  upstream's are MI's, as slices 11–12).
+- **the machine slot** (deviation 33): upstream's slot is a GUI slot holding a **stack of
+  machine items** whose recipe type the array runs (`getRecipeType()` is the placed
+  machine's; `getMaxMultiplier()` is the placed count, capped in practice by the shape's
+  slot max). Here it is slot 4 of the controller's container, beside the two recipe
+  inputs (0, 1) and two outputs (2, 3) — in place of the shape's hatch blocks (front layer
+  `ENERGY_INPUT`, top row `ITEM_INPUT + FLUID_INPUT`, bottom row
+  `ITEM_OUTPUT + FLUID_OUTPUT`), which this port likewise carries on the controller: the
+  pair of 16,000 mB tanks (recipe input, recipe output) and one LV 32,000 FE insert-only
+  buffer (`MachineTier.LV`, base 8 EU/t, ceiling 32). A non-machine stack in slot 4 (and
+  an empty slot) runs nothing.
+- **the tick** (slice 12's multiplied tick, generalised over families): the multiplier is
+  `calculateMultiplier` over the placed family's recipe lists at
+  `max = min(shape cap, placed count)`; the run's EU is the recipe total × multiplier ×
+  `processingArrayEU` (**1.0** by default, so the full multiplied total), and the per-tick
+  base/recipe/ceiling transform the same way. Start takes multiplier × inputs, finish
+  puts multiplier × outputs; an unformed or machineless array spends nothing.
+- **the accepted families**: upstream accepts a `BlockItem` whose block is a
+  `MachineBlock` with an `ElectricCraftingMachineBlockEntity`, not in the blacklist tag
+  (empty by default — no data file in the jar). Of EI's single-block crafting families
+  that is the **electric** tier of bending machine, alloy smelter, canning machine,
+  composter and brewery; this port registers the electric canning machine, electric
+  composter and electric brewery, and those three families run (deviation 34 for the
+  other two).
+
+Every input is carryable at `11cd443` (checked before writing code): the shape is a pure
+runtime rule over block reads; the machine stack is a container slot read by item id and
+count; the tanks, recipe slots and buffer are slices 1–12's declarations on the controller
+block. No `blocked(<symbol>)` was needed; the hatch blocks, GUI shape/machine selection,
+upgrades/redstone/overdrive and the bending/alloy families are recorded deviations/gates
+below, not absent pin surfaces.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -640,6 +709,10 @@ GUI shape selection are recorded deviations below, not absent pin surfaces.
 | `block_entity_fluids` (54) | `declare_batch` | The steam tiers' one locked steam input tank (16 buckets); the electric tiers declare none (slice 12). |
 | `block_entity_energy` (142) | `declare_batch` | The electric tiers' LV 32,000 FE insert-only buffer; the steam tiers declare none (slice 12). |
 | `block_entity_tick` (17) | `BatchPart::block_entity_tick` | One multiplied tick: match the shape fresh (the index picks the coil tier), then the batch run at the transformed total (slice 12). |
+| `block_entity_container` (16) | `declare_array` | The processing array's two recipe inputs, two outputs and machine slot 4 on the controller (slice 13). |
+| `block_entity_fluids` (54) | `declare_array` | The array's 16,000 mB recipe-input and recipe-output tanks (slice 13). |
+| `block_entity_energy` (142) | `declare_array` | The array's LV 32,000 FE insert-only buffer (slice 13). |
+| `block_entity_tick` (17) | `ArrayPart::block_entity_tick` | One array tick: match the shape fresh, read the placed machine from slot 4, then the multiplied run at `processingArrayEU` 1.0 (slice 13). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -789,6 +862,19 @@ controllers' and casings' craft/assembler recipes are **not carried**: they name
 components, none of which this campaign's MI port registers; the creative tab is the
 entry point.
 
+Slice 13 adds the processing array and its two casing blocks the same way: furnace-template
+controller block data (so `facing` names the shape's rotation), iron-block-template casings,
+port-authored block models (casing cubes with the jar's `processing_array` front overlay as
+thin outer quads; the jar's two overlay files, **648 B, byte-identical** — MIT), blockstates,
+item models and definitions, the 26.3-shaped self-drop loot tables, creative-tab entries,
+lang keys, and both tag entries. The casing textures are the MI jar's own (clean stainless
+steel machine casing 836 B, stainless steel machine casing pipe 879 B — hashes verified
+against `Modern-Industrialization-2.5.12.jar`); the coil-free casing cubes use them on every
+face. The array's and casings' craft/assembler recipes are **not carried**: they name MI
+components (`robot_arm`, `digital_circuit`, `assembler`, `clean_stainless_steel_machine_casing`
+in MI's namespace), none of which this campaign's MI port registers; the creative tab is the
+entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -852,7 +938,14 @@ entry point.
 | **the macerators' batch cycles** (MI macerator rows, 2 EU × 100 / × 800) | **tested** (slice 12) — in game the electric macerator macerates 16 stone → 16 cobblestone for exactly 24,000 FE (batch 16) and the steam macerator 8 stone for exactly 1,200 mB of steam (batch 8), products out through the container capability. Unit-tested (`the_electric_macerator_batches_sixteen_stone_for_2400_eu`). The 13 plain deterministic vanilla rows are carried; tag-input and MI-material rows are **not carried** (deviation 32) |
 | **the batch machines' mis-shaped / unpowered controls** | **tested** (slice 12) — in game the steam furnace missing one fire-clay block spends no steam and smelts nothing over 45 ticks with 2,400 mB in its tank, then smelts its batch once completed; unit-tested (`a_misshaped_or_unpowered_batch_machine_spends_nothing`) |
 | **the batch blocks (four controllers) and the five casing/coil blocks** | **tested** (slice 12) — all four controllers placed, formed and broken into their own items (26.3 loot); the casings and coils are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for all four controllers |
-| processing array, electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
+| **the processing array's shapes** (four registered templates, depths 3/5/7/9: casing, centre pipe column, glass middle-row sides; machine caps 8/16/32/64) | **tested** (slice 13, `0.1.12` at `11cd443`) — the pure rule generates every registered shape (26/44/62/80 members) and matches a built shape per facing, glass variants counting; in game the documented small shape forms (controller readout `formed yes`, shape 0). Unit-tested (`the_array_shapes_are_the_jars_four_sizes`, `an_array_shape_matches_block_for_block_and_glass_variants_count`). Hatch blocks in the flagged layers are **not ported** (deviation 33) |
+| **the array running the canning family** (placed machine's recipe type; `processingArrayEU` 1.0) | **tested** (slice 13) — in game one electric canning machine in slot 4 fills one glass bottle from 350 mB of water for exactly 2,000 FE (parsed FE 2000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:water) x1`, the product taken out through the container capability); unit-tested at batch 8 too (`the_array_batches_canning_eight_machines_for_eight_times_the_eu`, `one_machine_in_the_arrays_slot_caps_the_batch_at_one`) |
+| **the array running the composter family** | **unit-tested** (slice 13) — the runtime runs a composter batch on the array's surface (`the_array_runs_a_composter_batch_on_the_same_surface`); no in-game array leg carries it (the in-game leg proves the canning family) |
+| **the array running the brewery family** | **unit-tested** (slice 13) — the runtime runs a brewery batch on the array's surface (`the_array_runs_a_brewery_batch_on_the_same_surface`); no in-game array leg carries it |
+| **the array's acceptance gate** (which machine blocks its slot takes) | **tested** (slice 13) — the electric canning machine, electric composter and electric brewery are accepted (`the_array_accepts_the_electric_crafting_machines_this_port_registers`, which also refuses steam tiers, panels, boilers, farmers, batch controllers and unknown ids); the bending machine and alloy smelter families are **gated** — not ported in this package (their items are MI's), so the gate returns no family for them (deviation 34). The jar's default blacklist tag is empty (no data file), so no blacklist blocks acceptance here |
+| **the array's mis-shaped / machineless controls** | **tested** (slice 13) — in game the array missing one top casing corner spends no FE, takes no inputs and runs nothing over 45 ticks with a canning machine in its slot, then forms and batches once completed (parsed `formed yes`); unit-tested (`a_misshaped_or_machineless_array_spends_nothing`) |
+| **the processing array block and its two casing blocks** | **tested** (slice 13) — the controller is placed, formed and broken into its own item (26.3 loot; the placed canning machine spills from slot 4 as the engine spills container slots, deviation 9's shape); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the array |
+| electric beacon, large configurable chest, machine chainer, universal transformer | **not ported** — multiblocks and the machine frameworks are later families |
 | tesla family (coil, lethal coil, tower, receiver, hatches, windings, particle generator) | **not ported** — needs the tesla network and a renderer |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -1041,11 +1134,50 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     those items are the parent port's registry, not this package's. The batch sizes are
     upstream's config defaults (8/8/16, coil tiers 16/32, EU 75%); the config file itself
     is not read.
+33. **The processing array declares its slots, tanks and buffer on the controller, not on
+    hatches in the shape** (slice 13): upstream's energy-input (front layer), item/fluid-input
+    (top row) and item/fluid-output (bottom row) hatches sit in the flagged casing positions
+    (`HatchFlags` in `ProcessingArrayBlockEntity`'s static builder), each with its own
+    inventory, tank or buffer, and its machine slot is a GUI slot. No hatch block exists in
+    this port, so the flagged layers must be casing blocks and the controller carries the
+    equivalent surface (2 recipe inputs, 2 outputs, the machine stack in slot 4; one locked
+    pair of 16-bucket recipe tanks; one LV 32,000 FE buffer) — the shape a player builds
+    differs by those hatch blocks, and a pipe or hopper connects to the controller. The
+    casing blocks are this package's own (`clean_stainless_steel_machine_casing`,
+    `stainless_steel_machine_casing_pipe`): upstream's are MI's. The active shape is
+    whichever registered template matches (the smallest first), not upstream's GUI
+    `ShapeSelection` (which also refuses a shrink below the placed count; here the placed
+    count is clamped to the matched shape's cap instead); the runtime generates every
+    registered size. Upgrades, the redstone control and overdrive are likewise not ported.
+34. **The array's accepted families are the ones this port registers** (slice 13): upstream's
+    slot accepts the electric tier of every `ElectricCraftingMachineBlockEntity` family —
+    bending machine, alloy smelter, canning machine, composter, brewery. This package
+    registers only the electric canning machine, electric composter and electric brewery,
+    so those three families run in the array and the bending machine and alloy smelter are
+    gated (`ArrayFamily::from_machine_id` answers `None` for them, as for every other
+    block): their recipes name MI plates/items this campaign's MI port does not register,
+    and the families themselves are not ported at all. The composter and brewery families
+    are proved at the runtime level only (coverage table); the in-game array leg carries
+    the canning family.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Changelog
 
+- **0.1.12 (slice 13, pin `11cd443`)**: the processing array — an electric multiplied
+  multiblock controller (`processing_array`) over the jar's four registered shapes
+  (depths 3/5/7/9, 26–80 members: clean stainless casing, centre pipe column, glass
+  middle-row sides) matched fresh in the runtime rule, two casing blocks in this package's
+  namespace, and a machine slot (slot 4) taking whole electric crafting machine items:
+  the placed machine's recipe type runs (canning, composter, brewery — the electric
+  families this port registers), the batch capped by the placed count clamped to the
+  shape's cap (8/16/32/64) at `processingArrayEU` 1.0. Proved in game: the small shape
+  forms (parsed `formed yes`), one canning machine fills one glass bottle from 350 mB of
+  water for exactly 2,000 FE (parsed FE 2000 → 0, batch 1) with the product out through
+  the container capability, and a mis-shaped control missing one casing corner spends and
+  runs nothing until completed. `SELFTEST=processing_array` inverts the product assertion
+  (`EXIT:1`); the farmer, large-furnace, waste, composter, brewery, extractor, honey and
+  distilled legs stay green in the same run.
 - **0.1.11 (slice 12, pin `11cd443`)**: the large furnace family — four batching
   multiblock controllers (`large_steam_furnace`, `large_electric_furnace`,
   `large_steam_macerator`, `large_electric_macerator`) over three-layer 3×3 shapes
@@ -1167,6 +1299,47 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.12 (the processing array, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the array runtime tests and no implementation | compile failed, exit 101, 71 errors (`ArrayFamily`/`array_shape`/`ArrayMachine` not found) (`processingarray-0.1.12/sdk-test-red.log`); the glue declaration test red the same way before `declare_array` (4 errors, `sdk-test-red-glue.log`) |
+| tests | `build-slot.sh run --step test -- cargo test --offline` | **154 passed** (was 145), 0 failed, exit 0 (`processingarray-0.1.12/sdk-test-final.log`, rerun on the final tree after the respawn: the prior green run predated the clippy collapse fix and the fmt apply) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`processingarray-0.1.12/sdk-clippy-final-rerun.log`, rerun on the final tree; the first run's `collapsible_if` is `sdk-clippy.log`) |
+| format | `cargo fmt --check` (forwarded; fixes applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.11) | exit 0 (`processingarray-0.1.12/sdk-fmt-final.log`, `sdk-fmt-apply.log`) |
+| generated tables | `tools/gen_furnace_recipes.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (67 furnace rows; 279 brewery; 122 compost; seven casing plates) (`processingarray-0.1.12/sdk-generators-final.log`) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice by the first agent and once more after the respawn | **248,607 B**, SHA-256 `c1899e18…96fa`, 288 entries, no packed `Cargo.lock`; the respawn build is `cmp`-identical to the delivered `.hmod` at the port root (`processingarray-0.1.12/sdk-build1.log`, `sdk-build2.log`, `sdk-build3-rerun.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.12 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`processingarray-0.1.12/sdk-check-fits-final.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`processingarray-0.1.12/sdk-fits-final.log`; the first agent's fits attempts failed on a missing file path, `sdk-check-fits.log`, and the leg was rerun after the respawn) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **34** recipe/loot files, every one in the 26.3 dialect, exit 0 (`processingarray-0.1.12/sdk-dialect-final.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-5f549462dd28` (`processingarray-0.1.12/launcher-build-final.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.11; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`processingarray-0.1.12/e2e-0.1.12-default-final.log`); the farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the array |
+| counterfactual | `SELFTEST=processing_array tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the processing array filled one glass bottle from 350 mB of water for exactly 2000 FE, so the assertion is alive` + `EXIT:1` (`processingarray-0.1.12/e2e-0.1.12-selftest-processing_array.log`) |
+
+Array lines quoted from `e2e-0.1.12-default-final.log`:
+
+```
+  mis-shaped processing array after 45 ticks: … 2000/32000 FE (200 EU), formed no, shape -, machine extended_industrialization:electric_canning_machine x1, batch 0, in: 350 mB of minecraft:water, …, slots [0=minecraft:glass_bottle x1, …, 4=extended_industrialization:electric_canning_machine x1], …
+  the mis-shaped control spent nothing, took nothing and ran nothing
+  completed processing array: … 1040/32000 FE (104 EU), formed yes, shape 0, machine extended_industrialization:electric_canning_machine x1, batch 1, …, progress 480/1000, 80 FE/t, …, active extended_industrialization:canning_machine/filling/minecraft/water_bottle, …
+  after the processing-array batch: … 0/32000 FE (0 EU), formed yes, shape 0, …, batch 1, …, slots […, 2=minecraft:potion(minecraft:water) x1, …], …
+  one batch cycle's FE spent to 0 and 1 water bottle out (parsed FE 2000 -> 0, batch 1, slot 2 = minecraft:potion(minecraft:water) x1)
+  processing array after the product was taken out: … slots […, 2=empty, …], …
+  break processing_array at 52,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_canning_machine":1,"extended_industrialization:processing_array":1},…,"ticks":35}
+```
+
+Two red legs, both harness defects, kept: the first default run read
+`formed no` on the completed shape (`processingarray-0.1.12/e2e-0.1.12-default-red-pipe.log`,
+FAIL + EXIT:1) — the scenario put the centre pipe casing at the controller's own cell
+(52,104,14) instead of the back centre position (52,104,12) the south-facing rotation
+maps template `(0,0,2)` to, so the shape legitimately never formed; one `setblock` in
+`tools/e2e.sh` fixed it and the rerun is green (the runtime shape rule was unit-green
+throughout). One earlier invocation error (`sdk-e2e-cwd-error.log`, EXIT:127) ran
+`tools/e2e.sh` from the campaign root instead of the port dir, so the script path did
+not resolve; no game leg ran. The leg is `--headless`; no screenshot exists, and every
+claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.11 (the large furnace family, pin `11cd443`)
 
@@ -1666,25 +1839,18 @@ port's own counter.
 
 ## Next slice
 
-**The processing array** (`extended_industrialization:processing_array`,
-`EIMachines.java:140-143`), from the coverage table's remaining multiblock families — the
-farmers built the fresh-match shape framework and slice 12 its recipe-bearing multiplied
-tick; the array is the electric half's other reuse: a `BasicMultiblockMachineBlockEntity`
-whose interface block takes whole machine blocks and runs their recipes in batches limited
-by its size and the machines placed into it (`ProcessingArrayBlockEntity.registerReiShapes`,
-two registered shapes, guide: "the size of batches the Processing Array can run is limited
-by its size and the amount of machines placed into it", EU multiplier config
-`processingArrayEU` 1.0). Why it fits next: the shape matcher and the multiplied tick both
-exist now, and its recipe families are the single-block machines this package already runs
-(canning recipes at LV rates). First step: jar inventory from tag `1.16.5-1.21.1` (both
-registered shapes, the interface hatch's flags and machine-block placement rule, the batch
-limit formula), confirming each surface at the pin and naming any absent part
-`blocked(<symbol>)` per part before writing code — the array binds to *machine blocks*, so
-the inventory must say which of this port's machine blocks its interface accepts and gate
-the rest. The in-game assertion, in the same e2e leg: build the documented (small) shape,
-assert it forms (controller readout parsed `formed yes`), place a canning machine in the
-interface, run one batch on exactly one cycle's FE, assert the store spent to 0 and the
-products out through the container capability (parsed slot counts); a mis-shaped control
-(one layer block removed) does not form and runs nothing; `SELFTEST=processing_array`
-inverts the product assertion to `FAIL`/`EXIT:1`. Behind it: the electric beacon, the
-machine chainer and the tesla family.
+**The electric beacon**, from the coverage table's remaining families (the recorded order
+after the processing array: electric beacon, then the machine chainer, then the tesla
+family). Why it fits next: it is the `machines` tier's remaining electric single-family
+block on frameworks this package already runs — an LV buffer and tick, a block-read
+neighbourhood rule and a parsed readout — and it needs no recipe table, no shape matcher
+and no new fluid. First step: jar inventory from tag `1.16.5-1.21.1` (the block's
+registration in `EIMachines.java`, its tanks/slots/buffer or lack of them, its tick rule,
+its range/target rule and EU cost, its blockstate/model/loot and overlays), confirming
+each surface at the pin and naming any absent part `blocked(<symbol>)` per part before
+writing code. The in-game assertion, in the same e2e leg: place the documented block,
+run exactly one cycle's FE through it, assert the store spent to 0 (parsed) and the
+effect the inventory names read back through `ctl` (the target's parsed state/effect,
+not the absence of an error); an unpowered/mis-aimed control the inventory defines
+spends nothing and applies nothing; `SELFTEST=beacon` inverts the effect assertion to
+`FAIL`/`EXIT:1`. Behind it: the machine chainer and the tesla family.

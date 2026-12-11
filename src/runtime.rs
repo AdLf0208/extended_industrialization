@@ -7422,6 +7422,788 @@ impl BatchMachine {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The processing array (slice 13)
+// ---------------------------------------------------------------------------
+
+/// The processing array's block id (`EIMachines.java:140`).
+pub const ARRAY_MACHINE_ID: &str = "extended_industrialization:processing_array";
+/// The casing the array's shape is built from, in this package's namespace (upstream's is MI's
+/// `clean_stainless_steel_machine_casing`; a package may only own its namespace, slice 11).
+pub const ARRAY_CASING_ID: &str = "extended_industrialization:clean_stainless_steel_machine_casing";
+/// The pipe casing at the shape's centre column, likewise in this package's namespace
+/// (upstream MI's `stainless_steel_machine_casing_pipe`).
+pub const ARRAY_PIPE_ID: &str = "extended_industrialization:stainless_steel_machine_casing_pipe";
+/// The registered shapes (`ProcessingArrayBlockEntity` `SPLIT`): depths 3, 5, 7, 9.
+pub const ARRAY_SHAPE_COUNT: usize = 4;
+/// The EU percentage the array registers by default (`EIConfig.batchingMachines`
+/// `processingArrayEU` returns 1): a batch costs the full multiplied recipe EU.
+pub const ARRAY_EU_PERCENT: f32 = 1.0;
+
+/// The array's EU transformer at its default percentage: the recipe's EU (a tick, or the run's
+/// total) times the run's batch multiplier times 1.0, truncated to a long, as upstream casts.
+pub fn array_transform(eu: i64, multiplier: u32) -> i64 {
+    (eu as f32 * multiplier as f32 * ARRAY_EU_PERCENT) as i64
+}
+
+/// How many machines a shape's slot stacks at most (`getMachineStackSize`: 8 * 2^index).
+pub const fn array_machine_cap(shape_index: usize) -> u32 {
+    match shape_index {
+        0 => 8,
+        1 => 16,
+        2 => 32,
+        _ => 64,
+    }
+}
+
+/// A shape's depth in blocks (`size` starts at 3 and grows by 2 a tier).
+pub const fn array_shape_depth(shape_index: usize) -> i32 {
+    3 + 2 * shape_index as i32
+}
+
+/// A machine family the array's slot accepts, by the block that was placed in it
+/// (`ProcessingArrayMachineSlot.isMachine`: a `MachineBlock` whose block entity is an
+/// `ElectricCraftingMachineBlockEntity`, item not in the (empty by default)
+/// `processing_array_blacklist` tag). Of this port's blocks that is the electric canning
+/// machine, the electric composter and the electric brewery; the array runs the placed
+/// machine's recipe type (`ProcessingArrayBlockEntity.getRecipeType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayFamily {
+    /// `electric_canning_machine`: the canning recipe type.
+    Canning,
+    /// `electric_composter`: the composter recipe type.
+    Composter,
+    /// `electric_brewery`: the brewery recipe type.
+    Brewery,
+}
+
+impl ArrayFamily {
+    /// Every accepted family, in the slot's terms.
+    pub const ALL: [Self; 3] = [Self::Canning, Self::Composter, Self::Brewery];
+
+    /// The family a placed machine block belongs to, if the array accepts it.
+    pub fn from_machine_id(id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|family| family.machine_id() == id)
+    }
+
+    /// The accepted machine block's id (this port registers only the electric tier of each
+    /// family, which is the tier whose block entity is electric crafting upstream).
+    pub const fn machine_id(self) -> &'static str {
+        match self {
+            Self::Canning => MACHINE_ID,
+            Self::Composter => "extended_industrialization:electric_composter",
+            Self::Brewery => "extended_industrialization:electric_brewery",
+        }
+    }
+
+    /// The recipe type the placed machine carries (`getMachine(...).recipeType()`).
+    pub const fn recipe_type_id(self) -> &'static str {
+        match self {
+            Self::Canning => "extended_industrialization:canning_machine",
+            Self::Composter => "extended_industrialization:composter",
+            Self::Brewery => "extended_industrialization:brewery",
+        }
+    }
+}
+
+/// What one position of an array shape must hold (`ProcessingArrayBlockEntity`'s static
+/// builder): clean stainless casing, pipe casing down the centre (`x == 0, y == 0`), or a
+/// glass block at the middle row's sides (`x != 0, y == 0`). Hatch flags upstream sit on the
+/// casing positions (front ENERGY_INPUT, top ITEM+FLUID_INPUT, bottom ITEM+FLUID_OUTPUT);
+/// this port matches casing there and carries the equivalent slots, tanks and buffer on the
+/// controller, as the farmers and batch machines do (see `notes.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayBlock {
+    /// The clean stainless steel machine casing of this package.
+    Casing,
+    /// The stainless steel machine casing pipe of this package, the centre column.
+    Pipe,
+    /// A glass block (`PredicateSimpleMember` on the common `glass_blocks` tag, glass itself
+    /// as its fallback): the vanilla glass blocks count.
+    Glass,
+}
+
+/// One block of an array shape, at its template offset from the controller (template
+/// coordinates: x -1..=1, y -1..=1, z 0..depth-1, the controller `(0, 0, 0)` removed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayMember {
+    /// The template offset `(x, y, z)`.
+    pub offset: [i32; 3],
+    /// What must stand there.
+    pub block: ArrayBlock,
+}
+
+/// Whether a vanilla glass block can fill a shape's glass position.
+pub fn is_array_glass(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:glass"
+            | "minecraft:tinted_glass"
+            | "minecraft:white_stained_glass"
+            | "minecraft:orange_stained_glass"
+            | "minecraft:magenta_stained_glass"
+            | "minecraft:light_blue_stained_glass"
+            | "minecraft:yellow_stained_glass"
+            | "minecraft:lime_stained_glass"
+            | "minecraft:pink_stained_glass"
+            | "minecraft:gray_stained_glass"
+            | "minecraft:light_gray_stained_glass"
+            | "minecraft:cyan_stained_glass"
+            | "minecraft:purple_stained_glass"
+            | "minecraft:blue_stained_glass"
+            | "minecraft:brown_stained_glass"
+            | "minecraft:green_stained_glass"
+            | "minecraft:red_stained_glass"
+            | "minecraft:black_stained_glass"
+    )
+}
+
+/// An array shape's template (`ProcessingArrayBlockEntity`'s static builder): for each depth
+/// layer, casing everywhere except the centre pipe column and the glass middle-row sides.
+pub fn array_shape(shape_index: usize) -> Vec<ArrayMember> {
+    let depth = array_shape_depth(shape_index);
+    let mut members = Vec::new();
+    for z in 0..depth {
+        for x in -1..=1 {
+            for y in -1..=1 {
+                if x == 0 && y == 0 && z == 0 {
+                    continue;
+                }
+                let block = if x == 0 && y == 0 {
+                    ArrayBlock::Pipe
+                } else if y == 0 {
+                    ArrayBlock::Glass
+                } else {
+                    ArrayBlock::Casing
+                };
+                members.push(ArrayMember {
+                    offset: [x, y, z],
+                    block,
+                });
+            }
+        }
+    }
+    members
+}
+
+/// Whether the blocks `block_at` reports complete one array shape (MI's `ShapeMatcher`
+/// rotation, the farmers' rule).
+pub fn array_shape_matches(
+    shape_index: usize,
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> bool {
+    array_shape(shape_index).into_iter().all(|member| {
+        let pos = farmer_to_world(controller, facing, member.offset);
+        let got = block_at(pos);
+        match member.block {
+            ArrayBlock::Casing => got.as_deref() == Some(ARRAY_CASING_ID),
+            ArrayBlock::Pipe => got.as_deref() == Some(ARRAY_PIPE_ID),
+            ArrayBlock::Glass => got.as_deref().is_some_and(is_array_glass),
+        }
+    })
+}
+
+/// The index of the first registered shape `block_at` completes, if any (the smallest first,
+/// as the GUI's shape selection would find it).
+pub fn array_formed_shape(
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> Option<usize> {
+    (0..ARRAY_SHAPE_COUNT).find(|&index| array_shape_matches(index, facing, controller, block_at))
+}
+
+/// One recipe of any accepted family, seen alike: the multiplied tick computes its stages
+/// over the same four lists (items and fluids, in and out) for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArrayRecipeRef {
+    Canning(&'static CanningRecipe),
+    Composter(ComposterRecipeRef),
+    Brewery(&'static BreweryRecipe),
+}
+
+impl ArrayRecipeRef {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Canning(recipe) => recipe.id,
+            Self::Composter(recipe) => recipe.id(),
+            Self::Brewery(recipe) => recipe.id,
+        }
+    }
+
+    fn eu(self) -> i32 {
+        match self {
+            Self::Canning(recipe) => recipe.eu,
+            Self::Composter(recipe) => recipe.eu(),
+            Self::Brewery(_) => BREWERY_EU,
+        }
+    }
+
+    /// One single run's EU before the multiplier and percentage.
+    fn total_eu(self) -> i64 {
+        match self {
+            Self::Canning(recipe) => recipe.total_eu(),
+            Self::Composter(recipe) => recipe.total_eu(),
+            Self::Brewery(recipe) => recipe.total_eu(),
+        }
+    }
+
+    /// `calculateItemInputRecipeMultiplier`: the placed inputs divided by one run's amount,
+    /// over every item input, capped at the placed machines' count.
+    fn item_input_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+        let mut multiplier = max_multiplier;
+        for (item, amount) in self.item_inputs() {
+            multiplier = multiplier.min(ports.count(&item) / amount.max(1));
+        }
+        multiplier
+    }
+
+    /// Every item output of `multiplier` runs fits in the output slots.
+    fn item_output_fits(self, ports: &dyn Ports, multiplier: u32) -> bool {
+        self.item_outputs().into_iter().all(|(item, amount)| {
+            let wanted = amount.saturating_mul(multiplier);
+            ports.room(&item, wanted) >= wanted
+        })
+    }
+
+    /// `calculateItemOutputRecipeMultiplier`: the largest batch (from 1) whose outputs fit.
+    fn item_output_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+        let mut multiplier = 1u32;
+        let mut maximum = max_multiplier;
+        while multiplier < maximum {
+            let middle = (multiplier + maximum).div_ceil(2);
+            if self.item_output_fits(ports, middle) {
+                multiplier = middle;
+            } else {
+                maximum = middle - 1;
+            }
+        }
+        multiplier
+    }
+
+    /// `calculateFluidInputRecipeMultiplier`: the input tank's millibuckets divided by one
+    /// run's take, over every fluid input (the cap itself when the recipe takes none).
+    fn fluid_input_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+        let mut multiplier = max_multiplier;
+        for (fluid, amount) in self.fluid_inputs() {
+            multiplier = multiplier.min((ports.fluid(INPUT_TANK, fluid) / amount.max(1)) as u32);
+        }
+        multiplier
+    }
+
+    /// `calculateFluidOutputRecipeMultiplier`: the output tank's room divided by one run's
+    /// give (the cap itself when the recipe gives no fluid).
+    fn fluid_output_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+        let mut multiplier = max_multiplier;
+        for (fluid, amount) in self.fluid_outputs() {
+            let room = ports.fluid_room(OUTPUT_TANK, fluid, i32::MAX);
+            multiplier = multiplier.min((room / amount.max(1)) as u32);
+        }
+        multiplier
+    }
+
+    /// `MultipliedCrafterComponent.calculateMultiplier`: any stage at or below 1 yields a
+    /// single run; otherwise the item and fluid stage minima, capped by the machines placed.
+    fn calculate_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+        if max_multiplier <= 1 {
+            return 1;
+        }
+        let item_input = self.item_input_multiplier(ports, max_multiplier);
+        if item_input <= 1 {
+            return 1;
+        }
+        let item_output = self.item_output_multiplier(ports, max_multiplier);
+        if item_output <= 1 {
+            return 1;
+        }
+        let fluid_input = self.fluid_input_multiplier(ports, max_multiplier);
+        if fluid_input <= 1 {
+            return 1;
+        }
+        let fluid_output = self.fluid_output_multiplier(ports, max_multiplier);
+        if fluid_output <= 1 {
+            return 1;
+        }
+        item_input
+            .min(item_output)
+            .min(fluid_input.min(fluid_output))
+    }
+
+    /// Whether `multiplier` runs can start (`canStartRecipe` at that batch): every input
+    /// multiplied is present and every output multiplied has room.
+    fn can_start_at(self, ports: &dyn Ports, multiplier: u32) -> bool {
+        self.item_inputs()
+            .into_iter()
+            .all(|(item, amount)| ports.count(&item) >= amount.saturating_mul(multiplier))
+            && self.fluid_inputs().into_iter().all(|(fluid, amount)| {
+                ports.fluid(INPUT_TANK, fluid) >= amount.saturating_mul(multiplier as i32)
+            })
+            && self.item_output_fits(ports, multiplier)
+            && self.fluid_outputs().into_iter().all(|(fluid, amount)| {
+                ports.fluid_room(OUTPUT_TANK, fluid, amount.saturating_mul(multiplier as i32))
+                    >= amount.saturating_mul(multiplier as i32)
+            })
+    }
+
+    /// Takes `multiplier` runs' inputs at the start.
+    fn take_inputs(self, ports: &mut dyn Ports, multiplier: u32) {
+        for (item, amount) in self.item_inputs() {
+            ports.take(&item, amount.saturating_mul(multiplier));
+        }
+        for (fluid, amount) in self.fluid_inputs() {
+            ports.take_fluid(INPUT_TANK, fluid, amount.saturating_mul(multiplier as i32));
+        }
+    }
+
+    /// Gives `multiplier` runs' outputs at the end.
+    fn apply_outputs(self, ports: &mut dyn Ports, multiplier: u32) {
+        for (item, amount) in self.item_outputs() {
+            let leftover = ports.put(&item, amount.saturating_mul(multiplier));
+            debug_assert_eq!(leftover, 0, "a batch item output without room is lost");
+        }
+        for (fluid, amount) in self.fluid_outputs() {
+            let leftover =
+                ports.put_fluid(OUTPUT_TANK, fluid, amount.saturating_mul(multiplier as i32));
+            debug_assert_eq!(leftover, 0, "a batch fluid output without room is lost");
+        }
+    }
+
+    /// One run's item inputs as `(item, amount)` pairs.
+    fn item_inputs(self) -> Vec<(ItemSpec, u32)> {
+        match self {
+            Self::Canning(recipe) => recipe
+                .item_inputs
+                .iter()
+                .map(|input| (input.item, input.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Manager(recipe)) => recipe
+                .item_inputs
+                .iter()
+                .map(|input| (input.item, input.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Generated(row)) => {
+                vec![(ItemSpec::plain(row.item), row.amount)]
+            }
+            Self::Brewery(recipe) => vec![
+                (recipe.input, BREWERY_INPUT_COUNT),
+                (ItemSpec::plain(recipe.reagent), 1),
+            ],
+        }
+    }
+
+    /// One run's item outputs as `(item, amount)` pairs.
+    fn item_outputs(self) -> Vec<(ItemSpec, u32)> {
+        match self {
+            Self::Canning(recipe) => recipe
+                .item_outputs
+                .iter()
+                .map(|output| (output.item, output.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Manager(recipe)) => recipe
+                .item_outputs
+                .iter()
+                .map(|output| (output.item, output.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Generated(_)) => {
+                vec![(ItemSpec::plain(BONE_MEAL), 2)]
+            }
+            Self::Brewery(recipe) => vec![(recipe.output, BREWERY_OUTPUT_COUNT)],
+        }
+    }
+
+    /// One run's fluid inputs as `(fluid, millibuckets)` pairs.
+    fn fluid_inputs(self) -> Vec<(&'static str, i32)> {
+        match self {
+            Self::Canning(recipe) => recipe
+                .fluid_inputs
+                .iter()
+                .map(|input| (input.fluid, input.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Manager(recipe)) => recipe
+                .fluid_inputs
+                .iter()
+                .map(|input| (input.fluid, input.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Generated(_)) => Vec::new(),
+            Self::Brewery(_) => vec![(BLAZING_ESSENCE, BREWERY_ESSENCE_MB)],
+        }
+    }
+
+    /// One run's fluid outputs as `(fluid, millibuckets)` pairs.
+    fn fluid_outputs(self) -> Vec<(&'static str, i32)> {
+        match self {
+            Self::Canning(recipe) => recipe
+                .fluid_outputs
+                .iter()
+                .map(|output| (output.fluid, output.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Manager(recipe)) => recipe
+                .fluid_outputs
+                .iter()
+                .map(|output| (output.fluid, output.amount))
+                .collect(),
+            Self::Composter(ComposterRecipeRef::Generated(_)) | Self::Brewery(_) => Vec::new(),
+        }
+    }
+}
+
+/// The recipe of `family` with this id, if its table still holds it.
+fn array_recipe_ref(family: ArrayFamily, id: &str) -> Option<ArrayRecipeRef> {
+    match family {
+        ArrayFamily::Canning => RECIPES
+            .iter()
+            .find(|recipe| recipe.id == id)
+            .map(ArrayRecipeRef::Canning),
+        ArrayFamily::Composter => composter_recipe_ref(id).map(ArrayRecipeRef::Composter),
+        ArrayFamily::Brewery => GENERATED_BREWERY
+            .iter()
+            .find(|recipe| recipe.id == id)
+            .map(ArrayRecipeRef::Brewery),
+    }
+}
+
+/// The recipe of `family` with this id, if its table still holds it.
+pub fn array_recipe_id(family: ArrayFamily, id: &str) -> Option<&'static str> {
+    array_recipe_ref(family, id).map(|recipe| recipe.id())
+}
+
+/// The first recipe of `family` that can start at some batch no larger than the machines
+/// placed, with that batch (`MultipliedCrafterComponent.tryStartRecipe`'s search).
+fn array_candidate(
+    family: ArrayFamily,
+    ports: &dyn Ports,
+    max_multiplier: u32,
+) -> Option<(ArrayRecipeRef, u32)> {
+    let try_recipe = |recipe: ArrayRecipeRef| {
+        let multiplier = recipe.calculate_multiplier(ports, max_multiplier);
+        recipe
+            .can_start_at(ports, multiplier)
+            .then_some((recipe, multiplier))
+    };
+    match family {
+        ArrayFamily::Canning => RECIPES
+            .iter()
+            .filter(|recipe| recipe.eu <= MAX_EU)
+            .find_map(|recipe| try_recipe(ArrayRecipeRef::Canning(recipe))),
+        ArrayFamily::Composter => {
+            let manager =
+                ArrayRecipeRef::Composter(ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE));
+            if manager.eu() <= MAX_EU
+                && let Some(found) = try_recipe(manager)
+            {
+                return Some(found);
+            }
+            GENERATED_COMPOST.iter().find_map(|row| {
+                try_recipe(ArrayRecipeRef::Composter(ComposterRecipeRef::Generated(
+                    row,
+                )))
+            })
+        }
+        ArrayFamily::Brewery => GENERATED_BREWERY
+            .iter()
+            .filter(|_| BREWERY_EU <= MAX_EU)
+            .find_map(|recipe| try_recipe(ArrayRecipeRef::Brewery(recipe))),
+    }
+}
+
+/// `getRecipeMaxEu` under the array's transformer: the LV base and recipe rates and the
+/// ceiling all pass through the multiplier at 100%.
+pub fn array_recipe_max_eu(recipe_eu: i32, total_eu: i64, efficiency: i32, multiplier: u32) -> i64 {
+    let base = array_transform(i64::from(BASE_EU), multiplier)
+        .max(array_transform(i64::from(recipe_eu), multiplier));
+    let overclocked = base + i64::from(efficiency) * total_eu / OVERCLOCK_DIVISOR;
+    total_eu.min(overclocked.min(array_transform(i64::from(MAX_EU), multiplier)))
+}
+
+/// `getRecipeMaxEfficiencyTicks` under the array's transformer.
+pub fn array_max_efficiency_ticks(recipe_eu: i32, total_eu: i64, multiplier: u32) -> i32 {
+    let target = total_eu.min(array_transform(i64::from(MAX_EU), multiplier));
+    if array_recipe_max_eu(recipe_eu, total_eu, 0, multiplier) >= target {
+        return 0;
+    }
+    let base = array_transform(i64::from(BASE_EU), multiplier)
+        .max(array_transform(i64::from(recipe_eu), multiplier));
+    let product = (target - base) * OVERCLOCK_DIVISOR;
+    let ticks = (product + total_eu - 1) / total_eu.max(1);
+    i32::try_from(ticks).unwrap_or(i32::MAX)
+}
+
+/// What an array saves, so a reload resumes the run (the multiplier upstream saves as
+/// `recipeMultiplier`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ArraySaved {
+    /// Stored FE.
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all (transformed).
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// The active run's batch multiplier.
+    pub multiplier: u32,
+}
+
+/// What `/extended_industrialization info` prints for an array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayStatus {
+    /// Stored FE.
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// The active run's batch multiplier.
+    pub multiplier: u32,
+    /// Progress through the active run, in thousandths.
+    pub progress_permille: u16,
+}
+
+/// What one array tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ArrayTick {
+    /// EU the tick consumed from the buffer.
+    pub energy_used_eu: i64,
+    /// The recipe that finished this tick, if one did.
+    pub crafted: Option<&'static str>,
+    /// Whether the machine ran this tick.
+    pub active: bool,
+}
+
+/// The processing array's state: its FE buffer, the run in progress with its multiplier, and
+/// the overclock ticks. The family it runs is whatever machine block stands in its slot
+/// (passed each tick), the slots and tanks belong to the block entity, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ArrayMachine {
+    /// Stored FE (the block entity's saved `energy`).
+    pub energy: i32,
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id; a warm machine stays locked to it.
+    pub active: Option<&'static str>,
+    /// The active run's batch multiplier.
+    pub multiplier: u32,
+}
+
+impl ArrayMachine {
+    /// A fresh array with an empty buffer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The array a saved compound describes, for the family standing in its slot now; a
+    /// recipe that family's table no longer holds (or no machine at all) resets the run,
+    /// as upstream resets `usedEnergy` for a lost recipe.
+    pub fn from_saved(saved: &ArraySaved, family: Option<ArrayFamily>) -> Self {
+        let active = saved
+            .active
+            .and_then(|id| family.and_then(|family| array_recipe_id(family, id)));
+        let (used_eu, recipe_energy, recipe_max_eu, multiplier) = match active {
+            Some(_) => (
+                saved.used_eu.max(0),
+                saved.recipe_energy.max(0),
+                saved.recipe_max_eu.max(0),
+                saved.multiplier.max(1),
+            ),
+            // Keep the last finished run's multiplier for the readout; the next start
+            // always recalculates it from the machines placed and inputs present.
+            None => (0, 0, 0, saved.multiplier),
+        };
+        Self {
+            energy: saved.energy.clamp(0, CAPACITY_FE),
+            used_eu,
+            recipe_energy,
+            recipe_max_eu,
+            efficiency: saved.efficiency.max(0),
+            max_efficiency: saved.max_efficiency.max(0),
+            active,
+            multiplier,
+        }
+    }
+
+    /// What to save.
+    pub fn saved(&self) -> ArraySaved {
+        ArraySaved {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            multiplier: self.multiplier,
+        }
+    }
+
+    /// Takes up to `amount` FE into the buffer, answering how many it took.
+    pub fn insert_fe(&mut self, amount: i32) -> i32 {
+        let taken = amount.clamp(0, CAPACITY_FE - self.energy);
+        self.energy += taken;
+        taken
+    }
+
+    /// Decay the overclock ticks and forget a finished run, as an unformed or machineless
+    /// array's tick does.
+    fn decay(&mut self) {
+        if self.efficiency > 0 {
+            self.efficiency -= 1;
+        }
+        if self.efficiency == 0 && self.used_eu == 0 {
+            self.active = None;
+        }
+    }
+
+    /// What the info command prints.
+    pub fn status(&self) -> ArrayStatus {
+        let progress = if self.recipe_energy > 0 {
+            (self.used_eu * 1_000 / self.recipe_energy).clamp(0, 1_000)
+        } else {
+            0
+        };
+        ArrayStatus {
+            energy: self.energy,
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            multiplier: self.multiplier,
+            progress_permille: u16::try_from(progress).unwrap_or(0),
+        }
+    }
+
+    /// One server tick (`AbstractMultipliedCraftingMultiblockBlockEntity.tick`): with no
+    /// matched shape, or no machine in the slot, nothing is spent and the efficiency ticks
+    /// decay; formed with a machine placed, a run starts when the buffer holds at least
+    /// 1 EU under the placed machine's recipe type, takes the batch's inputs at once, and
+    /// finishes that many outputs at the transformed total — the batch capped by the shape's
+    /// machine stack and by the count actually placed (`getMaxMultiplier`).
+    pub fn tick(
+        &mut self,
+        ports: &mut dyn Ports,
+        formed_shape: Option<usize>,
+        machine: Option<(ArrayFamily, u32)>,
+    ) -> ArrayTick {
+        let Some(shape_index) = formed_shape else {
+            self.decay();
+            return ArrayTick::default();
+        };
+        let Some((family, placed)) = machine.filter(|(_, count)| *count > 0) else {
+            self.decay();
+            return ArrayTick::default();
+        };
+        let max_multiplier = array_machine_cap(shape_index).min(placed);
+        let mut started = false;
+
+        // START.
+        if self.used_eu == 0 && self.energy >= FE_PER_EU {
+            let locked = if self.efficiency > 0 {
+                self.active.and_then(|id| array_recipe_ref(family, id))
+            } else {
+                None
+            };
+            let candidate = locked
+                .and_then(|recipe| {
+                    let multiplier = recipe.calculate_multiplier(ports, max_multiplier);
+                    recipe
+                        .can_start_at(ports, multiplier)
+                        .then_some((recipe, multiplier))
+                })
+                .or_else(|| array_candidate(family, ports, max_multiplier));
+            if let Some((found, multiplier)) = candidate {
+                let total = array_transform(found.total_eu(), multiplier);
+                if self.active != Some(found.id()) || self.efficiency == 0 {
+                    self.max_efficiency = array_max_efficiency_ticks(found.eu(), total, multiplier);
+                    self.efficiency = self.efficiency.min(self.max_efficiency);
+                }
+                found.take_inputs(ports, multiplier);
+                self.active = Some(found.id());
+                self.used_eu = 0;
+                self.multiplier = multiplier;
+                self.recipe_energy = total;
+                self.recipe_max_eu =
+                    array_recipe_max_eu(found.eu(), total, self.efficiency, multiplier);
+                started = true;
+            }
+        }
+
+        // PROCESS.
+        let mut energy_used_eu = 0;
+        let mut finished = false;
+        let mut crafted = None;
+        if let Some(found) = self.active.and_then(|id| array_recipe_ref(family, id)) {
+            self.recipe_max_eu = array_recipe_max_eu(
+                found.eu(),
+                self.recipe_energy,
+                self.efficiency,
+                self.multiplier,
+            );
+            if self.used_eu > 0 || started {
+                let needed_eu = (self.recipe_energy - self.used_eu)
+                    .max(0)
+                    .min(self.recipe_max_eu);
+                let moved_eu = (needed_eu * i64::from(FE_PER_EU)).min(i64::from(self.energy))
+                    / i64::from(FE_PER_EU);
+                self.energy -= i32::try_from(moved_eu * i64::from(FE_PER_EU)).unwrap_or(0);
+                self.used_eu += moved_eu;
+                energy_used_eu = moved_eu;
+                if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
+                    found.apply_outputs(ports, self.multiplier);
+                    self.used_eu = 0;
+                    finished = true;
+                    crafted = Some(found.id());
+                }
+            }
+        }
+        let active = energy_used_eu > 0;
+
+        // EFFICIENCY.
+        if finished {
+            if self.efficiency < self.max_efficiency {
+                self.efficiency += 1;
+            }
+        } else if energy_used_eu < self.recipe_max_eu && self.efficiency > 0 {
+            self.efficiency -= 1;
+        }
+        if self.efficiency == 0 && self.used_eu == 0 {
+            self.active = None;
+        }
+
+        ArrayTick {
+            energy_used_eu,
+            crafted,
+            active,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10500,5 +11282,352 @@ mod tests {
         assert!(!Canning::is_machine(
             "extended_industrialization:electric_bending_machine"
         ));
+    }
+
+    // -- The processing array (slice 13) ------------------------------------
+
+    #[test]
+    fn the_array_shapes_are_the_jars_four_sizes() {
+        // `ProcessingArrayBlockEntity` static shapes: depth 3, 5, 7, 9 (size += 2),
+        // machine caps 8, 16, 32, 64 (`BASE_MACHINES 8 * MULT_MACHINES 2^i`), the
+        // controller (0,0,0) removed: members per shape are depth*9 - 1.
+        for (index, (members, cap)) in [(26usize, 8u32), (44, 16), (62, 32), (80, 64)]
+            .into_iter()
+            .enumerate()
+        {
+            let shape = array_shape(index);
+            assert_eq!(shape.len(), members, "shape {index}");
+            assert_eq!(array_machine_cap(index), cap, "shape {index}");
+            assert!(shape.iter().all(|m| m.offset != [0, 0, 0]));
+        }
+        let small = array_shape(0);
+        // The centre column behind the controller is pipe casing (the shape's centre).
+        for z in 1..=2 {
+            assert_eq!(
+                small
+                    .iter()
+                    .find(|m| m.offset == [0, 0, z])
+                    .map(|m| m.block),
+                Some(ArrayBlock::Pipe),
+                "centre z={z}"
+            );
+        }
+        // The middle row's sides are glass (`x != 0 && y == 0`, every z): 2 per layer.
+        assert_eq!(
+            small
+                .iter()
+                .filter(|m| m.block == ArrayBlock::Glass)
+                .count(),
+            6
+        );
+        assert_eq!(
+            small
+                .iter()
+                .find(|m| m.offset == [1, 0, 0])
+                .map(|m| m.block),
+            Some(ArrayBlock::Glass)
+        );
+        // Everything else is the clean stainless casing (hatch-flagged or not).
+        assert_eq!(
+            small
+                .iter()
+                .filter(|m| m.block == ArrayBlock::Casing)
+                .count(),
+            26 - 2 - 6
+        );
+        // `processingArrayEU` defaults to 1.0 (`EIConfig.Batch​ingMachines`): no discount.
+        assert!((ARRAY_EU_PERCENT - 1.0).abs() < f32::EPSILON);
+        assert_eq!(array_transform(400, 8), 3200);
+        assert_eq!(array_transform(200, 1), 200);
+    }
+
+    #[test]
+    fn an_array_shape_matches_block_for_block_and_glass_variants_count() {
+        let block_id = |kind: ArrayBlock| match kind {
+            ArrayBlock::Casing => "extended_industrialization:clean_stainless_steel_machine_casing",
+            ArrayBlock::Pipe => "extended_industrialization:stainless_steel_machine_casing_pipe",
+            ArrayBlock::Glass => "minecraft:glass",
+        };
+        for facing in ["south", "east", "north.dotdot", "west"] {
+            let facing = facing.strip_suffix(".dotdot").unwrap_or(facing);
+            let controller = [10, 100, 10];
+            let mut world = std::collections::HashMap::new();
+            for member in array_shape(0) {
+                let pos = farmer_to_world(controller, facing, member.offset);
+                world.insert(pos, block_id(member.block).to_owned());
+            }
+            let at = |pos: [i32; 3]| world.get(&pos).cloned();
+            assert!(
+                array_shape_matches(0, facing, controller, &at),
+                "facing {facing}"
+            );
+            assert_eq!(array_formed_shape(facing, controller, &at), Some(0));
+        }
+        // A stained glass in a glass slot still completes the shape; a wrong casing breaks it.
+        let controller = [10, 100, 10];
+        let mut world = std::collections::HashMap::new();
+        for member in array_shape(0) {
+            let pos = farmer_to_world(controller, "south", member.offset);
+            let id = if member.block == ArrayBlock::Glass {
+                "minecraft:white_stained_glass"
+            } else {
+                block_id(member.block)
+            };
+            world.insert(pos, id.to_owned());
+        }
+        let at = |pos: [i32; 3]| world.get(&pos).cloned();
+        assert!(array_shape_matches(0, "south", controller, &at));
+        assert!(is_array_glass("minecraft:glass"));
+        assert!(is_array_glass("minecraft:tinted_glass"));
+        assert!(!is_array_glass("minecraft:stone"));
+        let wrong = farmer_to_world(controller, "south", [1, 1, 0]);
+        world.insert(wrong, "minecraft:stone".to_owned());
+        let at = |pos: [i32; 3]| world.get(&pos).cloned();
+        assert!(!array_shape_matches(0, "south", controller, &at));
+        assert_eq!(array_formed_shape("south", controller, &at), None);
+    }
+
+    #[test]
+    fn the_array_accepts_the_electric_crafting_machines_this_port_registers() {
+        // Upstream's rule (`ProcessingArrayMachineSlot.isMachine`): a machine block whose block
+        // entity is an `ElectricCraftingMachineBlockEntity`. Of this port's blocks that is the
+        // electric canning machine, the electric composter and the electric brewery.
+        assert_eq!(
+            ArrayFamily::from_machine_id(MACHINE_ID),
+            Some(ArrayFamily::Canning)
+        );
+        assert_eq!(
+            ArrayFamily::from_machine_id("extended_industrialization:electric_composter"),
+            Some(ArrayFamily::Composter)
+        );
+        assert_eq!(
+            ArrayFamily::from_machine_id("extended_industrialization:electric_brewery"),
+            Some(ArrayFamily::Brewery)
+        );
+        assert_eq!(
+            ArrayFamily::Canning.recipe_type_id(),
+            "extended_industrialization:canning_machine"
+        );
+        assert_eq!(
+            ArrayFamily::Composter.recipe_type_id(),
+            "extended_industrialization:composter"
+        );
+        assert_eq!(
+            ArrayFamily::Brewery.recipe_type_id(),
+            "extended_industrialization:brewery"
+        );
+        for rejected in [
+            "extended_industrialization:processing_array",
+            "extended_industrialization:lv_solar_panel",
+            "extended_industrialization:bronze_solar_boiler",
+            "extended_industrialization:steel_solar_boiler",
+            "extended_industrialization:electric_honey_extractor",
+            "extended_industrialization:steel_honey_extractor",
+            "extended_industrialization:electric_waste_collector",
+            "extended_industrialization:steam_farmer",
+            "extended_industrialization:electric_farmer",
+            "extended_industrialization:large_electric_furnace",
+            "extended_industrialization:large_steam_macerator",
+            "extended_industrialization:steel_canning_machine",
+            "extended_industrialization:electric_bending_machine",
+            "minecraft:glass_bottle",
+            "minecraft:iron_block",
+        ] {
+            assert_eq!(
+                ArrayFamily::from_machine_id(rejected),
+                None,
+                "{rejected} is not an accepted machine"
+            );
+        }
+    }
+
+    #[test]
+    fn the_array_batches_canning_eight_machines_for_eight_times_the_eu() {
+        // 8 canning machines in the slot (the small shape's cap): the water filling row
+        // (2 EU x 100 = 200 EU) batches 8 at processingArrayEU 1.0 = 1,600 EU = 16,000 FE,
+        // taking 8 bottles and 8 x 350 mB of water at once.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 8)
+            .with_fluid(INPUT_TANK, WATER, 2800);
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 16_000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Canning),
+        );
+        let placed = Some((ArrayFamily::Canning, 8));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the batch finished");
+        assert_eq!(machine.multiplier, 8);
+        assert_eq!(machine.recipe_energy, 1600);
+        assert_eq!(machine.energy, 0, "exactly one batch cycle's FE spent");
+        assert_eq!(bench.fluid(INPUT_TANK, WATER), 0);
+        assert_eq!(
+            bench.output_count(ItemSpec::potion(WATER_POTION)),
+            8,
+            "eight water bottles out"
+        );
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 0);
+        let reloaded = ArrayMachine::from_saved(&machine.saved(), Some(ArrayFamily::Canning));
+        assert_eq!(reloaded.multiplier, 8);
+    }
+
+    #[test]
+    fn one_machine_in_the_arrays_slot_caps_the_batch_at_one() {
+        // `getMaxMultiplier()` is the placed machines' count: one canning machine batches one
+        // run however many bottles stand in the inputs.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 8)
+            .with_fluid(INPUT_TANK, WATER, 2800);
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Canning),
+        );
+        let tick = machine.tick(&mut bench, Some(0), Some((ArrayFamily::Canning, 1)));
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.recipe_energy, 200, "one cycle's EU at multiplier 1");
+        let mut crafted = tick.crafted;
+        for _ in 0..500 {
+            if crafted.is_some() {
+                break;
+            }
+            crafted = machine
+                .tick(&mut bench, Some(0), Some((ArrayFamily::Canning, 1)))
+                .crafted;
+        }
+        assert!(crafted.is_some());
+        assert_eq!(machine.energy, 0);
+        assert_eq!(bench.output_count(ItemSpec::potion(WATER_POTION)), 1);
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 7);
+        assert_eq!(bench.fluid(INPUT_TANK, WATER), 2450);
+    }
+
+    #[test]
+    fn the_array_runs_a_composter_batch_on_the_same_surface() {
+        // Two electric composters: the manager row (4 EU x 100 = 400 EU, bone meal + mulch +
+        // 150 mB manure in, 200 mB composted manure out) batches 2 for 800 EU = 8,000 FE.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(BONE_MEAL), 2)
+            .with_input(ItemSpec::plain(MULCH), 2)
+            .with_fluid(INPUT_TANK, MANURE, 300);
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 8000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Composter),
+        );
+        let placed = Some((ArrayFamily::Composter, 2));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the composting batch finished");
+        assert_eq!(machine.multiplier, 2);
+        assert_eq!(machine.energy, 0);
+        assert_eq!(bench.fluid(OUTPUT_TANK, COMPOSTED_MANURE), 400);
+        assert_eq!(bench.fluid(INPUT_TANK, MANURE), 0);
+        assert_eq!(bench.count(&ItemSpec::plain(BONE_MEAL)), 0);
+        assert_eq!(bench.count(&ItemSpec::plain(MULCH)), 0);
+    }
+
+    #[test]
+    fn the_array_runs_a_brewery_batch_on_the_same_surface() {
+        // One electric brewery: 4 water bottles + 1 nether wart + 1 mB of blazing essence
+        // (4 EU x 100 = 400 EU = 4,000 FE) for 4 awkward potions.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::potion(WATER_POTION), 4)
+            .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
+            .with_fluid(INPUT_TANK, BLAZING_ESSENCE, 1);
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 4000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Brewery),
+        );
+        let placed = Some((ArrayFamily::Brewery, 1));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the brewing batch finished");
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.energy, 0);
+        assert_eq!(bench.output_count(ItemSpec::potion("minecraft:awkward")), 4);
+        assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 0);
+    }
+
+    #[test]
+    fn a_misshaped_or_machineless_array_spends_nothing() {
+        let bench_with_inputs = || {
+            Bench::new()
+                .with_input(ItemSpec::plain(GLASS_BOTTLE), 1)
+                .with_fluid(INPUT_TANK, WATER, 350)
+        };
+        // Mis-shaped: nothing runs, nothing is spent.
+        let mut bench = bench_with_inputs();
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Canning),
+        );
+        for _ in 0..50 {
+            machine.tick(&mut bench, None, Some((ArrayFamily::Canning, 1)));
+        }
+        assert_eq!(machine.active, None);
+        assert_eq!(machine.energy, 2000, "unformed spends no FE");
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 1);
+        assert_eq!(bench.fluid(INPUT_TANK, WATER), 350);
+        // Formed but no machine in the slot (the recipe type is null upstream): nothing runs.
+        let mut bench = bench_with_inputs();
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            None,
+        );
+        for _ in 0..50 {
+            machine.tick(&mut bench, Some(0), None);
+        }
+        assert_eq!(machine.active, None);
+        assert_eq!(machine.energy, 2000, "a machineless array spends no FE");
+        // A machine of the wrong family for these inputs (a brewery wants potions, wart and
+        // essence; a glass bottle and water is not its recipe): nothing runs either.
+        let mut bench = bench_with_inputs();
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Brewery),
+        );
+        for _ in 0..50 {
+            machine.tick(&mut bench, Some(0), Some((ArrayFamily::Brewery, 1)));
+        }
+        assert_eq!(machine.active, None);
+        assert_eq!(machine.energy, 2000);
     }
 }

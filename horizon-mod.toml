@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.11"
+version = "0.1.12"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -41,7 +41,11 @@ there), and every 300 paid ticks — 1, 2 or 4 EU a tick, in steam or FE — put
 in their steam and electric tiers: the first multiblock family, a casing tower over a dirt disc
 that pays 32 EU/t of steam or 64 EU/t of FE while its shape holds, plants from its input slots
 and harvests mature crops into its output slots on the tiers' process intervals. The machine's
-own state is exposed through /extended_industrialization. The rest of the canning machine's
+own state is exposed through /extended_industrialization. Slice 13 is the processing array:
+a multiplied electric multiblock (four registered shapes, machine caps 8/16/32/64) whose
+machine slot takes whole electric crafting machine blocks — the placed machine's recipe type
+runs in batches capped by the count placed, at processingArrayEU 1.0 — over clean stainless
+casing, a centre pipe column and glass sides. The rest of the canning machine's
 generated recipes, the other multiblocks, the tesla network and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,

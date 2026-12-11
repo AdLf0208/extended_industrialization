@@ -19,18 +19,19 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    BATCH_STEAM_TANK_MB, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
-    BatchTier, Boiler, BoilerPorts, BoilerSpec, BoilerTier, Brewery, BrewerySaved, BreweryTier,
-    CAPACITY_FE, COMPOSTED_MANURE, Calcification, Canning, CellInSlot, CellSpec, Composter,
-    ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB,
-    Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts,
-    FarmerTier, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS,
-    POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM,
-    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor,
-    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, WATER,
-    WasteCollector, WastePorts, WasteTier, Water, Weather, batch_formed_shape, batch_recipe_id,
-    boiler, brewery_recipe_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
-    farmer_plantable, farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
+    ARRAY_MACHINE_ID, ArrayFamily, ArrayMachine, ArraySaved, BATCH_STEAM_TANK_MB, BEEHIVE_IDS,
+    BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved, BatchTier, Boiler, BoilerPorts, BoilerSpec,
+    BoilerTier, Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, COMPOSTED_MANURE, Calcification,
+    Canning, CellInSlot, CellSpec, Composter, ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE,
+    EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, Farmer, FarmerHarvest,
+    FarmerHarvestKind, FarmerPorts, FarmerTier, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec,
+    MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
+    SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status,
+    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, Sun,
+    TANK_CAPACITY_MB, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
+    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, boiler,
+    brewery_recipe_id, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
+    farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -107,6 +108,48 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     for tier in BatchTier::ALL {
         declare_batch(r, tier);
+    }
+    declare_array(r);
+}
+
+/// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
+/// behind the two recipe inputs and two outputs). Its block names the recipe type and its
+/// count the batch cap (`ProcessingArrayMachineComponent`'s saved stack).
+const ARRAY_MACHINE_SLOT: usize = 4;
+/// The array's slots in all: the recipe pair, the output pair, then the machine stack.
+const ARRAY_SLOTS: usize = 5;
+/// The array controller's tanks: the canning machine's 16-bucket fluid pair (recipe input
+/// ahead of recipe output), which every accepted family's recipes read and fill by the same
+/// order.
+const ARRAY_TANK_CAPACITIES: &[i32] = &[TANK_CAPACITY_MB, TANK_CAPACITY_MB];
+
+/// The processing array: its own block entity type and Part, the machine slot beside the
+/// recipe slots, the fluid pair and the LV buffer on the controller (`AbstractElectric
+/// MultipliedCraftingMultiblockBlockEntity` at `MachineTier.LV`; upstream's hatches sit in
+/// the shape instead — see `notes.md`).
+fn declare_array(r: &mut dyn Registrar) {
+    let block = r.block_key(ARRAY_MACHINE_ID);
+    let kind = r
+        .block_entity_type("processing_array_block_entity")
+        .blocks(&["processing_array"])
+        .build();
+    let _ = r.block_entity_part(&kind, ArrayPart);
+    r.block_container(&block, array_container());
+    r.block_fluids(&block, tanks());
+    r.block_energy(&block, battery());
+}
+
+/// The array's container: two recipe inputs, two recipe outputs and the machine slot,
+/// every face reaching each, so a hopper feeds the inputs, takes the outputs — and a player
+/// sets the machine stack the way upstream's GUI slot takes it.
+pub(crate) fn array_container() -> ModContainer {
+    let all: Vec<usize> = (0..ARRAY_SLOTS).collect();
+    ModContainer {
+        slots: ARRAY_SLOTS,
+        faces: array::from_fn(|_| all.clone()),
+        inputs: vec![0, 1, ARRAY_MACHINE_SLOT],
+        outputs: vec![2, 3],
+        menu: None,
     }
 }
 
@@ -2939,6 +2982,202 @@ fn batch_line(
     ))
 }
 
+/// The saved active array recipe id, if the family in the slot still holds it.
+fn be_array_recipe(nbt: &Compound, family: Option<ArrayFamily>) -> Option<&'static str> {
+    match nbt.get(&"activeRecipe".into()) {
+        Some(Tag::String(value)) => {
+            let id = value.to_string_lossy();
+            family.and_then(|family| array_recipe_id(family, &id))
+        }
+        _ => None,
+    }
+}
+
+fn array_state(nbt: &Compound, family: Option<ArrayFamily>) -> ArrayMachine {
+    ArrayMachine::from_saved(
+        &ArraySaved {
+            energy: be_int(nbt, "energy"),
+            used_eu: be_long(nbt, "usedEnergy"),
+            recipe_energy: be_long(nbt, "recipeEnergy"),
+            recipe_max_eu: be_long(nbt, "recipeMaxEu"),
+            efficiency: be_int(nbt, "efficiencyTicks"),
+            max_efficiency: be_int(nbt, "maxEfficiencyTicks"),
+            active: be_array_recipe(nbt, family),
+            multiplier: be_int(nbt, "recipeMultiplier").max(0) as u32,
+        },
+        family,
+    )
+}
+
+fn store_array(nbt: &mut Compound, machine: &ArrayMachine) {
+    let saved = machine.saved();
+    set_be_int(nbt, "energy", saved.energy);
+    set_be_long(nbt, "usedEnergy", saved.used_eu);
+    set_be_long(nbt, "recipeEnergy", saved.recipe_energy);
+    set_be_long(nbt, "recipeMaxEu", saved.recipe_max_eu);
+    set_be_int(nbt, "efficiencyTicks", saved.efficiency);
+    set_be_int(nbt, "maxEfficiencyTicks", saved.max_efficiency);
+    set_be_int(nbt, "recipeMultiplier", saved.multiplier as i32);
+    set_be_recipe(nbt, saved.active);
+}
+
+/// The machine standing in an array's slot: its family and how many of it, read off the
+/// stack (`ProcessingArrayMachineComponent.getMachines`). A stack that is no accepted
+/// machine block names no recipe type, as upstream's slot refuses it (`mayPlace`).
+fn array_machine_in_slot(host: &dyn Host, stack: Option<&ItemStack>) -> Option<(ArrayFamily, u32)> {
+    let stack = stack?;
+    let family = ArrayFamily::from_machine_id(&stack.item().id(host))?;
+    let count = stack.count();
+    (count > 0).then_some((family, count))
+}
+
+/// The processing array's block-entity Part: upstream's multiplied tick — the shape is
+/// matched fresh, the machine in the slot names the recipe type and the batch cap, then the
+/// LV buffer is drawn and the batch run proceeds.
+struct ArrayPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for ArrayPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for ArrayPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        if fields.items.len() < ARRAY_SLOTS {
+            fields.items.resize(ARRAY_SLOTS, None);
+        }
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let base: &dyn Host = host;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let facing = level
+            .block_property(base, pos, "facing")
+            .unwrap_or_else(|| "west".to_owned());
+        let formed = array_formed_shape(&facing, pos, &|at| block_id_at(base, level, at));
+        let machine = array_machine_in_slot(
+            base,
+            fields
+                .items
+                .get(ARRAY_MACHINE_SLOT)
+                .and_then(Option::as_ref),
+        );
+        let before = array_state(&fields.nbt, machine.map(|(family, _)| family));
+        let before_tanks = read_tanks_n(&fields.nbt, ARRAY_TANK_CAPACITIES);
+        let mut after = before;
+        let tanks = {
+            let mut view = RecipeView {
+                host: base,
+                items: &mut fields.items,
+                tanks: before_tanks.clone(),
+                capacities: ARRAY_TANK_CAPACITIES,
+                input_slots: INPUT_SLOTS,
+                slots: SLOTS,
+            };
+            after.tick(&mut view, formed, machine);
+            view.tanks
+        };
+        if after != before || tanks != before_tanks {
+            store_array(&mut fields.nbt, &after);
+            write_tanks_n(&mut fields.nbt, &tanks, ARRAY_TANK_CAPACITIES);
+        } else if slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The processing array at `pos`, when the block there is one, and its entity.
+fn array_at(host: &dyn Host, command: &CommandInvocation, pos: [i32; 3]) -> Option<BlockEntityRef> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let id = level.block(host, pos)?.id(host);
+    if id != ARRAY_MACHINE_ID {
+        return None;
+    }
+    host.block_entity(level, pos)
+}
+
+/// A processing array's info line: its buffer, whether its shape holds and which index
+/// matched, the machine in its slot, the run's batch, its five slots, its progress and its
+/// active recipe.
+fn array_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let machine_stack = entity
+        .item_slot(host, ARRAY_MACHINE_SLOT as u32)
+        .ok()
+        .flatten();
+    let machine = array_machine_in_slot(host, machine_stack.as_ref());
+    let status = array_state(&nbt, machine.map(|(family, _)| family)).status();
+    let tanks = read_tanks_n(&nbt, ARRAY_TANK_CAPACITIES);
+    let level = entity.level(host);
+    let facing = level
+        .and_then(|level| level.block_property(host, pos, "facing"))
+        .unwrap_or_else(|| "west".to_owned());
+    let formed = level
+        .and_then(|level| array_formed_shape(&facing, pos, &|at| block_id_at(host, level, at)));
+    let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
+    let active = status.active.unwrap_or("none");
+    let tank_text = |index: usize| match (
+        tanks.get(index).and_then(|held| held.fluid.as_deref()),
+        tanks.get(index).map_or(0, |held| held.amount),
+    ) {
+        (Some(fluid), amount) => format!("{amount} mB of {fluid}"),
+        (None, _) => "empty".to_owned(),
+    };
+    let machine_text = match machine {
+        Some((family, count)) => format!("{} x{count}", family.machine_id()),
+        None => "none".to_owned(),
+    };
+    let slots: Vec<String> = (0..ARRAY_SLOTS)
+        .map(
+            |index| match entity.item_slot(host, index as u32).ok().flatten() {
+                Some(stack) => format!("{index}={}", slot_text(host, &stack)),
+                None => format!("{index}=empty"),
+            },
+        )
+        .collect();
+    let shape = formed.map_or_else(|| "-".to_owned(), |index| index.to_string());
+    let fe_per_tick = status.recipe_max_eu * i64::from(FE_PER_EU);
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), formed {}, shape {}, machine {}, batch {}, in: {}, out: {}, slots [{}], progress {}/1000, {} FE/t, efficiency {}/{}, active {active}, t={now}",
+        ARRAY_MACHINE_ID,
+        pos[0],
+        pos[1],
+        pos[2],
+        status.energy,
+        CAPACITY_FE,
+        status.energy / FE_PER_EU,
+        yes_no(formed.is_some()),
+        shape,
+        machine_text,
+        status.multiplier,
+        tank_text(INPUT_TANK),
+        tank_text(OUTPUT_TANK),
+        slots.join(", "),
+        status.progress_permille,
+        fe_per_tick,
+        status.efficiency,
+        status.max_efficiency,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Items and components
 // ---------------------------------------------------------------------------
@@ -3531,9 +3770,17 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = array_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match array_line(base, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer or a large furnace or macerator).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator or a processing array).",
     );
 }
 
@@ -3638,10 +3885,18 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let mut machine = batch_state(&nbt, tier);
         machine.energy = 0;
         (entity, machine.insert_fe(amount.max(0)))
+    } else if let Some(entity) = array_at(base, command, pos) {
+        let Some(nbt) = entity.data(base) else {
+            say(host, "No block entity there.");
+            return;
+        };
+        let mut machine = array_state(&nbt, None);
+        machine.energy = 0;
+        (entity, machine.insert_fe(amount.max(0)))
     } else {
         say(
             host,
-            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector, an electric farmer or an electric large furnace or macerator; nothing was changed.",
+            "That block entity is not an electric canning machine, an electric honey extractor, an electric composter, an electric brewery, an electric waste collector, an electric farmer, an electric large furnace or macerator or an electric processing array; nothing was changed.",
         );
         return;
     };
@@ -3694,6 +3949,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let waste = waste_at(base, command, pos);
     let farmer = farmer_at(base, command, pos);
     let batch = batch_at(base, command, pos);
+    let array = array_at(base, command, pos);
     if machine.is_none()
         && panel.is_none()
         && boiler.is_none()
@@ -3703,6 +3959,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && waste.is_none()
         && farmer.is_none()
         && batch.is_none()
+        && array.is_none()
     {
         say(
             host,
@@ -3871,6 +4128,22 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         target_tank = tier.steam_tank().unwrap_or(INPUT_TANK);
     }
+    // The array's input tank is whatever the machine in its slot takes: water or honey for a
+    // canning machine, manure for a composter, blazing essence for a brewery.
+    if array.is_some()
+        && fluid != WATER
+        && fluid != HONEY
+        && fluid != MANURE_FLUID
+        && fluid != BLAZING_ESSENCE_FLUID
+    {
+        say(
+            host,
+            format!(
+                "The processing array's input tank holds {WATER}, {HONEY}, {MANURE_FLUID} or {BLAZING_ESSENCE_FLUID} only; nothing was inserted."
+            ),
+        );
+        return;
+    }
     if machine.is_some() && fluid != WATER && fluid != HONEY {
         say(
             host,
@@ -3985,6 +4258,15 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 host,
                 entity,
                 tier.tank_capacities(),
+                target_tank,
+                fluid,
+                want_i32,
+            )
+        } else if let Some(entity) = array {
+            fill_recipe_tank(
+                host,
+                entity,
+                ARRAY_TANK_CAPACITIES,
                 target_tank,
                 fluid,
                 want_i32,
@@ -4209,6 +4491,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && waste_at(base, command, pos).is_none()
         && farmer_at(base, command, pos).is_none()
         && batch_at(base, command, pos).is_none()
+        && array_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -4290,7 +4573,8 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 || extractor
                 || steel_extractor_at(base, command, pos).is_some()
                 || composter.is_some()
-                || waste.is_some(),
+                || waste.is_some()
+                || array_at(base, command, pos).is_some(),
             // The electric extractor's honey tank is its only tank (0); the steel extractor's
             // is tank 1 behind its steam input, as every other machine's output is. A steam
             // composter's output sits behind its steam slot and manure input (tank 2). A waste
@@ -5024,5 +5308,21 @@ mod tests {
                 "{tier:?} declares no tank (its recipes carry no fluids)"
             );
         }
+    }
+
+    #[test]
+    fn the_array_declares_its_machine_slot_beside_its_io_slots() {
+        // The controller carries the canning machine's surface (2 inputs, 2 outputs, the
+        // 16-bucket fluid pair, the LV buffer) plus a fifth slot holding the machine stack
+        // whose block and count set the array's recipe type and batch cap upstream.
+        let container = array_container();
+        assert_eq!(container.slots, 5);
+        assert_eq!(container.inputs, vec![0, 1, ARRAY_MACHINE_SLOT]);
+        assert_eq!(container.outputs, vec![2, 3]);
+        assert_eq!(
+            ARRAY_TANK_CAPACITIES,
+            &[TANK_CAPACITY_MB, TANK_CAPACITY_MB][..]
+        );
+        assert_eq!(ARRAY_MACHINE_SLOT, 4);
     }
 }

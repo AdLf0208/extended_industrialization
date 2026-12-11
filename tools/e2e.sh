@@ -107,6 +107,14 @@
 # missing one fire-clay block does not form, spends nothing and smelts nothing until the
 # block goes in. SELFTEST=large_furnace flips the steam-furnace product assertion.
 #
+# Processing array (slice 13): the multiplied electric multiblock whose slot takes whole
+# machine blocks — the placed machine's block sets the recipe type and its count the batch
+# cap (the small shape stacks 8). One electric canning machine in slot 4 fills one glass
+# bottle from 350 mB of water for exactly 200 EU (2,000 FE, processingArrayEU 1.0), the
+# bottle out through the container; a mis-shaped control (one top casing corner missing)
+# does not form, spends nothing and takes nothing until the block goes in.
+# SELFTEST=processing_array flips the filled-bottle assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -387,7 +395,8 @@ control() {
               extended_industrialization:large_steam_furnace \
               extended_industrialization:large_electric_furnace \
               extended_industrialization:large_steam_macerator \
-              extended_industrialization:large_electric_macerator; do
+              extended_industrialization:large_electric_macerator \
+              extended_industrialization:processing_array; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -2189,6 +2198,90 @@ echo "  after the steam-macerator batch: $line"
     || fail "the steam-macerator batch did not spend exactly 1,200 mB of steam: $line"
 echo "  one batch cycle's steam spent to 0 and 8 cobblestone out (parsed steam 1200 -> 0, batch 8)"
 
+echo "== the processing array: the documented shape forms and runs the placed machine's recipe =="
+# The array's smallest registered shape (depth 3, machine cap 8): three 3x3 layers over
+# the controller (template x -1..1, y -1..1, z 0..2; facing south the world is x-1..x+1,
+# z-2..z) — clean stainless casing, a pipe casing down the centre column behind the
+# controller, and glass at the middle row's sides. The machine in its slot (slot 4) sets
+# the recipe type and the batch cap: one electric canning machine batches one canning run
+# (200 EU x 1 x processingArrayEU 1.0 = 2,000 FE) at exactly one cycle's FE.
+ctl command "fill 51 103 12 53 103 14 extended_industrialization:clean_stainless_steel_machine_casing" >/dev/null
+ctl command "fill 51 105 12 53 105 14 extended_industrialization:clean_stainless_steel_machine_casing" >/dev/null
+ctl command "fill 51 104 12 51 104 14 minecraft:glass" >/dev/null
+ctl command "fill 53 104 12 53 104 14 minecraft:glass" >/dev/null
+ctl command "setblock 52 104 13 extended_industrialization:stainless_steel_machine_casing_pipe" >/dev/null
+ctl command "setblock 52 104 12 extended_industrialization:stainless_steel_machine_casing_pipe" >/dev/null
+# The mis-shape: one top casing corner (template (1,1,2)) is missing.
+ctl command "setblock 53 105 12 minecraft:air" >/dev/null
+PA=extended_industrialization:processing_array
+PAX=52; PAY=104; PAZ=14
+ctl tp "$PAX.5" "$PAY" "$((PAZ + 3)).5" >/dev/null
+ctl wait 8
+ctl command "setblock $PAX $PAY $PAZ $PA[facing=south]" >/dev/null
+ctl wait 8
+got=$(ctl block "$PAX" "$PAY" "$PAZ" | jq -r '.name // .block // empty')
+echo "  block($PAX,$PAY,$PAZ) = $got"
+[ "$got" = "$PA" ] || fail "expected $PA at $PAX,$PAY,$PAZ, got '$got'"
+put_slot "$PAX" "$PAY" "$PAZ" 4 extended_industrialization:electric_canning_machine 1
+put_slot "$PAX" "$PAY" "$PAZ" 0 minecraft:glass_bottle 1
+say "extended_industrialization fluid 350 $PAX $PAY $PAZ water"
+REPLY=$(wait_chat "Inserted 350 mB of minecraft:water into tank 0.")
+echo "  fluid water: $REPLY"
+[ "$REPLY" = "Inserted 350 mB of minecraft:water into tank 0." ] \
+    || fail "the array's input tank did not take 350 mB of water: $REPLY"
+say "extended_industrialization energy 2000 $PAX $PAY $PAZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  mis-shaped processing array: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "a processing array missing a casing block formed: $line"
+[ "$(slot_of "$line" 4)" = "extended_industrialization:electric_canning_machine x1" ] \
+    || fail "the placed canning machine does not stand in the array's machine slot: $line"
+ctl wait 45
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  mis-shaped processing array after 45 ticks: $line"
+[ "$(farmer_formed_of "$line")" = no ] || fail "the mis-shaped array formed in 45 ticks: $line"
+[ "$(energy_of "$line")" = 2000 ] || fail "the mis-shaped array spent FE: $line"
+[ "$(in_mb "$line")" = 350 ] || fail "the mis-shaped array took fluid: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:glass_bottle x1" ] || fail "the mis-shaped array took inputs: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the mis-shaped array ran a recipe: $line"
+echo "  the mis-shaped control spent nothing, took nothing and ran nothing"
+# Complete the shape: the documented (small) shape forms, and the one placed canning
+# machine runs one filling batch on exactly one cycle's FE.
+ctl command "setblock 53 105 12 extended_industrialization:clean_stainless_steel_machine_casing" >/dev/null
+ctl wait 8
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  completed processing array: $line"
+[ "$(farmer_formed_of "$line")" = yes ] || fail "the completed processing-array shape did not form: $line"
+[ "$(batch_shape_of "$line")" = 0 ] || fail "the processing array matched the wrong shape: $line"
+PA_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$PAX" "$PAY" "$PAZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:potion(minecraft:water) x1" ]; then
+        PA_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the processing-array batch: $line"
+if [ "$SELFTEST" = processing_array ]; then
+    [ "$PA_DONE" = 0 ] \
+        || fail "SELFTEST: the processing array filled one glass bottle from 350 mB of water for exactly 2000 FE, so the assertion is alive"
+fi
+[ "$PA_DONE" = 1 ] || fail "the processing array ran no canning batch: $line"
+[ "$(batch_of "$line")" = 1 ] || fail "the processing array's batch is not 1 (one placed machine): $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the processing-array batch did not spend exactly 2,000 FE: $line"
+[ "$(in_mb "$line")" = "" ] || fail "the batch did not take its 350 mB of water: $line"
+[ "$(slot_of "$line" 0)" = empty ] || fail "the batch inputs were not consumed: $line"
+echo "  one batch cycle's FE spent to 0 and 1 water bottle out (parsed FE 2000 -> 0, batch 1, slot 2 = minecraft:potion(minecraft:water) x1)"
+put_slot "$PAX" "$PAY" "$PAZ" 2 minecraft:air
+ctl wait 6
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  processing array after the product was taken out: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the filled bottle did not leave through the container: $line"
+echo "  the filled bottle left through the container capability"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # The boiler phases left the player beside the boilers; go back within survival reach of the
 # canning machine before breaking it.
@@ -2328,7 +2421,8 @@ jq -e --arg id "extended_industrialization:steam_farmer" \
     || fail "the broken steam_farmer did not drop its own item: $BROKE"
 echo "  each farmer's loot table dropped one of its own item"
 for pair in "$LSFX:$LSFZ:large_steam_furnace" "$LEFX:$LEFZ:large_electric_furnace" \
-            "$LEMX:$LEMZ:large_electric_macerator" "$LSMX:$LSMZ:large_steam_macerator"; do
+            "$LEMX:$LEMZ:large_electric_macerator" "$LSMX:$LSMZ:large_steam_macerator" \
+            "$PAX:$PAZ:processing_array"; do
     bx=${pair%%:*}; rest=${pair#*:}; bz=${rest%%:*}; bid=${rest#*:}
     ctl command "setblock $bx 103 $((bz + 2)) minecraft:stone" >/dev/null
     ctl command "tp @s $bx.5 104 $((bz + 2)).5" >/dev/null
@@ -2349,4 +2443,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch"

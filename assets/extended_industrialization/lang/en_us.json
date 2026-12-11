@@ -66,5 +66,11 @@
   "block.extended_industrialization.large_steam_macerator": "Large Steam Macerator",
   "item.extended_industrialization.large_steam_macerator": "Large Steam Macerator",
   "block.extended_industrialization.large_electric_macerator": "Large Electric Macerator",
-  "item.extended_industrialization.large_electric_macerator": "Large Electric Macerator"
+  "item.extended_industrialization.large_electric_macerator": "Large Electric Macerator",
+  "block.extended_industrialization.processing_array": "Processing Array",
+  "item.extended_industrialization.processing_array": "Processing Array",
+  "block.extended_industrialization.clean_stainless_steel_machine_casing": "Clean Stainless Steel Machine Casing",
+  "item.extended_industrialization.clean_stainless_steel_machine_casing": "Clean Stainless Steel Machine Casing",
+  "block.extended_industrialization.stainless_steel_machine_casing_pipe": "Stainless Steel Machine Casing Pipe",
+  "item.extended_industrialization.stainless_steel_machine_casing_pipe": "Stainless Steel Machine Casing Pipe"
 }

@@ -10,12 +10,13 @@ bucket fill/empty rows for every unique fluid source (1000 mB, 2 EU x 100). At
 `minecraft:use_remainder` components in the prepared resources' items.json, and
 the vanilla fluid registry in registries.json. One further row is EI's own
 mulch (upstream food, EIItems.java:100, nutrition 2; the item this package
-registers). EI's own honey bucket pair is carried too: the honey fluid is
-registered as a world fluid with its bucket item (`extended_industrialization:
-honey_bucket`, slice 25; upstream `EIFluids.java:44-47`), so its fill/empty
-rows generate like the vanilla pairs. The other EI fluids' bucket rows stay
-deferred (see notes.md, deviation 44). `--check` verifies the section without
-writing.
+registers). EI's own honey and distilled-water bucket pairs are carried too:
+both fluids are registered as world fluids with their bucket items
+(`extended_industrialization:honey_bucket`, slice 25, upstream
+`EIFluids.java:44-47`; `extended_industrialization:distilled_water_bucket`,
+slice 26, upstream `EIFluids.java:55`), so their fill/empty rows generate
+like the vanilla pairs. The other EI fluids' bucket rows stay deferred (see
+notes.md, deviation 44). `--check` verifies the section without writing.
 """
 from __future__ import annotations
 
@@ -39,9 +40,12 @@ EXTRA_FOODS = [("extended_industrialization:mulch", 2, None)]
 
 # EI fluids this package registers with a bucket item (slice 25: honey is a
 # world fluid here, so the pin brings `extended_industrialization:honey_bucket`;
-# upstream EIFluids.java:44-47 registers the same bucket). Their fill/empty
-# rows generate exactly like the vanilla pairs.
-EXTRA_BUCKET_FLUIDS = ["extended_industrialization:honey"]
+# slice 26: distilled water likewise, upstream EIFluids.java:55). Their
+# fill/empty rows generate exactly like the vanilla pairs.
+EXTRA_BUCKET_FLUIDS = [
+    "extended_industrialization:honey",
+    "extended_industrialization:distilled_water",
+]
 
 
 def slice_field(name: str, type_name: str, elems: list[tuple[str, str]]) -> list[str]:

@@ -779,3 +779,22 @@ deviation for when they are carried. Implemented as the minimal subset:
 honey as a world fluid plus its generated canning bucket pair (1000 mB,
 2 EU x 100), proved in game fill and empty with a distilled-water
 wrong-fluid control inert (`buckets-0.1.24/gate.log`; deviation 44).
+
+## Slice 26 — the remaining EI bucket fluids gate (`bucketfluids-0.1.25/gate.log`)
+
+Re-read the jar this slice (2,254,555 B, sha256 `cd64b296…518e`): bucket item
+model+texture and lang keys for all nine EI fluids, block lang keys for all
+nine, no `steam_bucket` in the EI jar. Per-fluid verdicts against pin
+`11cd443` (`declare_world_fluid` in `parts/fluids.rs:33-39`, `WorldFluid`
+fields in `world/world_fluid.rs:6-27`): distilled water (`EIFluids.java:55`,
+not gas), manure (:49), composted manure (:50), phosphoric acid (:51),
+potassium chloride (:52), potassium hydroxide (:53) and npk fertilizer (:54)
+are all expressible — the pin brings liquid block, flowing form and bucket
+item per fluid. Explicit gas-caveat decision: blazing essence (`isGas` true,
+:56) and MI steam are **excluded, `blocked(WorldFluid.gas)`** — `WorldFluid`
+has tick_delay/drop_off/slope/source_conversion/bucket only, no gas form, so
+including either would fake a gas as a flowing liquid. Implemented as the
+minimal subset: distilled water as a world fluid plus its generated canning
+bucket pair (1000 mB, 2 EU x 100), proved in game fill and empty with a
+manure wrong-fluid control inert; manure/composted-manure and the four
+acid/fertilizer pairs are expressible-deferred (deviation 44).

@@ -2479,10 +2479,11 @@ pub fn max_efficiency_ticks(recipe: &CanningRecipe) -> i32 {
 /// row names that fluid directly. The generated families upstream builds at runtime
 /// (`CanningMachineRecipeType`) are carried for the rows whose items and fluids this package
 /// or vanilla 26.3 registers — 45 canned-food rows, the water/lava bucket pairs and the
-/// EI honey bucket pair (slice 25: honey is registered as a world fluid, which brings
-/// `extended_industrialization:honey_bucket`), regenerated from the prepared resources
-/// by `tools/gen_canning_recipes.py`; the other EI fluids' bucket rows are deferred
-/// (notes.md, deviation 44).
+/// EI honey and distilled-water bucket pairs (slices 25-26: both are registered as
+/// world fluids, which bring `extended_industrialization:honey_bucket` and
+/// `extended_industrialization:distilled_water_bucket`), regenerated from the
+/// prepared resources by `tools/gen_canning_recipes.py`; the other EI fluids'
+/// bucket rows are deferred (notes.md, deviation 44).
 pub const RECIPES: &[CanningRecipe] = &[
     CanningRecipe {
         // canning_machine/filling/minecraft/water_bottle.json
@@ -3641,6 +3642,42 @@ pub const RECIPES: &[CanningRecipe] = &[
         }],
         fluid_outputs: &[FluidOutput {
             fluid: "extended_industrialization:honey",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:distilled_water",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/distilled_water_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:distilled_water",
             amount: 1_000,
         }],
     },
@@ -12896,8 +12933,8 @@ mod tests {
     fn the_table_holds_the_jars_two_water_recipes() {
         assert_eq!(
             RECIPES.len(),
-            55,
-            "four manager recipes plus 51 generated rows (slices 23 and 25)"
+            57,
+            "four manager recipes plus 53 generated rows (slices 23, 25 and 26)"
         );
         let fill =
             recipe("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
@@ -13198,12 +13235,38 @@ mod tests {
                 amount: 1
             }]
         );
+        let distilled_fill = recipe(
+            "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket",
+        )
+        .expect("the generated EI distilled water bucket filling row");
+        assert_eq!((distilled_fill.eu, distilled_fill.duration), (2, 100));
+        assert_eq!(
+            distilled_fill.fluid_inputs,
+            &[FluidInput {
+                fluid: "extended_industrialization:distilled_water",
+                amount: 1_000
+            }]
+        );
+        assert_eq!(
+            distilled_fill.item_inputs,
+            &[ItemInput {
+                item: ItemSpec::plain("minecraft:bucket"),
+                amount: 1
+            }]
+        );
+        assert_eq!(
+            distilled_fill.item_outputs,
+            &[ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
+                amount: 1
+            }]
+        );
         assert!(
             recipe(
-                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket"
+                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/manure_bucket"
             )
             .is_none(),
-            "only the honey bucket pair is carried in this slice"
+            "the manure bucket pair is expressible but deferred in this slice"
         );
     }
 
@@ -13241,6 +13304,55 @@ mod tests {
         );
         assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
         assert_eq!(bench.fluid(OUTPUT_TANK, HONEY), 1_000);
+    }
+
+    #[test]
+    fn a_distilled_water_bucket_run_takes_1000_mb_and_the_bucket() {
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:bucket"), 1)
+            .with_fluid(
+                INPUT_TANK,
+                "extended_industrialization:distilled_water",
+                1_000,
+            );
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
+                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket"
+            )
+        );
+        assert_eq!(
+            bench.output_count(ItemSpec::plain(
+                "extended_industrialization:distilled_water_bucket"
+            )),
+            1
+        );
+        assert_eq!(
+            bench.fluid(INPUT_TANK, "extended_industrialization:distilled_water"),
+            0,
+            "1000 mB spent"
+        );
+        assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
+
+        let mut machine = charged();
+        let mut bench = Bench::new().with_input(
+            ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
+            1,
+        );
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
+                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/distilled_water_bucket"
+            )
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+        assert_eq!(
+            bench.fluid(OUTPUT_TANK, "extended_industrialization:distilled_water"),
+            1_000
+        );
     }
 
     #[test]

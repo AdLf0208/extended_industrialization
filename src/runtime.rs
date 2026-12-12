@@ -9367,10 +9367,11 @@ impl Chainer {
 // passive drain first and transmits only when the drain was paid in full
 // (`TeslaCoilMachineBlockEntity.tick`, `TeslaTowerBlockEntity.tick`), moving
 // at most its transfer limit, shared fairly over the receivers
-// (`TeslaNetwork.receive` -> `TransferHelper.distributeLong`). This port
-// links by that range-and-tier rule alone: the calibrator's selected-network
-// component cannot be written at this pin (see notes.md deviation 39), so a
-// receiver in range of a same-tier transmitter is the linked one here.
+// (`TeslaNetwork.receive` -> `TransferHelper.distributeLong`). A receiver
+// joins a network only when the calibrator has written that transmitter's
+// key onto it (`TeslaCalibratorItem`, slice 21): the glue reads the saved
+// key per receiver and hands the tick (and the readout) whether it names
+// this transmitter, so an unlinked receiver is inert here as upstream.
 
 /// The tesla coil block (`EIMachines.java:399`).
 pub const TESLA_COIL_ID: &str = "extended_industrialization:tesla_coil";
@@ -9378,6 +9379,9 @@ pub const TESLA_COIL_ID: &str = "extended_industrialization:tesla_coil";
 pub const TESLA_RECEIVER_ID: &str = "extended_industrialization:tesla_receiver";
 /// The tesla tower controller block (`EIMachines.java:212`).
 pub const TESLA_TOWER_ID: &str = "extended_industrialization:tesla_tower";
+/// The tesla calibrator item (`EIItems.java:92`): sneak-use a transmitter to
+/// select its network key onto the stack, use a receiver to link it.
+pub const TESLA_CALIBRATOR_ID: &str = "extended_industrialization:tesla_calibrator";
 /// The tower's polished-silver casing block (the shape's `T` positions,
 /// `TeslaTowerShapes`).
 pub const POLISHED_SILVER_ID: &str = "extended_industrialization:polished_silver_machine_casing";
@@ -9569,20 +9573,53 @@ pub fn tesla_in_range(a: [i32; 3], b: [i32; 3], range: i32) -> bool {
     (a[0] - b[0]).abs() <= range && (a[1] - b[1]).abs() <= range && (a[2] - b[2]).abs() <= range
 }
 
+/// The network key naming a transmitter (`TeslaNetwork` keyed by the
+/// transmitter's `WorldPos`): its dimension id and block position as
+/// `"{dimension}@{x},{y},{z}"` — the word the calibrator's selection and a
+/// receiver's saved link carry.
+#[must_use]
+pub fn tesla_network_key(dimension: &str, pos: [i32; 3]) -> String {
+    format!("{dimension}@{},{},{}", pos[0], pos[1], pos[2])
+}
+
+/// Parse a [`tesla_network_key`] back into its dimension id and position;
+/// anything else (no `@`, a missing or extra coordinate, a non-number)
+/// parses to `None`.
+#[must_use]
+pub fn tesla_parse_network_key(key: &str) -> Option<(&str, [i32; 3])> {
+    let (dimension, coords) = key.split_once('@')?;
+    if dimension.is_empty() {
+        return None;
+    }
+    let mut pos = [0i32; 3];
+    let mut parts = coords.split(',');
+    for slot in &mut pos {
+        *slot = parts.next()?.parse().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((dimension, pos))
+}
+
 /// The state of a receiver at `rx_pos` fed by a transmitter whose source
-/// stands at `tx_source`: voltage is checked first, then the per-axis range
-/// (`TeslaReceiverComponent.checkReceiveFrom` over `TeslaReceiver.
-/// checkReceiveFrom`). Same-level is the caller's fact (the scan runs in one
-/// level), and the interdimensional upgrade is not ported.
+/// stands at `tx_source`: the link is checked first (a receiver joins a
+/// network only by the calibrator's saved key), then voltage, then the
+/// per-axis range (`TeslaReceiverComponent.checkReceiveFrom` over
+/// `TeslaReceiver.checkReceiveFrom`). Same-level is the caller's fact (the
+/// scan runs in one level), and the interdimensional upgrade is not ported.
 #[must_use]
 pub fn tesla_check(
+    linked: bool,
     tx_source: [i32; 3],
     rx_pos: [i32; 3],
     tx_range: i32,
     tx_tier: TeslaTier,
     rx_tier: TeslaTier,
 ) -> TeslaReceiverState {
-    if tx_tier != rx_tier {
+    if !linked {
+        TeslaReceiverState::NoLink
+    } else if tx_tier != rx_tier {
         TeslaReceiverState::MismatchingVoltage
     } else if tesla_in_range(tx_source, rx_pos, tx_range) {
         TeslaReceiverState::Success
@@ -9783,6 +9820,10 @@ pub struct TeslaRxTarget {
     pub tier: TeslaTier,
     /// Free FE in its buffer.
     pub room_fe: i32,
+    /// Whether the receiver's saved network key names this transmitter
+    /// (the calibrator's link; upstream `TeslaReceiver.hasNetwork` over the
+    /// transmitter's key).
+    pub linked: bool,
 }
 
 /// What the glue hands a transmitter tick: every receiver in the scan cube
@@ -9883,7 +9924,8 @@ impl TeslaTransmitter {
             .receivers()
             .into_iter()
             .filter(|target| {
-                target.tier == self.tier
+                target.linked
+                    && target.tier == self.tier
                     && target.room_fe > 0
                     && tesla_in_range(self.source, target.pos, self.range)
             })
@@ -9906,6 +9948,85 @@ impl TeslaTransmitter {
             drained_fe: drained,
             transmitted_fe: total - remaining,
             receivers: fed,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The lethal tesla coil (slice 21).
+//
+// Upstream semantics (tag `1.16.5-1.21.1`, see FINDINGS slices 16/21): the
+// lethal coil is a transmitter-shaped block that hurts instead of feeding
+// (`LethalTeslaCoilMachineBlockEntity`, `LethalTeslaCoilComponent`): buffer
+// `30 * 20 * eu` EU behind the casing-selected tier (LV here, the coil's
+// deviation-39 shape), and every 20th tick it can pay `eu / 8` EU it hurts
+// every living entity in the ±2 box (config range 2) for `eu / 16` damage
+// from the mod's own `tesla` damage type as a fake player (its placer).
+// Players are hurt only when its GUI toggle is on (default off) and are
+// never the placer. The damage type registers from this package's content
+// datapack file (`data/.../damage_type/tesla.json`, probed in game slice
+// 21); the fake-player source and placer exclusion have no pin surface
+// (deviation 39), so the hurt carries no causing entity and the toggle's
+// placer half is not ported.
+
+/// The lethal tesla coil block (`EIMachines.java:417`).
+pub const LETHAL_TESLA_COIL_ID: &str = "extended_industrialization:lethal_tesla_coil";
+/// The damage type its hits name (`data/extended_industrialization/damage_type/tesla.json`:
+/// message `extended_industrialization.tesla`, scaling never, exhaustion 0.1).
+pub const LETHAL_DAMAGE_TYPE_ID: &str = "extended_industrialization:tesla";
+/// LV buffer in FE (`30 * 20 * 32` EU, the coil's buffer).
+pub const LETHAL_BUFFER_FE: i32 = 192_000;
+/// EU a damage tick costs at LV (`tier.eu / 8` = 4 EU), here in FE.
+pub const LETHAL_TICK_COST_FE: i32 = 40;
+/// Damage a hit deals at LV (`tier.eu / 16` = 2.0; the superconductor tier's
+/// configured `Integer.MAX_VALUE` is not reached by this LV block).
+pub const LETHAL_DAMAGE: f32 = 2.0;
+/// Affordable ticks between damage ticks (`DAMAGE_INTERVAL`).
+pub const LETHAL_DAMAGE_INTERVAL: i64 = 20;
+/// Half-extent of the damage box around the coil's centre, blocks
+/// (`EIConfig.lethalTeslaCoil.range`, default 2; upstream's AABB is the
+/// centre ± range ± 0.5).
+pub const LETHAL_RANGE: f64 = 2.0;
+
+/// What one lethal-coil tick decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LethalStep {
+    /// Stored FE after the tick.
+    pub energy_fe: i32,
+    /// Whether this tick hurts (and paid the cost).
+    pub hurt: bool,
+}
+
+/// The lethal coil's tick state: its paid-tick counter (upstream's
+/// transient `tick`, saved here in the block entity — deviation 39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LethalCoil {
+    /// Affordable ticks banked so far.
+    pub ticks: i64,
+}
+
+impl LethalCoil {
+    /// One tick (`LethalTeslaCoilComponent.tick`): only a tick that can pay
+    /// the cost in full advances the counter; every
+    /// [`LETHAL_DAMAGE_INTERVAL`]-th paid tick (the first included) pays
+    /// the cost and hurts.
+    pub fn step(&mut self, energy_fe: i32) -> LethalStep {
+        let energy_fe = energy_fe.max(0);
+        if energy_fe < LETHAL_TICK_COST_FE {
+            return LethalStep {
+                energy_fe,
+                hurt: false,
+            };
+        }
+        let hurt = self.ticks % LETHAL_DAMAGE_INTERVAL == 0;
+        self.ticks += 1;
+        LethalStep {
+            energy_fe: if hurt {
+                energy_fe - LETHAL_TICK_COST_FE
+            } else {
+                energy_fe
+            },
+            hurt,
         }
     }
 }
@@ -15256,6 +15377,7 @@ mod tests {
                 pos: [90, 100, 34],
                 tier: TeslaTier::Lv,
                 room_fe: 192_000,
+                linked: true,
             }],
             received: Vec::new(),
         };
@@ -15274,6 +15396,7 @@ mod tests {
                 pos: [110, 100, 30],
                 tier: TeslaTier::Lv,
                 room_fe: 192_000,
+                linked: true,
             }],
             received: Vec::new(),
         };
@@ -15294,11 +15417,13 @@ mod tests {
                 pos: [90, 100, 70],
                 tier: TeslaTier::Lv,
                 room_fe: 192_000,
+                linked: true,
             },
             TeslaRxTarget {
                 pos: [90, 100, 34],
                 tier: TeslaTier::Mv,
                 room_fe: 768_000,
+                linked: true,
             },
         ] {
             let mut bench = TeslaBench {
@@ -15322,6 +15447,7 @@ mod tests {
                 pos: [90, 100, 34],
                 tier: TeslaTier::Lv,
                 room_fe: 192_000,
+                linked: true,
             }],
             received: Vec::new(),
         };
@@ -15338,15 +15464,36 @@ mod tests {
         // TeslaReceiverComponent.checkReceiveFrom: voltage mismatch is reported
         // before TeslaReceiver's per-axis range test.
         assert_eq!(
-            tesla_check([0, 0, 0], [40, 0, 0], 32, TeslaTier::Lv, TeslaTier::Mv),
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [40, 0, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Mv
+            ),
             TeslaReceiverState::MismatchingVoltage
         );
         assert_eq!(
-            tesla_check([0, 0, 0], [33, 0, 0], 32, TeslaTier::Lv, TeslaTier::Lv),
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [33, 0, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Lv
+            ),
             TeslaReceiverState::TooFar
         );
         assert_eq!(
-            tesla_check([0, 0, 0], [32, 32, 32], 32, TeslaTier::Lv, TeslaTier::Lv),
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [32, 32, 32],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Lv
+            ),
             TeslaReceiverState::Success,
             "the boundary itself is in range on every axis"
         );
@@ -15412,11 +15559,13 @@ mod tests {
                     pos: [1, 100, 0],
                     tier: TeslaTier::Lv,
                     room_fe: 30,
+                    linked: true,
                 },
                 TeslaRxTarget {
                     pos: [2, 100, 0],
                     tier: TeslaTier::Lv,
                     room_fe: 1_000,
+                    linked: true,
                 },
             ],
             received: Vec::new(),
@@ -15450,6 +15599,166 @@ mod tests {
         assert_eq!(tesla_receiver_tier("minecraft:stone"), None);
         assert!(is_tesla_receiver(TESLA_RECEIVER_ID));
         assert!(!is_tesla_receiver(TESLA_TOWER_ID));
+    }
+
+    #[test]
+    fn tesla_network_keys_name_their_transmitter() {
+        // Upstream a network is keyed by the transmitter's WorldPos
+        // (dimension + block position); the calibrator carries that key and
+        // writes it onto the receiver (TeslaCalibratorItem,
+        // SelectedTeslaNetwork). Here the key rides as "{dimension}@{x},{y},{z}".
+        let key = tesla_network_key("minecraft:overworld", [90, 100, 20]);
+        assert_eq!(key, "minecraft:overworld@90,100,20");
+        assert_eq!(
+            tesla_parse_network_key(&key),
+            Some(("minecraft:overworld", [90, 100, 20]))
+        );
+        assert_eq!(
+            tesla_parse_network_key("minecraft:the_nether@-5,64,7"),
+            Some(("minecraft:the_nether", [-5, 64, 7]))
+        );
+        assert_eq!(tesla_parse_network_key(""), None);
+        assert_eq!(tesla_parse_network_key("minecraft:overworld"), None);
+        assert_eq!(tesla_parse_network_key("@1,2"), None);
+        assert_eq!(tesla_parse_network_key("minecraft:overworld@1,2,x"), None);
+        assert_eq!(tesla_parse_network_key("minecraft:overworld@1,2,3,4"), None);
+        assert_eq!(
+            TESLA_CALIBRATOR_ID,
+            "extended_industrialization:tesla_calibrator"
+        );
+    }
+
+    #[test]
+    fn an_unlinked_receiver_gains_nothing() {
+        // Upstream a receiver joins a network only by its saved key
+        // (TeslaReceiverComponent.hasNetwork / checkReceiveFrom NO_LINK):
+        // same tier, in range, but never calibrated onto this transmitter -
+        // the drain is still paid and nothing is transmitted.
+        let mut bench = TeslaBench {
+            targets: vec![TeslaRxTarget {
+                pos: [90, 100, 34],
+                tier: TeslaTier::Lv,
+                room_fe: 192_000,
+                linked: false,
+            }],
+            received: Vec::new(),
+        };
+        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(
+            tick.drained_fe, 640,
+            "upstream pays the passive drain first"
+        );
+        assert_eq!(tick.transmitted_fe, 0);
+        assert_eq!(tower.energy_fe, 16_000 - 640);
+        assert!(bench.received.is_empty());
+        // Link first, then voltage, then range (TeslaReceiverComponent).
+        assert_eq!(
+            tesla_check(
+                false,
+                [0, 0, 0],
+                [1, 100, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Mv
+            ),
+            TeslaReceiverState::NoLink,
+            "an unlinked receiver reports no_link even at the wrong voltage"
+        );
+        assert_eq!(
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [40, 0, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Mv
+            ),
+            TeslaReceiverState::MismatchingVoltage
+        );
+        assert_eq!(
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [40, 0, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Lv
+            ),
+            TeslaReceiverState::TooFar
+        );
+        assert_eq!(
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [32, 32, 32],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Lv
+            ),
+            TeslaReceiverState::Success
+        );
+    }
+
+    #[test]
+    fn the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks() {
+        // LethalTeslaCoilMachineBlockEntity (LV, slice 21): buffer
+        // 30 * 20 * eu EU; LethalTeslaCoilComponent.tick pays eu / 8 EU
+        // (4 EU = 40 FE) only on damage ticks, every 20th affordable tick,
+        // for eu / 16 = 2.0 damage from the tesla damage type.
+        assert_eq!(
+            LETHAL_TESLA_COIL_ID,
+            "extended_industrialization:lethal_tesla_coil"
+        );
+        assert_eq!(LETHAL_DAMAGE_TYPE_ID, "extended_industrialization:tesla");
+        assert_eq!(LETHAL_TICK_COST_FE, 40);
+        assert_eq!(LETHAL_DAMAGE, 2.0);
+        assert_eq!(LETHAL_DAMAGE_INTERVAL, 20);
+        assert_eq!(LETHAL_RANGE, 2.0);
+        assert_eq!(
+            TeslaTier::Lv.buffer_fe_i32(),
+            LETHAL_BUFFER_FE,
+            "the lethal coil carries the tier buffer like the coil"
+        );
+        let mut coil = LethalCoil::default();
+        // Tick 0 hurts at once and pays.
+        let step = coil.step(120);
+        assert!(step.hurt);
+        assert_eq!(step.energy_fe, 80);
+        // Paid ticks 1..20 hurt nothing and pay nothing.
+        for _ in 0..19 {
+            let step = coil.step(80);
+            assert!(!step.hurt);
+            assert_eq!(step.energy_fe, 80);
+        }
+        // The 21st affordable tick is the next damage tick.
+        let step = coil.step(80);
+        assert!(step.hurt);
+        assert_eq!(step.energy_fe, 40);
+        assert_eq!(coil.ticks, 21);
+    }
+
+    #[test]
+    fn the_lethal_coil_freezes_its_counter_while_unpowered() {
+        // Upstream `active` gates the counter: an unaffordable tick banks
+        // nothing, pays nothing, and does not advance the damage interval.
+        let mut coil = LethalCoil::default();
+        for _ in 0..25 {
+            let step = coil.step(0);
+            assert!(!step.hurt);
+            assert_eq!(step.energy_fe, 0);
+        }
+        assert_eq!(coil.ticks, 0);
+        // One affordable tick with exactly the cost hurts and spends it.
+        let step = coil.step(LETHAL_TICK_COST_FE);
+        assert!(step.hurt);
+        assert_eq!(step.energy_fe, 0);
+        assert_eq!(coil.ticks, 1);
+        // Below the cost again: frozen.
+        let step = coil.step(LETHAL_TICK_COST_FE - 1);
+        assert!(!step.hurt);
+        assert_eq!(step.energy_fe, LETHAL_TICK_COST_FE - 1);
+        assert_eq!(coil.ticks, 1);
     }
 
     #[test]

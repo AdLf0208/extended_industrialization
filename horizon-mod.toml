@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.19"
+version = "0.1.20"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's

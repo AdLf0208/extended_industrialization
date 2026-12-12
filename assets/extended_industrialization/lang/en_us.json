@@ -126,5 +126,7 @@
   "item.extended_industrialization.steam_chainsaw": "Steam Chainsaw",
   "item.extended_industrialization.robot_auto_feeder": "Robot Auto Feeder",
   "item.extended_industrialization.canned_food": "Canned Food",
-  "item.extended_industrialization.tin_can": "Tin Can"
+  "item.extended_industrialization.tin_can": "Tin Can",
+  "item.extended_industrialization.tesla_calibrator": "Tesla Calibrator",
+  "block.extended_industrialization.lethal_tesla_coil": "Lethal Tesla Coil"
 }

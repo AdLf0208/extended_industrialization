@@ -627,3 +627,27 @@ the main-inventory tick is), and the fuel crafting remainder (expressible throug
 fixed: the auto-fill never drains its water source (`tryFillWater` fills from a bucket without
 taking the bucket's water, so one bucket is endless 18,000 mB charges); the port extracts the
 1000 mB it fills from, so the bucket empties — proved in game.
+
+## Slice 21 — the tesla calibrator and lethal coil (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Gate-first re-derivation of slice 16's two tesla verdicts against the current pin (`11cd443`,
+`surface.json` greps + in-game probe in `teslacalibrator-0.1.20/census.log` and
+`surface-gate.log`; jar sha256 `cd64b296…518e`). Both slice-16 verdicts were wrong at this pin —
+the first read only the use-event field, the second only the registrar traits:
+
+| Part | Upstream (tag `1.16.5-1.21.1`) | Gate at `11cd443` |
+|---|---|---|
+| calibrator item | `tesla_calibrator` (`EIItems.java:92`, stacksTo 1, generated model): sneak-use a transmitter selects its key onto the held stack (`selected_tesla_network` component: position + block, `TeslaCalibratorItem.java:69-78`), non-sneak use on a receiver links it (`:79-99`), sneak-use air clears (`:104-115`), placement with the calibrator in the offhand links too (`:36-57`) | **expressible** — `UseOnEvent.stack` is `&ItemStack`, but inventory-slot write-back persists stack state through use hooks in game (slices 19–20: `hand_place(...).stack(host)` + `set_held_stack`); the selection rides `custom_data ei_tesla_selected`. The receiver write is `block_entity(level,pos)` + `merge_data` (the `chestslot` route). One click reaches both `use_on` and `use_item` at this pin, so the clear is guarded to later ticks (upstream's consuming `onItemUseFirst`). Offhand placement link: `on_block_placed_by` exists; not probed, deferred |
+| handheld + player receivers | `tesla_handheld_receiver` (`EIItems.java:93`): use on a transmitter selects onto the stack; a carrier becomes a mobile receiver charging inventory energy items, no voltage check (`TeslaHandheldReceiverItem.java:29-62`, `PlayerTeslaReceiver.java:24-47`) | selection expressible by the same slot-write route; player charging needs a transmitter-tick player scan + `ITEM_ENERGY` inserts (the `toolcharge` route) — expressible in principle, **deferred** (outside this slice's assertion) |
+| interdimensional upgrade | `tesla_interdimensional_upgrade` (`EIItems.java:95`, stacksTo 1, EPIC) in a tower upgrade slot makes range/dimension checks pass (`TeslaTowerUpgradeComponent.java:22-45`) | **`blocked(no tower upgrade-slot surface)`** — the tower declares an energy buffer only, no container/upgrade slot; stands |
+| lethal coil | `lethal_tesla_coil` (LV casing model, WITHER/DRAGON_IMMUNE, destroyTime 4, resistance 3,600,000; `EIMachines.java:417-428`): buffer `30 * 20 * eu` EU, every 20th affordable tick pays `eu / 8` EU (+ enchantment-module surcharge) and hurts every living entity in the ±2 box for `eu / 16` (superconductor `Integer.MAX_VALUE` by config) from the `tesla` damage type as a fake player (the placer); players only when its panel toggle is on and never the placer (`LethalTeslaCoilMachineBlockEntity.java:52-62,91-102`; `LethalTeslaCoilComponent.java:64-157,159-182`; `EIConfig.java:77-99`) | **expressible** — no damage registrar exists in any of the 33 registrar traits, but the content datapack file `data/extended_industrialization/damage_type/tesla.json` (message `extended_industrialization.tesla`, scaling never, exhaustion 0.1) registers into the pin's damage catalog: probed in game (`/damage … extended_industrialization:tesla` applied 1.0, cow 10.0 → 9.0, matching the `minecraft:generic` control — `e2e-0.1.20-default-probe2.log`). `EntityRef::hurt(host, type, amount, causing, direct)` is the hurt surface. Gated parts: the fake-player source (no fake-player surface; hurts carry no causing entity), the placer exclusion (no placed-by surface), the enchantment-module surcharge and the kill advancement trigger (no surfaces) |
+
+Implemented: the calibrator item and linking (a receiver feeds only from the transmitter its
+saved key names; link → voltage → range, upstream's check order), and the lethal coil at LV
+(192,000 FE buffer, 40 FE a hit every 20 paid ticks, 2.0 damage, ±2 box, players toggle behind
+the `lethalplayers` harness command, default off). Proved in game (slice 21 ladder in
+`notes.md`): unlinked receivers inert under power (`no_link`, 0 FE), the calibrator flips the
+parsed `info` link to `success` with slice 16's exact FE cycles (tower 16,000 → 0, receiver
+0 → 15,360; coil fair shares), the lethal cow falls 10.0 → 8.0 → 6.0 at exactly 40 FE a hit
+with unpowered and out-of-box controls untouched, and the player keeps 20.0 with the toggle
+off and drops to 18.0 with it on.

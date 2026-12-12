@@ -2943,6 +2943,56 @@ ctl command "setblock 90 100 34 extended_industrialization:tesla_receiver" >/dev
 ctl command "setblock 86 100 34 extended_industrialization:mv_tesla_receiver_hatch" >/dev/null
 ctl command "setblock 90 100 60 extended_industrialization:tesla_receiver" >/dev/null
 ctl wait 8
+# Unlinked controls (slice 21): freshly placed receivers carry no saved
+# network key, so the tower feeds none of them; even powered (drain paid)
+# the in-range receiver stays inert.
+line=$(info 90 100 20)
+echo "  tower before any calibrator link: $line"
+[ "$(tesla_receivers_of "$line")" = 0 ] || fail "the tower would feed a receiver nobody linked: $line"
+rline=$(info 90 100 34)
+echo "  receiver before the link: $rline"
+[ "$(tesla_link_of "$rline")" = no_link ] || fail "a fresh receiver reads linked without the calibrator: $rline"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+rline=$(info 90 100 34)
+echo "  receiver after the powered unlinked wait: $rline"
+[ "$(energy_of "$rline")" = 0 ] || fail "the powered tower fed its unlinked receiver: $rline"
+[ "$(tesla_link_of "$rline")" = no_link ] || fail "the unlinked receiver's link changed under power: $rline"
+echo "  the unlinked control stayed inert under power (receiver 0 FE, link no_link)"
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+# Link with the calibrator (TeslaCalibratorItem.use): sneak-use the tower
+# to select its network onto the held stack, then use the calibrator on
+# the LV receiver and on the MV hatch to write the key onto each.
+ctl command "give @s extended_industrialization:tesla_calibrator" >/dev/null
+ctl wait 6
+CAL_N=$(ctl inventory | jq -r '.counts["extended_industrialization:tesla_calibrator"] // 0')
+echo "  calibrator in inventory: $CAL_N"
+[ "$CAL_N" = 1 ] || fail "the tesla calibrator did not give: $CAL_N"
+ctl select extended_industrialization:tesla_calibrator >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 90 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+echo "  calibrator messages after selecting on the tower: $(ctl messages 10 | jq -r '.chat[]' | grep -F 'Tesla calibrator' | head -2)"
+ctl command "tp @s 90.5 101 33.5" >/dev/null
+ctl wait 6
+ctl interact 90 100 34 up >/dev/null 2>&1 || true
+ctl wait 6
+ctl command "tp @s 86.5 101 33.5" >/dev/null
+ctl wait 6
+ctl interact 86 100 34 up >/dev/null 2>&1 || true
+ctl wait 6
+echo "  calibrator messages after linking: $(ctl messages 10 | jq -r '.chat[]' | grep -F 'Tesla calibrator' | head -3)"
+ctl wait 4
 line=$(info 90 100 20)
 echo "  tower with its receivers: $line"
 [ "$(tesla_receivers_of "$line")" = 1 ] || fail "the tower would not feed exactly the in-range LV receiver: $line"
@@ -3039,6 +3089,27 @@ ctl command "setblock 132 100 30 extended_industrialization:lv_tesla_receiver_ha
 ctl command "setblock 138 100 30 extended_industrialization:hv_tesla_receiver_hatch" >/dev/null
 ctl command "setblock 135 100 36 extended_industrialization:ev_tesla_receiver_hatch" >/dev/null
 ctl wait 8
+# Link the coil's receiver and LV hatch to the coil with the calibrator
+# (still held from the tower leg): sneak-select on the coil, then use the
+# calibrator on each receiver.
+ctl select extended_industrialization:tesla_calibrator >/dev/null
+ctl wait 4
+ctl command "tp @s 135.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 135 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+ctl command "tp @s 135.5 101 29.5" >/dev/null
+ctl wait 6
+ctl interact 135 100 30 up >/dev/null 2>&1 || true
+ctl wait 6
+ctl command "tp @s 132.5 101 29.5" >/dev/null
+ctl wait 6
+ctl interact 132 100 30 up >/dev/null 2>&1 || true
+ctl wait 6
 cline=$(info 135 100 20)
 echo "  coil info: $cline"
 [ "$(tesla_receivers_of "$cline")" = 2 ] || fail "the coil would not feed exactly its two in-range LV receivers (its receiver and the LV hatch): $cline"
@@ -3067,6 +3138,135 @@ echo "  coil receiver after one cycle: $rline"
 [ "$(energy_of "$cline")" = 0 ] || fail "the coil's fill did not spend to 0 (20 drain + 2560 sent): $cline"
 [ "$(energy_of "$rline")" = 1280 ] || fail "the coil's receiver did not read back its fair share of one cycle: $rline"
 echo "  the coil paid 20 FE of drain and transmitted its 2560 FE/t limit (1,280 FE to its receiver)"
+# Damage-type probe (slice 21 gate, no assertion): does the content
+# datapack file register extended_industrialization:tesla as a damage type
+# the lethal coil could hurt with? The /damage reply and the cow's health
+# are echoed either way; the lethal leg is built only on a green probe.
+echo "== the lethal tesla coil: 2.0 damage a hit for 40 FE every 20 paid ticks =="
+# The coil at (240,100,20) hurts every living entity in the ±2 box around
+# its centre for 2.0 from the tesla damage type (registered from this
+# package's content data — the slice-21 probe) every 20th affordable tick,
+# paying 40 FE a hit. A NoAI cow inside the box at (242,100,20) and one
+# outside it at (249,100,20) are the differential; the player stands in
+# the box under the default-off toggle, then under the harness toggle.
+ctl command "fill 238 99 16 252 99 24 minecraft:stone" >/dev/null
+ctl command "fill 238 100 16 252 103 24 minecraft:air" >/dev/null
+ctl command "setblock 240 100 20 extended_industrialization:lethal_tesla_coil" >/dev/null
+REPLY=$(ctl command "summon minecraft:cow 242 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon in-box cow: $REPLY"
+REPLY=$(ctl command "summon minecraft:cow 249 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon out-of-box cow: $REPLY"
+ctl wait 10
+cow_health_near() { ctl entities 5 minecraft:cow | jq -r '.entities[0].health // empty' 2>/dev/null || true; }
+lline=$(info 240 100 20)
+echo "  lethal coil fresh: $lline"
+case "$lline" in
+    *"damage 2 every 20 ticks at 40 FE, players no"*"range 2"*) ;;
+    *) fail "the lethal coil's readout is not the jar's LV rule: $lline" ;;
+esac
+ctl command "tp @s 242.5 101 20.5" >/dev/null
+ctl wait 6
+H0=$(cow_health_near)
+echo "  in-box cow health before: ${H0:-unread}"
+# Stand clear of the cow (a player on its cell pushes a NoAI cow) but
+# inside entities range for the health reads.
+ctl command "tp @s 238.5 101 20.5" >/dev/null
+ctl wait 4
+say "extended_industrialization energy 120 240 100 20"
+REPLY=$(wait_chat "Energy set to 120 FE.")
+echo "  energy: $REPLY"
+LETHAL_DONE=0
+for _ in $(seq 1 40); do
+    lline=$(info 240 100 20)
+    if [ "$(energy_of "$lline")" = 80 ]; then
+        LETHAL_DONE=1
+        break
+    fi
+    ctl wait 2
+done
+H1=$(cow_health_near)
+echo "  in-box cow after the first hit: health ${H1:-unread}; coil: $lline"
+if [ "$H1" != "8.0" ]; then LETHAL_DONE=0; fi
+if [ "$SELFTEST" = lethal ]; then
+    [ "$LETHAL_DONE" = 0 ] \
+        || fail "SELFTEST: the lethal coil's first hit took exactly 2.0 health for exactly 40 FE, so the assertion is alive"
+fi
+[ "$LETHAL_DONE" = 1 ] || fail "the first hit did not take 10.0 -> 8.0 health for 120 -> 80 FE: health ${H1:-unread}, $lline"
+echo "  first hit parsed exact (cow 10.0 -> 8.0, coil 120 -> 80 FE)"
+LETHAL2=0
+H2=""
+for _ in $(seq 1 40); do
+    H2=$(cow_health_near)
+    lline=$(info 240 100 20)
+    if [ "$H2" = "6.0" ] && [ "$(energy_of "$lline")" = 40 ]; then
+        LETHAL2=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  in-box cow after the second hit window: health ${H2:-unread}; coil: $lline"
+[ "$LETHAL2" = 1 ] || fail "the second hit (20 paid ticks on) did not land at 40 FE: health ${H2:-unread}, $lline"
+echo "  second hit parsed exact (cow 8.0 -> 6.0, coil 80 -> 40 FE)"
+# Unpowered control: drained, the cow is hurt no more and the counter freezes.
+say "extended_industrialization energy 0 240 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+ctl wait 25
+H3=$(cow_health_near)
+echo "  in-box cow after the unpowered wait: health ${H3:-unread}"
+[ "$H3" = "6.0" ] || fail "the unpowered coil hurt its cow: health ${H3:-unread}"
+echo "  unpowered control inert (cow still 6.0)"
+# Out-of-box control cow untouched throughout.
+ctl command "tp @s 249.5 101 20.5" >/dev/null
+ctl wait 6
+HO=$(cow_health_near)
+echo "  out-of-box cow health: ${HO:-unread}"
+[ "$HO" = "10.0" ] || fail "the out-of-box cow took damage: ${HO:-unread}"
+echo "  out-of-box control untouched (10.0)"
+# Player toggle: off by default the player in the box is safe; the harness
+# toggle turns the hurt on (the placer exclusion is not ported, deviation 39).
+# Survival, or a creative player is invulnerable and proves nothing.
+ctl command "gamemode survival" >/dev/null
+ctl wait 4
+ctl command "tp @s 241.5 101 20.5" >/dev/null
+ctl wait 6
+say "extended_industrialization energy 120 240 100 20"
+REPLY=$(wait_chat "Energy set to 120 FE.")
+echo "  energy: $REPLY"
+ctl wait 12
+PH=$(ctl state | jq -r '.player.health // empty')
+echo "  player health in the box, toggle off: $PH"
+[ "$PH" = "20.0" ] || fail "the player took damage with the toggle off: $PH"
+say "extended_industrialization lethalplayers 240 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+PH=""
+for _ in $(seq 1 40); do
+    PH=$(ctl state | jq -r '.player.health // empty')
+    if [ "$PH" = "18.0" ]; then
+        break
+    fi
+    ctl wait 3
+done
+echo "  player health in the box, toggle on: $PH"
+[ "$PH" = "18.0" ] || fail "the toggled-on coil did not hurt the player for exactly 2.0: $PH"
+echo "  player toggle parsed exact (off: 20.0 kept, on: 20.0 -> 18.0)"
+# The coil breaks into its own item.
+ctl command "gamemode survival" >/dev/null
+ctl command "item replace entity @s hotbar.0 with minecraft:stone_pickaxe" >/dev/null
+ctl wait 4
+ctl select minecraft:stone_pickaxe >/dev/null
+ctl wait 4
+ctl command "tp @s 240.5 101 21.5" >/dev/null
+ctl wait 6
+ctl look-at-block 240 100 20 up >/dev/null || true
+ctl wait 2
+BROKE=$(ctl break 240 100 20 2>&1 || true)
+echo "  break lethal_tesla_coil: $BROKE"
+jq -e '.drops["extended_industrialization:lethal_tesla_coil"] == 1' <<<"$BROKE" >/dev/null \
+    || fail "the lethal coil did not drop itself: $BROKE"
+ctl command "gamemode creative" >/dev/null
+echo "  lethal coil dropped itself"
 # Temp row for the winding/polished breaks in the final section.
 ctl command "setblock 86 100 44 extended_industrialization:polished_silver_machine_casing" >/dev/null
 ctl command "setblock 88 100 44 extended_industrialization:copper_tesla_winding" >/dev/null
@@ -3876,4 +4076,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on)"

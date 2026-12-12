@@ -35,25 +35,27 @@ use crate::runtime::{
     ChestConfig, ChestMode, ChestSaved, Composter, ComposterSaved, ComposterTier,
     EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU,
     FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts,
-    FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE,
-    OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, ROBOT_FEEDER_ID,
-    SLOTS, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_EXTRACTOR_ID,
-    STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw,
-    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, SuitAbility, Sun,
-    TANK_CAPACITY_MB, TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID,
-    TESLA_TOWER_ID, TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS,
-    TRANSFORMER_ID, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
-    ToolKind, ToolMode, ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector,
-    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape,
-    batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id,
-    chainer_scan, chest_extractable_slots, chest_face_offset, composter_recipe_id,
-    farmer_can_plant, farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles,
-    feeder_should_feed, flattened_id, hive_pos, panel, recipe, steam_break_speed, stripped_id,
-    suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_receiver_tier,
-    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tool_break_speed,
-    tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next,
-    tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
-    waste_area,
+    FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, LETHAL_DAMAGE,
+    LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID, LETHAL_RANGE, LETHAL_TESLA_COIL_ID,
+    LETHAL_TICK_COST_FE, LethalCoil, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS,
+    Panel, PanelSpec, PanelTier, Ports, ROBOT_FEEDER_ID, SLOTS, STACK_SIZE, STEAM,
+    STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT,
+    SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw, SteamExtractor, SteamExtractorPorts,
+    SteamWasteCollector, SteamWastePorts, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID,
+    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
+    TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID,
+    TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode,
+    ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier,
+    Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id,
+    beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan,
+    chest_extractable_slots, chest_face_offset, composter_recipe_id, farmer_can_plant,
+    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed,
+    flattened_id, hive_pos, panel, recipe, steam_break_speed, stripped_id, suit_has_energy,
+    suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_network_key,
+    tesla_parse_network_key, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
+    tesla_tower_tx, tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge,
+    tool_mode_enchantments, tool_mode_next, tool_of, transformer_capacity_fe_i32,
+    transformer_neighbour_tier, transformer_tier_from_word, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -140,10 +142,12 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     for tier in TeslaTier::ALL {
         declare_tesla_hatch(r, tier);
     }
+    declare_lethal_coil(r);
     declare_chest(r);
     declare_transformer(r);
     declare_electric(r);
     declare_steamfeeder(r);
+    declare_calibrator(r);
 }
 
 /// Declare the electric tools and nano suit pieces (slice 19): one item Part
@@ -331,6 +335,10 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         2,
     ));
     event.commands.push(Command::op(
+        "extended_industrialization lethalplayers <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
         "extended_industrialization itemput <amount:integer> <pos:block_pos> <face:word> <item:word>",
         2,
     ));
@@ -426,6 +434,10 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("chestout") => {
             set_chest_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("lethalplayers") => {
+            set_lethal_players(host, event.command);
             Flow::Cancel
         }
         Some("itemput") => {
@@ -4046,14 +4058,33 @@ pub(crate) fn tesla_hatch_battery(tier: TeslaTier) -> ModEnergyBuffer {
     }
 }
 
+/// The dimension id of the level in place (`minecraft:overworld` and kin),
+/// the word a tesla network key names. Every caller here runs against the
+/// level in place (a tick, the acting player's level, or the command's
+/// level — the receiver the readout resolved), so the host's own dimension
+/// word is that level's.
+fn level_dimension_id(host: &dyn Host, _level: mod_api::LevelRef) -> String {
+    host.dimension().to_owned()
+}
+
+/// The network key a receiver's block entity has saved (written by the
+/// calibrator, slice 21), if it carries one.
+fn tesla_link_of(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> Option<String> {
+    let entity = host.block_entity(level, pos)?;
+    let nbt = entity.data(host)?;
+    be_str(&nbt, "tesla_link")
+}
+
 /// The receivers standing in the cube around `source`, read fresh from the
-/// level's blocks: each receiver block's tier and the room in its declared
+/// level's blocks: each receiver block's tier, whether its saved network
+/// key names this transmitter (`network`), and the room in its declared
 /// buffer, through the energy capability (the chainer's target read).
 fn tesla_receivers_at(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
     source: [i32; 3],
     range: i32,
+    network: &str,
 ) -> Vec<TeslaRxTarget> {
     let mut targets = Vec::new();
     for dx in -range..=range {
@@ -4078,10 +4109,15 @@ fn tesla_receivers_at(
                     }
                     None => 0,
                 };
+                let linked = {
+                    let base: &dyn Host = &*host;
+                    tesla_link_of(base, level, pos).as_deref() == Some(network)
+                };
                 targets.push(TeslaRxTarget {
                     pos,
                     tier,
                     room_fe: room,
+                    linked,
                 });
             }
         }
@@ -4096,11 +4132,18 @@ struct TeslaView<'a> {
     level: mod_api::LevelRef,
     source: [i32; 3],
     range: i32,
+    network: String,
 }
 
 impl TeslaPorts for TeslaView<'_> {
     fn receivers(&mut self) -> Vec<TeslaRxTarget> {
-        tesla_receivers_at(self.host, self.level, self.source, self.range)
+        tesla_receivers_at(
+            self.host,
+            self.level,
+            self.source,
+            self.range,
+            &self.network,
+        )
     }
 
     fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32 {
@@ -4125,12 +4168,14 @@ fn tesla_tick(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
     tx: &mut TeslaTransmitter,
+    network: &str,
 ) -> i32 {
     let mut view = TeslaView {
         host,
         level,
         source: tx.source,
         range: tx.range,
+        network: network.to_owned(),
     };
     let _ = tx.tick(&mut view);
     tx.energy_fe
@@ -4167,7 +4212,8 @@ impl BlockEntityPart for CoilPart {
         let before = tesla_coil(pos, be_int(&fields.nbt, "energy"));
         let mut tx = before;
         tx.energy_fe = tx.energy_fe.min(TeslaTier::Lv.buffer_fe_i32());
-        let after = tesla_tick(host, level, &mut tx);
+        let network = tesla_network_key(&level_dimension_id(host, level), pos);
+        let after = tesla_tick(host, level, &mut tx, &network);
         if after != before.energy_fe.min(TeslaTier::Lv.buffer_fe_i32()) {
             set_be_int(&mut fields.nbt, "energy", after);
         } else {
@@ -4221,7 +4267,8 @@ impl BlockEntityPart for TowerPart {
             *event.reply = BlockEntityTickReply::Unchanged;
             return;
         };
-        let after = tesla_tick(host, level, &mut tx);
+        let network = tesla_network_key(&level_dimension_id(host, level), pos);
+        let after = tesla_tick(host, level, &mut tx, &network);
         if after != before {
             set_be_int(&mut fields.nbt, "energy", after);
         } else {
@@ -4254,6 +4301,270 @@ impl BlockEntityPart for ReceiverPart {
 
     fn block_entity_tick(&self, _host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         *event.reply = BlockEntityTickReply::Unchanged;
+    }
+}
+
+/// The lethal tesla coil (`EIMachines.java:417`): its own block entity type
+/// and Part and the LV insert-only buffer (192,000 FE, the coil's battery —
+/// upstream `buildInsertable(casing::canInsertEu)` at the fixed LV tier).
+/// Its hits name the package's own `tesla` damage type, registered from the
+/// content datapack file (slice 21's probe).
+fn declare_lethal_coil(r: &mut dyn Registrar) {
+    let block = r.block_key(LETHAL_TESLA_COIL_ID);
+    let kind = r
+        .block_entity_type("lethal_tesla_coil_block_entity")
+        .blocks(&["lethal_tesla_coil"])
+        .build();
+    let _ = r.block_entity_part(&kind, LethalPart);
+    r.block_energy(&block, tesla_coil_battery());
+}
+
+/// Hurt every living entity in the coil's damage box (`±2` around its
+/// centre, upstream's AABB) for [`LETHAL_DAMAGE`] from the `tesla` damage
+/// type. Players are spared unless the coil's toggle is on (upstream also
+/// spares the placer — no placed-by surface here, deviation 39).
+fn lethal_hurt(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    damages_players: bool,
+) {
+    let reach = LETHAL_RANGE + 0.5;
+    let center = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1]) + 0.5,
+        f64::from(pos[2]) + 0.5,
+    ];
+    let min = [center[0] - reach, center[1] - reach, center[2] - reach];
+    let max = [center[0] + reach, center[1] + reach, center[2] + reach];
+    let Some(entities) = level.entities_in(&*host, min, max) else {
+        return;
+    };
+    for entity in entities {
+        if host.living(entity).is_none() {
+            continue;
+        }
+        let is_player = {
+            let base: &dyn Host = &*host;
+            entity
+                .kind(base)
+                .is_some_and(|kind| kind.id(base) == "minecraft:player")
+        };
+        if is_player && !damages_players {
+            continue;
+        }
+        let _ = entity.hurt(host, LETHAL_DAMAGE_TYPE_ID, LETHAL_DAMAGE, None, None);
+    }
+}
+
+/// The lethal coil's block-entity Part: the runtime's paid-tick rule, with
+/// the counter and the players toggle saved on the entity.
+struct LethalPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for LethalPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for LethalPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let cap = TeslaTier::Lv.buffer_fe_i32();
+        let before_energy = be_int(&fields.nbt, "energy").clamp(0, cap);
+        let before_ticks = be_long(&fields.nbt, "lethal_ticks");
+        let damages_players = matches!(
+            fields.nbt.get(&"lethal_players".into()),
+            Some(Tag::Byte(byte)) if *byte != 0
+        );
+        let mut coil = LethalCoil {
+            ticks: before_ticks,
+        };
+        let step = coil.step(before_energy);
+        if step.hurt {
+            lethal_hurt(host, level, pos, damages_players);
+        }
+        let mut changed = false;
+        if step.energy_fe != before_energy {
+            set_be_int(&mut fields.nbt, "energy", step.energy_fe);
+            changed = true;
+        }
+        if coil.ticks != before_ticks {
+            set_be_long(&mut fields.nbt, "lethal_ticks", coil.ticks);
+            changed = true;
+        }
+        if !changed {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The tesla calibrator (slice 21)
+// ---------------------------------------------------------------------------
+
+/// The calibrator's selected-network key inside `minecraft:custom_data`
+/// (upstream's `selected_tesla_network` component, slice 43's steam shape),
+/// and the game tick it was selected at: upstream's select consumes the
+/// click (`onItemUseFirst`), but at this pin the same click still reaches
+/// `use_item`, whose sneak-clear must not undo a selection made this tick.
+const TESLA_SELECTED_KEY: &str = "ei_tesla_selected";
+const TESLA_SELECTED_AT_KEY: &str = "ei_tesla_selected_at";
+
+/// Declare the tesla calibrator: its item Part only (upstream registers no
+/// energy capability for it; the selection lives on the stack).
+fn declare_calibrator(r: &mut dyn Registrar) {
+    let key = r.item_key(TESLA_CALIBRATOR_ID);
+    r.item_part(key, CalibratorItem);
+}
+
+/// The network key selected on a calibrator stack, if any.
+fn tesla_selected_of(stack: &ItemStack) -> Option<String> {
+    match item_data_of(stack).get(&TESLA_SELECTED_KEY.into()) {
+        Some(Tag::String(word)) if !word.to_string_lossy().is_empty() => {
+            Some(word.to_string_lossy())
+        }
+        _ => None,
+    }
+}
+
+/// Keep `selected` on `stack` beside its other keys; `None` removes it.
+fn write_tesla_selected(stack: &mut ItemStack, selected: Option<(&str, i32)>) {
+    let mut data = item_data_of(stack);
+    match selected {
+        Some((key, at)) => {
+            data.insert(TESLA_SELECTED_KEY.into(), Tag::String(key.into()));
+            data.insert(TESLA_SELECTED_AT_KEY.into(), Tag::Int(at));
+        }
+        None => {
+            data.remove(&TESLA_SELECTED_KEY.into());
+            data.remove(&TESLA_SELECTED_AT_KEY.into());
+        }
+    }
+    write_item_data(stack, data);
+}
+
+/// The game tick a calibrator stack's selection was made at, 0 when absent.
+fn tesla_selected_at_of(stack: &ItemStack) -> i32 {
+    match item_data_of(stack).get(&TESLA_SELECTED_AT_KEY.into()) {
+        Some(Tag::Int(at)) => *at,
+        _ => 0,
+    }
+}
+
+/// The tesla calibrator's Part (`TeslaCalibratorItem.java:36-114`):
+/// sneak-use a transmitter (coil or tower) to select its network key onto
+/// the held stack, use a receiver to link it (the key saved on the
+/// receiver's block entity), sneak-use air to clear the selection. The
+/// held stack is read and written through its inventory slot (the
+/// slice-20 route), since `UseOnEvent.stack` itself is read-only. The
+/// offhand placement link is not ported (deviation 39).
+struct CalibratorItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for CalibratorItem {
+    fn use_on(&self, host: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        let player = server.player(event.player)?;
+        let level = player.level(&*server)?;
+        let base: &dyn Host = &*server;
+        let block = level.block(base, event.pos)?.id(base);
+        let sneak = player.entity().is_shift_key_down(&*server).unwrap_or(false);
+        if sneak && (block == TESLA_COIL_ID || block == TESLA_TOWER_ID) {
+            let key = tesla_network_key(&level_dimension_id(base, level), event.pos);
+            let at = i32::try_from(level.game_time(base).unwrap_or(0)).unwrap_or(i32::MAX);
+            let place = hand_place(player, event.hand);
+            let mut stack = place.stack(&mut *server)?;
+            write_tesla_selected(&mut stack, Some((&key, at)));
+            set_held_stack(server, player, event.hand, stack);
+            let _ = server.commands().feedback(Text::literal(format!(
+                "Tesla calibrator selected network {key}."
+            )));
+            return Some(InteractionResult::Success);
+        }
+        if !sneak && tesla_receiver_tier(&block).is_some() {
+            let place = hand_place(player, event.hand);
+            let stack = place.stack(&mut *server)?;
+            match tesla_selected_of(&stack) {
+                Some(key) => {
+                    if let Some(entity) = server.block_entity(level, event.pos) {
+                        let mut patch = Compound::new();
+                        patch.insert("tesla_link".into(), Tag::String(key.as_str().into()));
+                        let _ = entity.merge_data(&mut *server, patch);
+                    }
+                    let _ = server.commands().feedback(Text::literal(format!(
+                        "Tesla calibrator linked the receiver to {key}."
+                    )));
+                }
+                None => {
+                    let _ = server
+                        .commands()
+                        .feedback(Text::literal("Tesla calibrator: no network selected."));
+                }
+            }
+            return Some(InteractionResult::Success);
+        }
+        None
+    }
+
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        let player = server.player(event.player)?;
+        let sneak = player.entity().is_shift_key_down(&*server).unwrap_or(false);
+        if !sneak {
+            return None;
+        }
+        let place = hand_place(player, event.hand);
+        let mut stack = place.stack(&mut *server)?;
+        // The same click that selected on a transmitter also reaches this
+        // hook at this pin; upstream's consuming select means a genuine
+        // sneak-use-air clear is a later tick's click.
+        let now = player
+            .level(&*server)
+            .and_then(|level| level.game_time(&*server))
+            .unwrap_or(0);
+        if i64::from(tesla_selected_at_of(&stack)) >= now {
+            return Some(InteractionResult::Success);
+        }
+        write_tesla_selected(&mut stack, None);
+        set_held_stack(server, player, event.hand, stack);
+        let _ = server
+            .commands()
+            .feedback(Text::literal("Tesla calibrator selection cleared."));
+        Some(InteractionResult::Success)
+    }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+        if let Some(key) = tesla_selected_of(event.stack) {
+            event.lines.push((
+                Text::literal(format!("Selected network: {key}")),
+                0xFFFFFF55,
+            ));
+        }
+        let _ = host;
     }
 }
 
@@ -4486,6 +4797,52 @@ fn chest_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<
         closed.join(", "),
         slots.join(", "),
     ))
+}
+
+/// `/extended_industrialization lethalplayers <x> <y> <z> <on|off>`: the
+/// harness surface for the lethal coil's damages-players toggle (upstream's
+/// configuration panel; default off, and the placer exclusion is not
+/// ported — deviation 39).
+fn set_lethal_players(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization lethalplayers <x> <y> <z> <on|off>",
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = tesla_block_at(base, command, pos, LETHAL_TESLA_COIL_ID) else {
+        say(
+            host,
+            "That block entity is not a lethal tesla coil; nothing was changed.",
+        );
+        return;
+    };
+    let on = match mode {
+        "on" => true,
+        "off" => false,
+        _ => {
+            say(
+                host,
+                format!("Unknown lethal players mode '{mode}': on or off."),
+            );
+            return;
+        }
+    };
+    let mut patch = Compound::new();
+    patch.insert("lethal_players".into(), Tag::Byte(if on { 1 } else { 0 }));
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!(
+            "Lethal coil players damage set to {}.",
+            if on { "on" } else { "off" }
+        ),
+    );
 }
 
 /// `/extended_industrialization chestslot <slot> <x> <y> <z> <mode|cap:N>`:
@@ -5104,17 +5461,19 @@ fn tesla_receiver_at(
 }
 
 /// How many receivers a transmitter at `source` with `tier` and `range`
-/// would feed this tick (same tier, in range), for the readout.
+/// would feed this tick (linked to its network, same tier, in range), for
+/// the readout.
 fn tesla_fed_count(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
     source: [i32; 3],
     tier: TeslaTier,
     range: i32,
+    network: &str,
 ) -> usize {
-    tesla_receivers_at(host, level, source, range)
+    tesla_receivers_at(host, level, source, range, network)
         .iter()
-        .filter(|target| target.tier == tier)
+        .filter(|target| target.linked && target.tier == tier)
         .count()
 }
 
@@ -5125,7 +5484,8 @@ fn coil_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) -
     let level = entity.level(host)?;
     let energy = be_int(&nbt, "energy").clamp(0, TeslaTier::Lv.buffer_fe_i32());
     let tx = tesla_coil(pos, energy);
-    let fed = tesla_fed_count(host, level, pos, TeslaTier::Lv, TESLA_COIL_RANGE);
+    let network = tesla_network_key(&level_dimension_id(host, level), pos);
+    let fed = tesla_fed_count(host, level, pos, TeslaTier::Lv, TESLA_COIL_RANGE, &network);
     let now = level.game_time(host).unwrap_or(0);
     Some(format!(
         "{} at {},{},{}: {}/{} FE ({} EU), lv, range {}, drain {} FE/t, transfer {} FE/t, receivers {}, t={now}",
@@ -5140,6 +5500,36 @@ fn coil_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) -
         tx.drain_fe,
         tx.transfer_fe,
         fed,
+    ))
+}
+
+/// A lethal tesla coil's info line: its buffer, the damage rule's numbers,
+/// and the saved players toggle and paid-tick counter.
+fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let level = entity.level(host)?;
+    let energy = be_int(&nbt, "energy").clamp(0, TeslaTier::Lv.buffer_fe_i32());
+    let players = matches!(
+        nbt.get(&"lethal_players".into()),
+        Some(Tag::Byte(byte)) if *byte != 0
+    );
+    let ticks = be_long(&nbt, "lethal_ticks");
+    let now = level.game_time(host).unwrap_or(0);
+    Some(format!(
+        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, t={now}",
+        LETHAL_TESLA_COIL_ID,
+        pos[0],
+        pos[1],
+        pos[2],
+        energy,
+        TeslaTier::Lv.buffer_fe_i32(),
+        energy / FE_PER_EU,
+        LETHAL_DAMAGE,
+        LETHAL_DAMAGE_INTERVAL,
+        LETHAL_TICK_COST_FE,
+        if players { "yes" } else { "no" },
+        ticks,
+        LETHAL_RANGE as i32,
     ))
 }
 
@@ -5170,7 +5560,8 @@ fn tower_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) 
     };
     let info = TESLA_TOWER_TIERS[index];
     let source = tesla_tower_source(pos, &facing);
-    let fed = tesla_fed_count(host, level, source, info.tier, info.max_distance);
+    let network = tesla_network_key(&level_dimension_id(host, level), pos);
+    let fed = tesla_fed_count(host, level, source, info.tier, info.max_distance, &network);
     let drain_fe = info.drain_eu * i64::from(FE_PER_EU);
     let transfer_fe = info.max_transfer_eu * i64::from(FE_PER_EU);
     Some(format!(
@@ -5192,9 +5583,10 @@ fn tower_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) 
     ))
 }
 
-/// A tesla receiver's info line: its buffer and tier, and the link state of
-/// the best transmitter answering it (success over mismatching voltage over
-/// too far, scanning the coil-range cube for coils and formed towers).
+/// A tesla receiver's info line: its buffer and tier, and its link state
+/// against the transmitter its saved network key names (slice 21: no saved
+/// key, a key for another dimension, or that transmitter gone reads
+/// `no_link`; a linked transmitter reads voltage, then range).
 fn receiver_line(
     host: &mut dyn ServerHost,
     tier: TeslaTier,
@@ -5207,53 +5599,42 @@ fn receiver_line(
     let id = level.block(host, pos)?.id(host);
     let base: &dyn Host = &*host;
     let mut best: Option<(TeslaReceiverState, [i32; 3])> = None;
-    let rank = |state: TeslaReceiverState| match state {
-        TeslaReceiverState::Success => 3,
-        TeslaReceiverState::MismatchingVoltage => 2,
-        TeslaReceiverState::TooFar => 1,
-        TeslaReceiverState::NoLink => 0,
-    };
-    for dx in -32..=32 {
-        for dy in -32..=32 {
-            for dz in -32..=32 {
-                let at = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
-                let Some(found) = block_id_at(base, level, at) else {
-                    continue;
-                };
-                let candidate = if found == TESLA_COIL_ID {
-                    Some((
-                        tesla_check(at, pos, TESLA_COIL_RANGE, TeslaTier::Lv, tier),
-                        at,
-                    ))
-                } else if found == TESLA_TOWER_ID {
-                    let facing = level.block_property(base, at, "facing").unwrap_or_default();
-                    tesla_tower_formed_shape(&facing, at, &|p| block_id_at(base, level, p)).map(
-                        |index| {
-                            let info = TESLA_TOWER_TIERS[index];
-                            (
-                                tesla_check(
-                                    tesla_tower_source(at, &facing),
-                                    pos,
-                                    info.max_distance,
-                                    info.tier,
-                                    tier,
-                                ),
-                                at,
-                            )
-                        },
-                    )
-                } else {
-                    None
-                };
-                if let Some(candidate) = candidate {
-                    let better = best
-                        .as_ref()
-                        .is_none_or(|(state, _)| rank(candidate.0) > rank(*state));
-                    if better {
-                        best = Some(candidate);
-                    }
+    let saved = be_str(&nbt, "tesla_link");
+    let own_dim = level_dimension_id(host, level);
+    if let Some((_tx_dim, tx_pos)) = saved
+        .as_deref()
+        .and_then(tesla_parse_network_key)
+        .filter(|(dim, _)| *dim == own_dim)
+    {
+        match block_id_at(base, level, tx_pos).as_deref() {
+            Some(TESLA_COIL_ID) => {
+                best = Some((
+                    tesla_check(true, tx_pos, pos, TESLA_COIL_RANGE, TeslaTier::Lv, tier),
+                    tx_pos,
+                ));
+            }
+            Some(TESLA_TOWER_ID) => {
+                let facing = level
+                    .block_property(base, tx_pos, "facing")
+                    .unwrap_or_default();
+                if let Some(index) =
+                    tesla_tower_formed_shape(&facing, tx_pos, &|p| block_id_at(base, level, p))
+                {
+                    let info = TESLA_TOWER_TIERS[index];
+                    best = Some((
+                        tesla_check(
+                            true,
+                            tesla_tower_source(tx_pos, &facing),
+                            pos,
+                            info.max_distance,
+                            info.tier,
+                            tier,
+                        ),
+                        tx_pos,
+                    ));
                 }
             }
+            _ => {}
         }
     }
     let (state, tx_pos) = best.unwrap_or((TeslaReceiverState::NoLink, pos));
@@ -5643,6 +6024,14 @@ fn set_be_int(nbt: &mut Compound, key: &str, value: i32) {
     nbt.insert(key.into(), Tag::Int(value));
 }
 
+/// A saved string of the block entity's compound, `None` when absent.
+fn be_str(nbt: &Compound, key: &str) -> Option<String> {
+    match nbt.get(&key.into()) {
+        Some(Tag::String(value)) => Some(value.to_string_lossy()),
+        _ => None,
+    }
+}
+
 /// A saved long of the block entity's compound, 0 when absent.
 fn be_long(nbt: &Compound, key: &str) -> i64 {
     match nbt.get(&key.into()) {
@@ -5901,6 +6290,13 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = tesla_block_at(host, command, pos, LETHAL_TESLA_COIL_ID) {
+        match lethal_line(host, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     if let Some(entity) = tesla_block_at(host, command, pos, TESLA_TOWER_ID) {
         match tower_line(host, entity, pos) {
             Some(line) => say(host, line),
@@ -6069,6 +6465,12 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         (entity, amount.clamp(0, TeslaTier::Lv.buffer_fe_i32()))
     } else if let Some(entity) = tesla_block_at(base, command, pos, TESLA_TOWER_ID) {
+        if entity.data(base).is_none() {
+            say(host, "No block entity there.");
+            return;
+        }
+        (entity, amount.clamp(0, TeslaTier::Lv.buffer_fe_i32()))
+    } else if let Some(entity) = tesla_block_at(base, command, pos, LETHAL_TESLA_COIL_ID) {
         if entity.data(base).is_none() {
             say(host, "No block entity there.");
             return;

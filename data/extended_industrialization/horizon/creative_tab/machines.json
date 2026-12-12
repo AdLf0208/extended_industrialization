@@ -75,6 +75,8 @@
     "extended_industrialization:steam_chainsaw",
     "extended_industrialization:robot_auto_feeder",
     "extended_industrialization:canned_food",
-    "extended_industrialization:tin_can"
+    "extended_industrialization:tin_can",
+    "extended_industrialization:tesla_calibrator",
+    "extended_industrialization:lethal_tesla_coil"
   ]
 }

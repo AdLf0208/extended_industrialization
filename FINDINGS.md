@@ -492,3 +492,47 @@ parts have no pin surface and are gated per part: per-face modes
 the extract toggle on the external capability path
 (`blocked(no can-take/extract admission hook)`), and lock-by-item
 (`blocked(no item-id resolution in can_place_item)` — no host, opaque key).
+
+## Slice 18 — the universal transformer (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Verified against the jar (`extended-industrialization-1.16.5-1.21.1.jar`: the
+`universal_transformer` blockstate/model/loot table, its side/top overlay
+textures, the craft/assembler recipes) and the tag source
+(`EIMachines.java:376-379`, `UniversalTransformerMachineBlockEntity.java`,
+`TransformerTierComponent.java`,
+`machines/guicomponent/universaltransformer/UniversalTransformerSlots.java`;
+MI's `CableTier.java`, `EnergyComponent.java`, `EnergyHelper.java` and
+`OrientationComponent.java` read in the `modern_industrialization` clone at
+`a02b76f` as analysis only):
+
+| What | Upstream | Where |
+|---|---|---|
+| machine | `hook.builder("universal_transformer", …, UniversalTransformerMachineBlockEntity::new)` with `builtinModel(CableTier.LV.casing, …, top+side, front(false).active(false).outputTextureEnergy())` and `registerEnergyApi` only — `getInventory()` is `MIInventory.EMPTY`, no tanks | `EIMachines.java:376-379`; `UniversalTransformerMachineBlockEntity.java:79-83` |
+| tiers | two `TransformerTierComponent`s (from, to): the casing item in each GUI slot names its tier (`CableTier.itemKey` match: MV advanced hull, HV turbo hull, EV highly-advanced hull, SV quantum hull; LV's key is null, so an empty/unmatched slot stays LV). Defaults LV/LV; saved as `casing_from`/`casing_to`; casing stacks are `DropableComponent` drops | `TransformerTierComponent.java:33-76,88-103`; `CableTier.java:51-55` |
+| buffer | one `EnergyComponent` of capacity `200 * max(from.eu, to.eu)` EU (LV/LV 6,400 EU, LV/MV 25,600 EU, EV/EV 1,638,400 EU); `storedEu` saved | `UniversalTransformerMachineBlockEntity.java:55`; `EnergyComponent.java` |
+| handlers | `buildInsertable(from::canInsertEu)` and `buildExtractable(to::canInsertEu && redstone)` — per-call uncapped (`receive`/`extract` bounded only by room/stored), gated by `canConnect(tier)` equality on each side | `:56-57`; `EnergyComponent.java` (`buildInsertable`/`buildExtractable`) |
+| face routing | step-up (`from.eu < to.eu`): output face is extractable, all others insertable. Step-down/equal: output face insertable, all others extractable | `:93-96,177-192` (`registerEnergyApi`) |
+| tick | step-up: `EnergyHelper.autoOutput` to the output neighbour only; else to every direction but the output. `autoOutput` gates on `storage.canConnect(toTier)` then `EnergyStorageUtil.move(source, dest, Long.MAX_VALUE)` — no per-tick cap in the transformer | `:99-120`; MI `EnergyHelper.java:38-47` |
+| orientation | `OrientationComponent.Params(true, false, false)`: `outputDirection` default NORTH (placement sets it from the placer's view; sneak-wrench sets the clicked face), saved | `:47`; MI `OrientationComponent.java:41-44,95-121` |
+| item use | right-click with an energy item drains the item into the buffer, else charges the item from it (per-stack-count loop) | `:122-175` |
+| model | MI `machine` loader over the LV casing, EI side/top overlays, MI `output_energy` overlay; jar blockstate is the single `""` variant | jar `models/block/universal_transformer.json` |
+| own recipes | craft (tin/aluminum/electrum cables over a basic hull) and assembler rows naming MI items — not carried, as for slices 1-17; the creative tab is the entry point | jar data `recipe/machines/universal_transformer/` |
+
+The brief's numeric-ratio pointer is corrected by the artefact: EU is
+conserved through the one buffer (insert EU out = extract EU out), so at
+this port's 10 FE/EU the moved FE in equals the moved FE out exactly; the
+tiers show as capacity (`200 * max`), face routing (step-up vs the rest)
+and TO-tier acceptance. At the pin the buffer/tick half is carryable on
+the chainer/chest surface (a static `ModEnergyBuffer` at the EV/EV
+ceiling, a tick that reads neighbour blocks and pushes through the energy
+capability, saved tiers/output behind a harness command). Gated per part:
+the dynamic capacity and the insert/extract face split
+(`blocked(no dynamic capacity/face routing in ModEnergyBuffer)` — static
+registration), source-tier admission on capability insert
+(`blocked(no energy insert admission hook)`), the casing GUI slots and
+their drops (MI hull items this package cannot register; no GUI carrier),
+the redstone gate and the item drain/charge use (no port precedent), and
+superconductor pairings (`blocked(ModEnergyBuffer capacity i32 overflow)`,
+the SV hatch precedent). A neighbour's cable tier has no Horizon surface
+(no cable blocks are ported); the block's own tier is the proxy, as for
+the tesla receivers (deviation 39's shape).

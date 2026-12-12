@@ -1301,7 +1301,12 @@ none of which this campaign's MI port registers; the creative tab is the entry p
 | **per-face input/output/closed modes** (the brief's west-in/east-out pointer) | **blocked(no per-face container admission hook)** — upstream has no per-face slot modes at all (`registerItemApi` ignores direction; the one directional state is the output face), and at `11cd443` `ModContainer` faces are static at registration while `can_place_item` carries no face, so no face could be closed even as a deviation (deviation 40) |
 | **the per-slot extract gate on the capability/hopper path** | **blocked(no can-take/extract admission hook)** — `surface.json` has no take/extract admission hook and `outputs` is static, so a hopper or pipe can still pull a configured-closed slot; the port's own auto-extract tick honours the toggle (deviation 40) |
 | **locking a slot to one item** (`playerLocked`/`lockedInstance`), the GUI slot panel, the 9x6 menu and the sneak-wrench | **blocked(no item-id resolution in can_place_item)** for the lock — the hook's event carries no host and `ItemKey` is opaque, so an incoming stack cannot be compared with a locked item id; the GUI/menu/wrench are **not ported** (no menu is declared; `chestslot`/`chestout` are the command surface, deviation 4's shape) |
-| universal transformer | **not ported** — the next recorded family |
+| **the universal transformer's buffer and capacity** (one store of `200 * max(from,to)` EU, LV/LV default) | **tested** (slice 18, `0.1.17` at `11cd443`) — a fresh transformer reads `0/64000 FE (0 EU), from lv to lv, output north, step-down`; set LV->MV it reads `0/256000 FE … from lv to mv, output west, step-up`. Unit-tested (`transformer_defaults_are_lv_to_lv_out_north`, `transformer_capacity_is_200_times_the_higher_tier`, `transformer_status_reports_the_dynamic_capacity`, `the_transformer_declares_the_ev_ceiling_both_ways`). The declared buffer is the static EV/EV ceiling (16,384,000 FE); the dynamic capacity rides in the saved config (deviation 41) |
+| **the equal-tier tick** (step-down/equal branch: every face but the output, TO-tier neighbours only) | **tested** (slice 18) — 25,600 FE pushed through the energy capability (`Inserted 25600 FE through the south face.`) drains on the tick to exactly 25,600 FE in the west LV receiver (source parsed back to 0), with the east MV hatch (wrong tier) and the north receiver on the output face (LV, wrong face) both parsed at 0. Unit-tested (`transformer_output_faces_follow_the_step_direction`, `transformer_accepts_only_the_to_tier`) |
+| **the step-up tick** (LV->MV: the output face only) | **tested** (slice 18) — 25,600 FE in drains to exactly 25,600 FE in the west MV hatch on the configured output face, with the east MV hatch (right tier, wrong face) and the north LV receiver (wrong tier) both parsed at 0; a superconductor pairing is refused (`Superconductor transformer pairs overflow the declared FE buffer; nothing was changed.`) |
+| **the universal transformer block** | **tested** (slice 18) — placed, read back (`info` store/tiers/output/routing), configured through the `transformer` command and broken into its own item (26.3 loot); an unmodded game answers `Unknown block type` for it |
+| **the from-tier admission on capability insert; the casing GUI slots/drops; the redstone gate; the item drain/charge use** | **blocked(no energy insert admission hook)** for source-tier admission — `BlockEntityPart` has no energy-side admission hook at `11cd443`, so any FE source fills any face (deviation 41); the casing slots, their hull items and drops, the redstone control and the right-click item exchange are **not ported** (`transformer`/`energypush` are the harness surface) |
+| **superconductor transformer pairings** | **blocked(ModEnergyBuffer capacity i32 overflow)** — `200 * 128,000,000` EU is 2.56e11 FE against an i32 declared capacity, the SV hatch's gate (deviation 41); the tick never auto-feeds a neighbour presenting no tier (foreign blocks), recorded with it |
 | **the tesla tower's shape** (five winding tiers of the 212-block, 17-layer template) | **tested** (slice 16, `0.1.15` at `11cd443`) — the pure rule decodes every registered tier (212 members: 23 S, 16 P, 129 T, 44 winding) and matches a built shape block-for-block; in game the copper shape forms (parsed `formed yes`, shape 0) and missing one silver block reads `formed no`. Unit-tested (`the_tower_shape_is_the_jars_212_blocks_over_17_layers`). The shape's energy-hatch blocks are **not ported** (deviation 39) |
 | **the tower/receiver cycle** (drain 640 FE, then 15,360 FE over the range cube at the same voltage) | **tested** (slice 16) — in game one cycle spends a 16,000 FE fill to 0 with the LV receiver reading back exactly 15,360 FE through `info` and drained through the capability. Unit-tested (`a_linked_in_range_receiver_gains_the_exact_fe`, `tesla_distribution_shares_fairly_after_the_smallest_room`) |
 | **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
@@ -1655,28 +1660,95 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     craft/packer recipes are not carried (see Content); the creative tab is the
     entry point.
 
+41. **The transformer conserves EU — tiers gate, they do not scale; its
+    capacity and face split are static declarations, its casing slots a
+    command** (slice 18): upstream holds one buffer of
+    `200 * max(from.eu, to.eu)` EU behind an insertable gated on the FROM
+    cable tier and an extractable gated on the TO tier (plus redstone),
+    routes by step direction (step-up: output face extractable, the rest
+    insertable; otherwise the reverse), and its tick pushes the store to
+    TO-tier neighbours (output face only when stepping up, every other
+    face otherwise) with no per-tick cap. EU in is EU out, so at this
+    port's 10 FE/EU the moved FE matches exactly on both stores — the
+    brief's conversion-ratio pointer corrected by the artefact (see
+    FINDINGS slice 18). What the pin cannot say: the capacity is dynamic
+    in the saved tiers but `ModEnergyBuffer` is a static registration, so
+    the declaration takes the EV/EV ceiling (16,384,000 FE, both ways,
+    every face) and the info line reports the dynamic capacity — a
+    capability fill past the dynamic cap is stored until the tick clamps
+    its reading to it (`blocked(no dynamic capacity in ModEnergyBuffer)`);
+    the insert/extract face split follows output direction × step
+    direction, which static faces cannot key on, so the buffer answers
+    both ways on every face while the tick still routes by them
+    (`blocked(no dynamic face routing in ModEnergyBuffer)`, the chainer
+    precedent); and no energy-side admission hook exists in
+    `BlockEntityPart`, so the FROM-tier gate on inserts is unenforceable
+    (`blocked(no energy insert admission hook)`) — any FE source fills
+    any face, while the TO-tier gate lives in the tick. A neighbour's
+    cable tier has no Horizon surface (no cables are ported): the tick
+    reads the neighbour block's own tier (tesla receivers/hatches by id,
+    this package's electric machines LV — deviation 39's proxy), so a
+    foreign energy block presenting no tier is never auto-fed, and a
+    transformer never feeds another transformer. The casing GUI slots
+    hold MI hull items this package cannot register in its namespace, so
+    the tiers are a harness command (`transformer <pos> <from> <to>
+    <face>`, saved as tier words where upstream saves the stacks), the
+    casing drops on break are not ported with them, the output face
+    defaults north (upstream sets it from the placer's view; `onPlaced`
+    has no port surface here), the redstone gate on the extractable side
+    is not ported (every slice's precedent), and the right-click item
+    drain/charge exchange is not ported (no held-stack energy exchange
+    precedent in this port). Superconductor pairings are
+    `blocked(ModEnergyBuffer capacity i32 overflow)` — `200 * 128,000,000`
+    EU overflows the declared i32 FE capacity, the SV hatch's gate — and
+    the command refuses the tier with that message. The transformer's own
+    craft/assembler recipes are not carried (MI components); the creative
+    tab is the entry point.
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
 
-The universal transformer (`universal_transformer`, the last unported machine
-family in the recorded order), gated: jar inventory first from tag
-`1.16.5-1.21.1` (registration in `EIMachines.java`, its tanks/slots/buffer or
-lack of them, its EU conversion rule and limits, blockstate/model/loot), the
-per-part pin gate before coding (`block_energy` with a per-tier insert/extract
-cap and a tick that converts between the declared buffer and the neighbour
-capability is the shape slices 1-16 already run, so the gate is expected to
-pass on the energy leg). In-game assertion when expressible: fill its store
-through the energy capability at one tier, tick, and assert the parsed readout
-shows exactly the converted FE moved to a same-tier neighbour and nothing to
-a wrong-tier one (parsed FE before/after on both stores, the conversion ratio
-read from the jar's numbers, not assumed 1:1 in FE). Behind it: the nano suit
-and electric tools (item/armour components), and the lethal coil and
-calibrator linking when their gates open (deviation 39) and the chest's
-per-face/lock parts when theirs do (deviation 40).
+The nano suit and electric tools (the jar's item/armour family,
+`EINanoSuit*` / electric tool items — the recorded order's next family now
+the transformer has landed), gated: jar inventory first from tag
+`1.16.5-1.21.1` (item registrations, per-item energy capacities and tiers,
+tool behaviours and costs, armour set effects, models/textures), the
+per-part pin gate before coding (`item_energy_buffer` for the item FE
+store, `use_item_on`/`right_click_block` for tool use, equip reads for the
+armour pieces — each checked against `surface.json` at `11cd443` before
+coding). In-game assertion when expressible: charge an electric tool
+through the item energy capability, use it on its target (mine the block /
+hit the entity / till), and assert the parsed item FE before/after drops
+by exactly the jar's EU cost with the effect applied, plus a wrong-tier or
+uncharged control that does nothing; for the suit, equip a piece and assert
+the parsed effect/protection readout. Behind it: the lethal coil and
+calibrator linking when their gates open (deviation 39), the chest's
+per-face/lock parts (deviation 40), and the transformer's casing slots,
+redstone gate and item exchange (deviation 41) when theirs do.
 
 ## Changelog
 
+- **0.1.17 (slice 18, pin `11cd443`)**: the universal transformer — one buffer
+  of `200 * max(from,to)` EU (64,000 FE LV/LV, 256,000 FE LV/MV; declared at
+  the static EV/EV ceiling, deviation 41) whose tiers gate acceptance rather
+  than scale the FE: EU in is EU out, step-up feeds only the output face and
+  step-down/equal every other face, and the tick delivers only to TO-tier
+  neighbours. Set through the `transformer` command (from/to tiers + output
+  face saved), filled through the energy capability (`energypush`). Blocked:
+  source-tier admission (`blocked(no energy insert admission hook)`),
+  dynamic capacity/face routing in the static declaration, casing
+  slots/drops, the redstone gate and item exchange (deviation 41), and
+  superconductor pairings (`blocked(ModEnergyBuffer capacity i32 overflow)`);
+  the brief's conversion-ratio pointer corrected by the artefact (conserved
+  EU, tier gating). Proved in game: 25,600 FE filled through the capability
+  drains exactly to the LV receiver west in LV/LV (MV hatch east and the
+  north output-face receiver at 0), and exactly to the MV hatch on the west
+  output face in LV->MV step-up (east MV hatch and north LV receiver at 0),
+  with an SV pairing refused. `SELFTEST=transformer` inverts the equal-tier
+  assertion (`EXIT:1`); the chest, tesla, chainer, beacon, processing-array,
+  farmer, large-furnace, waste, composter, brewery, extractor, honey and
+  distilled legs stay green in the same run.
 - **0.1.16 (slice 17, pin `11cd443`)**: the large configurable chest — one 54-slot
   pool (`large_configurable_chest`) open both ways on every face, each slot's pipe
   insert/extract toggles and adjusted capacity saved per slot (the insert side
@@ -1920,6 +1992,45 @@ One red leg, a harness-order defect, kept (the port was green throughout):
 transmissions (30,720 FE) instead of one cycle's 15,360 FE; the harness read was
 fixed and the final run parses exact. The leg is headless; no screenshot exists,
 and every claim is a parsed `ctl`/`info` readout.
+
+### Ladder — 0.1.17 (the universal transformer, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the transformer runtime tests, the declaration/NBT tests and no implementation | compile failed, exit 101, 36 errors (`TransformerConfig`/`transformer_battery`/`TRANSFORMER_ID` not found) (`transformer-0.1.17/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied through scoped local slots, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **199 passed** (was 190), 0 failed, clippy exit 0, `FMT_CHECK_EXIT:0` (`transformer-0.1.17/sdk-ladder.log`; the first compile iteration's host-borrow error in the tick was fixed by scoping the neighbour read before the insert) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`transformer-0.1.17/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **358,349 B**, SHA-256 `55645da7cdd37ed773a2ca68a3a5e8acabae0792cd55fe36381084317b5bc788`, 427 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`transformer-0.1.17/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.17 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 358,349 B (`transformer-0.1.17/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **52** recipe/loot files, every one in the 26.3 dialect (`transformer-0.1.17/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`transformer-0.1.17/sdk-verify-package.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-5b06307e32fd` (`transformer-0.1.17/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.16) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`transformer-0.1.17/e2e-0.1.17-default.log`); the chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the transformer |
+| counterfactual | `SELFTEST=transformer tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the LV transformer drained 25600 FE into the west LV receiver, so the assertion is alive` + `EXIT:1` (`transformer-0.1.17/e2e-0.1.17-selftest-transformer.log`) |
+
+The transformer lines quoted from `e2e-0.1.17-default.log`:
+
+```
+  transformer A info: …:universal_transformer at 157,100,20: 0/64000 FE (0 EU), from lv to lv, output north, step-down, t=8307
+  energypush: Inserted 25600 FE through the south face.
+  transformer A after the ticks: …: 0/64000 FE (0 EU), …
+  west LV receiver: …:tesla_receiver at 156,100,20: 25600/192000 FE (2560 EU), lv, …
+  east MV hatch: …:mv_tesla_receiver_hatch at 158,100,20: 0/768000 FE (0 EU), mv, …
+  north LV receiver (output face): …:tesla_receiver at 157,100,19: 0/192000 FE (0 EU), lv, …
+  LV->LV exact: 25600 FE in through the capability, 25600 FE out west, 0 east (wrong tier), 0 north (output face)
+  transformer sv refusal: Superconductor transformer pairs overflow the declared FE buffer; nothing was changed.
+  transformer: Transformer set to lv -> mv, output west.
+  transformer B info: …:universal_transformer at 161,100,20: 0/256000 FE (0 EU), from lv to mv, output west, step-up, t=8373
+  west MV hatch (output face): …:mv_tesla_receiver_hatch at 160,100,20: 25600/768000 FE (2560 EU), mv, …
+  east MV hatch (right tier, wrong face): …: 0/768000 FE (0 EU), mv, …
+  LV->MV exact: 25600 FE in, 25600 FE out the west output face, 0 east (wrong face), 0 north (wrong tier)
+  break universal_transformer at 157,100,20: {"block":"minecraft:air",…,"drops":{"extended_industrialization:universal_transformer":1},…}
+```
+
+The leg is headless; no screenshot was taken; every claim is a parsed
+`ctl`/`info` readout. No red e2e leg was needed: the first default run
+passed whole.
 
 ### Ladder — 0.1.16 (the large configurable chest, pin `11cd443`)
 
@@ -2599,8 +2710,9 @@ port's own counter.
 
 ## Next slice
 
-**The universal transformer** — see the `## Next slice` section after deviation
-40 above (the last unported machine family in the recorded order, gated the
-same way: jar inventory from tag `1.16.5-1.21.1`, per-part pin gate before
-coding, one parsed conversion cycle in game). This tail section is kept only
-as the end-of-file marker; the proposal above governs.
+**The nano suit and electric tools** — see the `## Next slice` section after
+deviation 41 above (the recorded order's next family now the transformer
+has landed, gated the same way: jar inventory from tag `1.16.5-1.21.1`,
+per-part pin gate before coding, one parsed charge/use cycle in game).
+This tail section is kept only as the end-of-file marker; the proposal
+above governs.

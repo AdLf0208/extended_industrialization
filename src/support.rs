@@ -32,14 +32,16 @@ use crate::runtime::{
     Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID,
     STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor, SteamExtractorPorts,
     SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, TESLA_COIL_ID, TESLA_COIL_RANGE,
-    TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TeslaPorts,
-    TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, WATER, WasteCollector,
-    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape,
-    batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id,
-    chainer_scan, chest_extractable_slots, chest_face_offset, composter_recipe_id,
-    farmer_can_plant, farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles,
-    hive_pos, panel, recipe, tesla_check, tesla_coil, tesla_receiver_tier,
-    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, waste_area,
+    TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TRANSFORMER_ID,
+    TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, TransformerConfig,
+    TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
+    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
+    beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan, chest_extractable_slots,
+    chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
+    farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, tesla_check, tesla_coil,
+    tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx,
+    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
+    waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -127,6 +129,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
         declare_tesla_hatch(r, tier);
     }
     declare_chest(r);
+    declare_transformer(r);
 }
 
 /// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
@@ -293,6 +296,14 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         "extended_industrialization itemtake <amount:integer> <pos:block_pos> <face:word> <item:word>",
         2,
     ));
+    event.commands.push(Command::op(
+        "extended_industrialization transformer <pos:block_pos> <from:word> <to:word> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization energypush <amount:integer> <pos:block_pos> <face:word>",
+        2,
+    ));
 }
 
 /// The `/extended_industrialization` command bodies (upstream registers no command of its own;
@@ -341,6 +352,14 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("itemtake") => {
             take_item(host, event.command);
+            Flow::Cancel
+        }
+        Some("transformer") => {
+            set_transformer(host, event.command);
+            Flow::Cancel
+        }
+        Some("energypush") => {
+            push_energy(host, event.command);
             Flow::Cancel
         }
         _ => Flow::Continue,
@@ -4599,6 +4618,335 @@ fn take_item(host: &mut dyn ServerHost, command: &CommandInvocation) {
     );
 }
 
+/// The universal transformer (`EIMachines.java:376`): its own block entity
+/// type and Part, and the one energy buffer — upstream registers the sided
+/// energy API alone, with no inventory (`MIInventory.EMPTY`) and no tanks.
+/// Its two casing slots and GUI are not ported (the hull items are MI's,
+/// which this package does not register); the `transformer` command below
+/// is the harness surface for the saved tiers, as the chest's commands are
+/// for its slot config.
+fn declare_transformer(r: &mut dyn Registrar) {
+    let block = r.block_key(TRANSFORMER_ID);
+    let kind = r
+        .block_entity_type("universal_transformer_block_entity")
+        .blocks(&["universal_transformer"])
+        .build();
+    let _ = r.block_entity_part(&kind, TransformerPart);
+    r.block_energy(&block, transformer_battery());
+}
+
+/// The transformer's buffer: upstream's handlers are uncapped per call
+/// (bounded by the `200 * max(from,to)` EU capacity and the neighbour
+/// cable's transfer), and the capacity is dynamic — a static declaration
+/// takes the EV/EV ceiling, 16,384,000 FE, on every face both ways. The
+/// insert/extract face split upstream follows the output direction and
+/// the step direction, which a static declaration cannot key on (the
+/// chainer precedent); the tick below still routes by them, and the
+/// dynamic capacity rides in the saved config and the info line.
+pub(crate) fn transformer_battery() -> ModEnergyBuffer {
+    let ceiling = transformer_capacity_fe_i32(TeslaTier::Ev, TeslaTier::Ev);
+    ModEnergyBuffer {
+        capacity: ceiling,
+        max_insert: ceiling,
+        max_extract: ceiling,
+        insert_faces: [true; 6],
+        extract_faces: [true; 6],
+    }
+}
+
+/// The transformer configuration a saved compound describes: the tier
+/// words under `trFrom`/`trTo` and the output face under `trOut`. A
+/// compound that never wrote them is upstream's fresh transformer
+/// (LV/LV, output north).
+fn transformer_config(nbt: &Compound) -> TransformerConfig {
+    let mut saved = TransformerSaved::default();
+    if let Some(Tag::String(from)) = nbt.get(&"trFrom".into()) {
+        saved.from = from.to_string_lossy();
+    }
+    if let Some(Tag::String(to)) = nbt.get(&"trTo".into()) {
+        saved.to = to.to_string_lossy();
+    }
+    if let Some(Tag::String(face)) = nbt.get(&"trOut".into()) {
+        saved.output_face = face.to_string_lossy();
+    }
+    TransformerConfig::from_saved(&saved)
+}
+
+/// Writes the transformer configuration into a compound under its saved keys.
+fn store_transformer_config(nbt: &mut Compound, config: &TransformerConfig) {
+    let saved = config.saved();
+    nbt.insert("trFrom".into(), Tag::String(saved.from.as_str().into()));
+    nbt.insert("trTo".into(), Tag::String(saved.to.as_str().into()));
+    nbt.insert(
+        "trOut".into(),
+        Tag::String(saved.output_face.as_str().into()),
+    );
+}
+
+/// The universal transformer's block-entity Part: the tick is upstream's
+/// `EnergyHelper.autoOutput` — step-up feeds the output neighbour alone,
+/// step-down/equal feed every other face — gated on the neighbour
+/// presenting the TO cable tier (`canConnect`), pushing the stored EU
+/// through the neighbour's energy capability until the store empties or
+/// every eligible neighbour is full. EU is conserved: what leaves is what
+/// the neighbour took, in FE at the same ratio.
+struct TransformerPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for TransformerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for TransformerPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let pos = event.pos;
+        let fields = &mut *event.entity;
+        let config = transformer_config(&fields.nbt);
+        let ceiling = transformer_capacity_fe_i32(config.from, config.to);
+        let mut energy = be_int(&fields.nbt, "energy").clamp(0, ceiling);
+        if energy <= 0 {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        }
+        let Some(level) = in_place_level(host) else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let mut moved_any = false;
+        for face_word in config.output_faces() {
+            if energy <= 0 {
+                break;
+            }
+            let Some(face) = face_of(face_word) else {
+                continue;
+            };
+            let Some(target) = chest_face_offset(pos, face_word) else {
+                continue;
+            };
+            // The read borrow ends with the neighbour's id, before the
+            // capability insert below borrows the host mutably.
+            let neighbour = {
+                let base: &dyn Host = &*host;
+                block_id_at(base, level, target)
+            };
+            let Some(neighbour) = neighbour else {
+                continue;
+            };
+            if !config.accepts(transformer_neighbour_tier(&neighbour)) {
+                continue;
+            }
+            let Some(battery) = level.capability(host, &ENERGY, target, Some(face.opposite()))
+            else {
+                continue;
+            };
+            let want = u32::try_from(energy).unwrap_or(0);
+            let got = host
+                .transaction(|host, tx| Ok::<u32, ()>(battery.insert(host, tx, want)))
+                .unwrap_or(0);
+            energy -= i32::try_from(got).unwrap_or(i32::MAX);
+            moved_any = moved_any || got > 0;
+        }
+        if moved_any {
+            set_be_int(&mut fields.nbt, "energy", energy);
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The transformer at `pos`, when the block there is one, and its entity.
+fn transformer_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<BlockEntityRef> {
+    tesla_block_at(host, command, pos, TRANSFORMER_ID)
+}
+
+/// A transformer's info line: its store against the dynamic capacity its
+/// tiers give, the tiers and output face, and which way the tick routes.
+fn transformer_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let config = transformer_config(&nbt);
+    let ceiling = transformer_capacity_fe_i32(config.from, config.to);
+    let energy = be_int(&nbt, "energy").clamp(0, ceiling);
+    let status = config.status(energy);
+    let now = entity
+        .level(host)
+        .and_then(|level| level.game_time(host))
+        .unwrap_or(0);
+    let routing = if status.step_up {
+        "step-up"
+    } else {
+        "step-down"
+    };
+    Some(format!(
+        "{TRANSFORMER_ID} at {},{},{}: {}/{} FE ({} EU), from {} to {}, output {}, {}, t={now}",
+        pos[0],
+        pos[1],
+        pos[2],
+        status.energy,
+        status.capacity_fe,
+        status.energy / FE_PER_EU,
+        status.from.name(),
+        status.to.name(),
+        status.output_face,
+        routing,
+    ))
+}
+
+/// `/extended_industrialization transformer <x> <y> <z> <from> <to> <face>`:
+/// the harness surface for upstream's two casing slots and sneak-wrench
+/// output face, which this port has no GUI for. The tier words are
+/// lv/mv/hv/ev; the superconductor tier is refused — its 200 * 128M EU
+/// capacity overflows the declared i32 FE buffer, the SV hatch's gate.
+fn set_transformer(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(from), Some(to), Some(face)) = (
+        block_pos(command, "pos"),
+        word(command, "from"),
+        word(command, "to"),
+        word(command, "face"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization transformer <x> <y> <z> <lv|mv|hv|ev> <lv|mv|hv|ev> <face>",
+        );
+        return;
+    };
+    let (Some(from_tier), Some(to_tier)) = (
+        transformer_tier_from_word(from),
+        transformer_tier_from_word(to),
+    ) else {
+        say(
+            host,
+            format!("Unknown transformer tier '{from}'/'{to}': lv, mv, hv or ev."),
+        );
+        return;
+    };
+    if from_tier == TeslaTier::Sv || to_tier == TeslaTier::Sv {
+        say(
+            host,
+            "Superconductor transformer pairs overflow the declared FE buffer; nothing was changed.",
+        );
+        return;
+    }
+    if face_of(face).is_none() {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    }
+    let base: &dyn Host = host;
+    let Some(entity) = transformer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a universal transformer; nothing was changed.",
+        );
+        return;
+    };
+    let mut config = TransformerConfig::new();
+    config.from = from_tier;
+    config.to = to_tier;
+    config.output_face = face.to_owned();
+    let mut patch = Compound::new();
+    store_transformer_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!(
+            "Transformer set to {} -> {}, output {}.",
+            from_tier.name(),
+            to_tier.name(),
+            face
+        ),
+    );
+}
+
+/// `/extended_industrialization energypush <amount> <x> <y> <z> <face>`:
+/// the harness control that inserts FE **through the declared energy
+/// capability** from the named side, as a cable would — the fill path the
+/// transformer's tick assertions read back. `drain` is its matching client.
+fn push_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(amount), Some(face)) = (
+        block_pos(command, "pos"),
+        integer(command, "amount"),
+        word(command, "face"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization energypush <amount> <x> <y> <z> <face>",
+        );
+        return;
+    };
+    let Some(direction) = face_of(face) else {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    if machine_at(base, command, pos).is_none()
+        && panel_at(base, command, pos).is_none()
+        && boiler_at(base, command, pos).is_none()
+        && extractor_at(base, command, pos).is_none()
+        && steel_extractor_at(base, command, pos).is_none()
+        && composter_at(base, command, pos).is_none()
+        && brewery_at(base, command, pos).is_none()
+        && waste_at(base, command, pos).is_none()
+        && farmer_at(base, command, pos).is_none()
+        && batch_at(base, command, pos).is_none()
+        && array_at(base, command, pos).is_none()
+        && chainer_at(base, command, pos).is_none()
+        && tesla_block_at(base, command, pos, TESLA_COIL_ID).is_none()
+        && tesla_block_at(base, command, pos, TESLA_TOWER_ID).is_none()
+        && tesla_receiver_at(base, command, pos).is_none()
+        && chest_at(base, command, pos).is_none()
+        && transformer_at(base, command, pos).is_none()
+    {
+        say(
+            host,
+            "That block entity is not one of this mod's machines; nothing was changed.",
+        );
+        return;
+    }
+    let want = u32::try_from(amount.max(0)).unwrap_or(0);
+    if want == 0 {
+        say(host, "Nothing was inserted.");
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        say(host, "No level here.");
+        return;
+    };
+    let Some(battery) = level.capability(host, &ENERGY, pos, Some(direction)) else {
+        say(
+            host,
+            format!("That block has no energy on its {face} face; nothing was inserted."),
+        );
+        return;
+    };
+    let got = host
+        .transaction(|host, tx| Ok::<u32, ()>(battery.insert(host, tx, want)))
+        .unwrap_or(0);
+    say(host, format!("Inserted {got} FE through the {face} face."));
+}
+
 /// The tesla block at `pos` whose block id is `want`, and its entity.
 fn tesla_block_at(
     host: &dyn Host,
@@ -5448,9 +5796,16 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = transformer_at(host, command, pos) {
+        match transformer_line(host, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     say(
         host,
-        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon, a machine chainer, a tesla coil, tower or receiver, a large configurable chest).",
+        "That block entity is not one of this mod's machines (an electric canning machine, a solar panel, a solar boiler, an electric or steel honey extractor, a composter, a brewery, a waste collector, a farmer, a large furnace or macerator, a processing array, an electric beacon, a machine chainer, a tesla coil, tower or receiver, a large configurable chest, a universal transformer).",
     );
 }
 
@@ -6203,6 +6558,7 @@ fn drain_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && tesla_block_at(base, command, pos, TESLA_TOWER_ID).is_none()
         && tesla_receiver_at(base, command, pos).is_none()
         && chest_at(base, command, pos).is_none()
+        && transformer_at(base, command, pos).is_none()
     {
         say(
             host,
@@ -7129,5 +7485,32 @@ mod tests {
         let fresh = chest_config(&Compound::new());
         assert_eq!(fresh, crate::runtime::ChestConfig::new());
         assert_eq!(fresh.slot(0).cap, crate::runtime::CHEST_DEFAULT_CAP);
+    }
+
+    #[test]
+    fn the_transformer_declares_the_ev_ceiling_both_ways() {
+        // UniversalTransformerMachineBlockEntity: one buffer of
+        // 200 * max(from,to) EU behind uncapped insertable/extractable
+        // handlers. The static declaration takes the EV/EV ceiling
+        // (200 * 8192 EU = 16,384,000 FE); the dynamic capacity rides in
+        // the saved config and the info line (notes.md).
+        let battery = transformer_battery();
+        assert_eq!(battery.capacity, 16_384_000);
+        assert_eq!(battery.max_insert, battery.capacity);
+        assert_eq!(battery.max_extract, battery.capacity);
+        assert!(battery.insert_faces.iter().all(|face| *face));
+        assert!(battery.extract_faces.iter().all(|face| *face));
+    }
+
+    #[test]
+    fn the_transformer_config_round_trip_through_the_saved_compound() {
+        let mut config = crate::runtime::TransformerConfig::new();
+        config.to = crate::runtime::TeslaTier::Mv;
+        config.output_face = "west".to_owned();
+        let mut nbt = Compound::new();
+        store_transformer_config(&mut nbt, &config);
+        assert_eq!(transformer_config(&nbt), config);
+        let fresh = transformer_config(&Compound::new());
+        assert_eq!(fresh, crate::runtime::TransformerConfig::new());
     }
 }

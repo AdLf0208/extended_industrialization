@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.16"
+version = "0.1.17"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -60,7 +60,10 @@ configurable chest: 54 item slots open both ways on every face, each slot's pipe
 extract toggles and adjusted capacity saved per slot, and a tick that pushes the
 pipe-extractable stacks into the neighbour on its configured output face when auto-extract
 is on (`/extended_industrialization chestslot|chestout|itemput|itemtake` are its harness
-surface, with no GUI). The rest of
+surface, with no GUI). Slice 18 is the universal transformer: one buffer of 200 times the higher of its
+from/to cable tiers (EU in is EU out; the tiers gate which neighbours it feeds), step-up feeding only
+its output face and step-down every other face, behind the `transformer` and `energypush` harness
+commands. The rest of
 the canning machine's
 generated recipes, the other multiblocks, the tesla network and the tools are not ported yet."""
 authors = ["Swedz", "AdLf0208"]

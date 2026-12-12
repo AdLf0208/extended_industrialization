@@ -10246,6 +10246,269 @@ pub fn chest_extractable_slots(config: &ChestConfig, occupied: &[bool]) -> Vec<u
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// The universal transformer (slice 18).
+//
+// Upstream semantics (tag `1.16.5-1.21.1`, see FINDINGS slice 18): one buffer
+// of `200 * max(from.eu, to.eu)` EU behind two handlers — insertable gated on
+// the FROM cable tier, extractable gated on the TO cable tier
+// (`canConnect` equality). Energy is conserved: EU in is EU out; the
+// "conversion" is voltage, expressed as (a) that capacity, (b) the face
+// routing — step-up (`from < to`) feeds only the output face, step-down and
+// equal feed every face but the output — and (c) delivering only to a
+// neighbour of the TO tier. Both tiers default to LV until a casing hull
+// item is put in the side's GUI slot; the output face defaults to north.
+// The brief's "exact conversion ratio" pointer is corrected by the artefact:
+// the ratio is 1:1 in EU (and so in this port's FE, at `FE_PER_EU` on both
+// sides), and tier shows in capacity, routing and acceptance instead.
+
+/// The universal transformer block (`EIMachines.java:376`).
+pub const TRANSFORMER_ID: &str = "extended_industrialization:universal_transformer";
+/// The face words in `Direction.values()` order, the order upstream's tick
+/// walks its output faces in.
+pub const TRANSFORMER_FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+/// The output face a fresh transformer carries (`OrientationComponent`:
+/// `outputDirection` starts at north).
+pub const TRANSFORMER_DEFAULT_OUTPUT: &str = "north";
+
+/// The cable tier a command word names (`CableTier.name`, plus `sv` for the
+/// superconductor tier's short name).
+#[must_use]
+pub fn transformer_tier_from_word(word: &str) -> Option<TeslaTier> {
+    match word {
+        "lv" => Some(TeslaTier::Lv),
+        "mv" => Some(TeslaTier::Mv),
+        "hv" => Some(TeslaTier::Hv),
+        "ev" => Some(TeslaTier::Ev),
+        "sv" | "superconductor" => Some(TeslaTier::Sv),
+        _ => None,
+    }
+}
+
+/// The transformer's buffer capacity in EU:
+/// `200 * max(from.eu, to.eu)` (`UniversalTransformerMachineBlockEntity`'s
+/// `EnergyComponent` supplier).
+#[must_use]
+pub const fn transformer_capacity_eu(from: TeslaTier, to: TeslaTier) -> i64 {
+    let high = if from.eu() >= to.eu() {
+        from.eu()
+    } else {
+        to.eu()
+    };
+    200 * high
+}
+
+/// The buffer capacity in FE. The superconductor pairings overflow i32 FE,
+/// which is why they are gated in support (the SV hatch precedent).
+#[must_use]
+pub fn transformer_capacity_fe(from: TeslaTier, to: TeslaTier) -> i64 {
+    transformer_capacity_eu(from, to) * i64::from(FE_PER_EU)
+}
+
+/// The capacity clamped into the declared i32 FE ceiling.
+#[must_use]
+pub fn transformer_capacity_fe_i32(from: TeslaTier, to: TeslaTier) -> i32 {
+    i32::try_from(transformer_capacity_fe(from, to)).unwrap_or(i32::MAX)
+}
+
+/// The transformer's saved configuration (`TransformerTierComponent`'s
+/// `casing_from`/`casing_to` stacks as tier words, plus the orientation's
+/// `outputDirection`): what the block entity's compound carries. The glue
+/// stores tier words where upstream stores the casing stacks — the casing
+/// hull items are MI's, which this package does not register (notes.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransformerSaved {
+    /// The FROM tier's word (default lv).
+    pub from: String,
+    /// The TO tier's word (default lv).
+    pub to: String,
+    /// The output face's word (default north).
+    pub output_face: String,
+}
+
+impl Default for TransformerSaved {
+    fn default() -> Self {
+        Self {
+            from: String::new(),
+            to: String::new(),
+            output_face: TRANSFORMER_DEFAULT_OUTPUT.to_owned(),
+        }
+    }
+}
+
+/// One transformer's configuration: the tier its input side accepts, the
+/// tier its output side delivers to, and its output face.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransformerConfig {
+    /// The FROM cable tier (the insertable side's `canConnect` tier).
+    pub from: TeslaTier,
+    /// The TO cable tier (the extractable side's `canConnect` tier).
+    pub to: TeslaTier,
+    /// The configured output face's word.
+    pub output_face: String,
+}
+
+impl Default for TransformerConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TransformerConfig {
+    /// A fresh transformer: LV in, LV out, output north (both casing slots
+    /// empty, `OrientationComponent`'s default output).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            from: TeslaTier::Lv,
+            to: TeslaTier::Lv,
+            output_face: TRANSFORMER_DEFAULT_OUTPUT.to_owned(),
+        }
+    }
+
+    /// The configuration a saved form describes: an unknown tier word reads
+    /// as LV (upstream's empty-or-unmatched casing), an unknown face as
+    /// north.
+    #[must_use]
+    pub fn from_saved(saved: &TransformerSaved) -> Self {
+        Self {
+            from: transformer_tier_from_word(&saved.from).unwrap_or(TeslaTier::Lv),
+            to: transformer_tier_from_word(&saved.to).unwrap_or(TeslaTier::Lv),
+            output_face: if TRANSFORMER_FACES.contains(&saved.output_face.as_str()) {
+                saved.output_face.clone()
+            } else {
+                TRANSFORMER_DEFAULT_OUTPUT.to_owned()
+            },
+        }
+    }
+
+    /// The saved form of this configuration.
+    #[must_use]
+    pub fn saved(&self) -> TransformerSaved {
+        TransformerSaved {
+            from: self.from.name().to_owned(),
+            to: self.to.name().to_owned(),
+            output_face: self.output_face.clone(),
+        }
+    }
+
+    /// Whether this is a step-up (`from.eu < to.eu`), the branch that feeds
+    /// only the output face and makes the output face the extractable one.
+    #[must_use]
+    pub const fn is_step_up(&self) -> bool {
+        self.from.eu() < self.to.eu()
+    }
+
+    /// The buffer capacity in EU (`200 * max(from.eu, to.eu)`).
+    #[must_use]
+    pub fn capacity_eu(&self) -> i64 {
+        transformer_capacity_eu(self.from, self.to)
+    }
+
+    /// The buffer capacity in FE.
+    #[must_use]
+    pub fn capacity_fe(&self) -> i64 {
+        transformer_capacity_fe(self.from, self.to)
+    }
+
+    /// The faces the tick feeds, in `Direction.values()` order: step-up
+    /// feeds the output face alone; step-down and equal feed every face
+    /// but the output (`UniversalTransformerMachineBlockEntity.tick`).
+    #[must_use]
+    pub fn output_faces(&self) -> Vec<&'static str> {
+        if self.is_step_up() {
+            TRANSFORMER_FACES
+                .iter()
+                .copied()
+                .filter(|face| *face == self.output_face.as_str())
+                .collect()
+        } else {
+            TRANSFORMER_FACES
+                .iter()
+                .copied()
+                .filter(|face| *face != self.output_face.as_str())
+                .collect()
+        }
+    }
+
+    /// Whether a neighbour of `neighbour`'s tier may receive from this
+    /// transformer: the extractable handler's `canConnect(toTier)`.
+    #[must_use]
+    pub const fn accepts(&self, neighbour: Option<TeslaTier>) -> bool {
+        match neighbour {
+            Some(tier) => tier.eu() == self.to.eu(),
+            None => false,
+        }
+    }
+
+    /// This transformer's readout at `energy` FE stored.
+    #[must_use]
+    pub fn status(&self, energy: i32) -> TransformerStatus {
+        TransformerStatus {
+            energy,
+            capacity_fe: self.capacity_fe(),
+            from: self.from,
+            to: self.to,
+            output_face: self.output_face.clone(),
+            step_up: self.is_step_up(),
+        }
+    }
+}
+
+/// A transformer's readout: its store against the dynamic capacity the
+/// tiers give it, and the routing that capacity implies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransformerStatus {
+    /// Stored FE.
+    pub energy: i32,
+    /// The dynamic capacity in FE (`200 * max(from,to)` EU).
+    pub capacity_fe: i64,
+    /// The FROM tier.
+    pub from: TeslaTier,
+    /// The TO tier.
+    pub to: TeslaTier,
+    /// The configured output face.
+    pub output_face: String,
+    /// Whether the tick feeds the output face alone.
+    pub step_up: bool,
+}
+
+/// The LV blocks of this package whose buffers are LV-tier stores: the
+/// electric machines (the 3,200 EU `battery()` and its kin), the chainer's
+/// transit store and the tesla coil. A neighbour's "cable tier" has no
+/// Horizon surface (this port ships no cables), so — as with the tesla
+/// receivers' tiers — the block itself names its tier (notes.md).
+const TRANSFORMER_LV_BLOCKS: &[&str] = &[
+    MACHINE_ID,
+    EXTRACTOR_ID,
+    BEACON_ID,
+    ARRAY_MACHINE_ID,
+    CHAINER_ID,
+    TESLA_COIL_ID,
+    "extended_industrialization:electric_composter",
+    "extended_industrialization:electric_brewery",
+    "extended_industrialization:electric_waste_collector",
+    "extended_industrialization:electric_farmer",
+    "extended_industrialization:large_electric_furnace",
+    "extended_industrialization:large_electric_macerator",
+];
+
+/// The cable tier a neighbour block presents to a transformer's output:
+/// the tesla receivers and hatches carry their own (`tesla_receiver_tier`),
+/// this package's electric machines are LV, and anything else — including
+/// another transformer, whose two sides disagree — presents no tier the
+/// tick will feed.
+#[must_use]
+pub fn transformer_neighbour_tier(block_id: &str) -> Option<TeslaTier> {
+    if let Some(tier) = tesla_receiver_tier(block_id) {
+        return Some(tier);
+    }
+    if TRANSFORMER_LV_BLOCKS.contains(&block_id) {
+        return Some(TeslaTier::Lv);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14739,5 +15002,141 @@ mod tests {
         assert_eq!(status.output_face, "east");
         assert!(status.extract_items);
         assert_eq!(status.insert_closed, vec![0, 9]);
+    }
+
+    #[test]
+    fn transformer_defaults_are_lv_to_lv_out_north() {
+        let config = TransformerConfig::new();
+        assert_eq!(config.from, TeslaTier::Lv);
+        assert_eq!(config.to, TeslaTier::Lv);
+        assert_eq!(config.output_face, "north");
+        assert!(!config.is_step_up());
+        assert_eq!(config.capacity_eu(), 200 * 32);
+        assert_eq!(config.capacity_fe(), 64_000);
+    }
+
+    #[test]
+    fn transformer_capacity_is_200_times_the_higher_tier() {
+        assert_eq!(
+            transformer_capacity_fe(TeslaTier::Lv, TeslaTier::Mv),
+            200 * 128 * i64::from(FE_PER_EU)
+        );
+        assert_eq!(
+            transformer_capacity_fe(TeslaTier::Mv, TeslaTier::Lv),
+            200 * 128 * i64::from(FE_PER_EU)
+        );
+        assert_eq!(
+            transformer_capacity_fe(TeslaTier::Hv, TeslaTier::Mv),
+            200 * 1_024 * i64::from(FE_PER_EU)
+        );
+        assert_eq!(
+            transformer_capacity_fe(TeslaTier::Ev, TeslaTier::Ev),
+            16_384_000
+        );
+        assert_eq!(
+            transformer_capacity_fe_i32(TeslaTier::Sv, TeslaTier::Lv),
+            i32::MAX
+        );
+    }
+
+    #[test]
+    fn transformer_output_faces_follow_the_step_direction() {
+        // Step-up: only the output face is fed (`EnergyHelper.autoOutput`
+        // on `orientation.outputDirection` alone).
+        let mut up = TransformerConfig::new();
+        up.to = TeslaTier::Mv;
+        up.output_face = "west".to_owned();
+        assert!(up.is_step_up());
+        assert_eq!(up.output_faces(), vec!["west"]);
+        // Equal tiers take the other branch: every face but the output.
+        let equal = TransformerConfig::new();
+        assert!(!equal.is_step_up());
+        assert_eq!(
+            equal.output_faces(),
+            vec!["down", "up", "south", "west", "east"]
+        );
+        // Step-down likewise, with the new output face left out.
+        let mut down = TransformerConfig::new();
+        down.from = TeslaTier::Mv;
+        down.output_face = "east".to_owned();
+        assert!(!down.is_step_up());
+        assert_eq!(
+            down.output_faces(),
+            vec!["down", "up", "north", "south", "west"]
+        );
+    }
+
+    #[test]
+    fn transformer_accepts_only_the_to_tier() {
+        let mut config = TransformerConfig::new();
+        config.to = TeslaTier::Mv;
+        assert!(config.accepts(Some(TeslaTier::Mv)));
+        assert!(!config.accepts(Some(TeslaTier::Lv)));
+        assert!(!config.accepts(Some(TeslaTier::Hv)));
+        assert!(!config.accepts(None));
+    }
+
+    #[test]
+    fn transformer_neighbour_tiers_name_this_packages_blocks() {
+        assert_eq!(
+            transformer_neighbour_tier(TESLA_RECEIVER_ID),
+            Some(TeslaTier::Lv)
+        );
+        assert_eq!(
+            transformer_neighbour_tier("extended_industrialization:mv_tesla_receiver_hatch"),
+            Some(TeslaTier::Mv)
+        );
+        assert_eq!(
+            transformer_neighbour_tier("extended_industrialization:ev_tesla_receiver_hatch"),
+            Some(TeslaTier::Ev)
+        );
+        assert_eq!(transformer_neighbour_tier(MACHINE_ID), Some(TeslaTier::Lv));
+        assert_eq!(transformer_neighbour_tier(CHAINER_ID), Some(TeslaTier::Lv));
+        assert_eq!(
+            transformer_neighbour_tier(TESLA_COIL_ID),
+            Some(TeslaTier::Lv)
+        );
+        assert_eq!(transformer_neighbour_tier(TRANSFORMER_ID), None);
+        assert_eq!(transformer_neighbour_tier("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn transformer_words_and_saved_round_trip() {
+        assert_eq!(transformer_tier_from_word("lv"), Some(TeslaTier::Lv));
+        assert_eq!(transformer_tier_from_word("mv"), Some(TeslaTier::Mv));
+        assert_eq!(transformer_tier_from_word("hv"), Some(TeslaTier::Hv));
+        assert_eq!(transformer_tier_from_word("ev"), Some(TeslaTier::Ev));
+        assert_eq!(
+            transformer_tier_from_word("superconductor"),
+            Some(TeslaTier::Sv)
+        );
+        assert_eq!(transformer_tier_from_word("uu"), None);
+        let mut config = TransformerConfig::new();
+        config.from = TeslaTier::Lv;
+        config.to = TeslaTier::Hv;
+        config.output_face = "down".to_owned();
+        assert_eq!(TransformerConfig::from_saved(&config.saved()), config);
+        // Unwritten/unknown words read back as upstream's fresh defaults.
+        let blank = TransformerSaved {
+            from: String::new(),
+            to: "uu".to_owned(),
+            output_face: "sideways".to_owned(),
+        };
+        let fresh = TransformerConfig::from_saved(&blank);
+        assert_eq!(fresh.from, TeslaTier::Lv);
+        assert_eq!(fresh.to, TeslaTier::Lv);
+        assert_eq!(fresh.output_face, "north");
+    }
+
+    #[test]
+    fn transformer_status_reports_the_dynamic_capacity() {
+        let mut config = TransformerConfig::new();
+        config.to = TeslaTier::Mv;
+        let status = config.status(25_600);
+        assert_eq!(status.energy, 25_600);
+        assert_eq!(status.capacity_fe, 256_000);
+        assert_eq!(status.from, TeslaTier::Lv);
+        assert_eq!(status.to, TeslaTier::Mv);
+        assert!(status.step_up);
     }
 }

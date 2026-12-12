@@ -150,6 +150,16 @@
 # 1), an all-closed chest stores nothing, and the stacks leave again
 # through the item capability. SELFTEST=chest flips the moved assertion.
 #
+# Universal transformer (slice 18): one buffer of 200 * max(from,to) EU with
+# EU conserved — the tiers gate acceptance and face routing, they do not
+# scale the FE. Equal LV->LV (output north) filled 25,600 FE through the
+# energy capability drains on the tick to the LV receiver west, but not to
+# the MV hatch east (wrong tier) nor the LV receiver north (the output
+# face). Step-up LV->MV with output west feeds only the west MV hatch —
+# the MV hatch east (right tier, wrong face) stays empty. A superconductor
+# pairing is refused (its capacity overflows the declared FE buffer).
+# SELFTEST=transformer flips the equal-tier moved assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -348,6 +358,12 @@ chest_filled_of() { sed -nE 's/.*filled ([0-9]+)\/54.*/\1/p' <<<"$1"; }
 chest_output_of() { sed -nE 's/.*output ([a-z]+),.*/\1/p' <<<"$1"; }
 # chest_extract_of LINE: yes/no, whether the auto-extract toggle is on.
 chest_extract_of() { sed -nE 's/.*extract (yes|no),.*/\1/p' <<<"$1"; }
+# transformer_from_of / transformer_to_of LINE: the tier words of a
+# transformer's info line.
+transformer_from_of() { sed -nE 's/.*from ([a-z]+) to [a-z]+,.*/\1/p' <<<"$1"; }
+transformer_to_of() { sed -nE 's/.*, from [a-z]+ to ([a-z]+),.*/\1/p' <<<"$1"; }
+# transformer_routing_of LINE: step-up/step-down from the info line.
+transformer_routing_of() { sed -nE 's/.*, (step-up|step-down), t=.*/\1/p' <<<"$1"; }
 # chest_slot_of LINE N: slot N's text from the 54-slot list (split on ", " so
 # slot 10 is never mistaken for slot 0).
 chest_slot_of() {
@@ -482,7 +498,8 @@ control() {
               extended_industrialization:annealed_copper_tesla_winding \
               extended_industrialization:superconductor_tesla_winding \
               extended_industrialization:polished_silver_machine_casing \
-              extended_industrialization:large_configurable_chest; do
+              extended_industrialization:large_configurable_chest \
+              extended_industrialization:universal_transformer; do
         reply=$(ctl command "setblock 0 100 0 $id" 2>&1 || true)
         echo "  setblock without the package ($id): $reply"
         case "$reply" in
@@ -3157,6 +3174,103 @@ echo "  target chest after the take: $tline"
 [ "$(chest_filled_of "$tline")" = 0 ] || fail "the take did not empty the target chest through the capability: $tline"
 echo "  the moved stack left again through the item capability"
 
+echo "== the universal transformer: LV->LV drains west only, LV->MV step-up feeds the output face =="
+# Box A at (157,100,20): LV receiver west (156,100,20), MV hatch east
+# (158,100,20), LV receiver north (157,100,19). Box B at (161,100,20):
+# MV hatch west (160,100,20), MV hatch east (162,100,20), LV receiver
+# north (161,100,19). Upstream's tiers gate by the neighbour's cable tier
+# and route by step direction (notes.md slice 18); here a neighbour's tier
+# is its block's own (receiver LV, hatch by tier).
+ctl command "fill 154 99 17 164 99 24 minecraft:stone" >/dev/null
+ctl command "fill 154 100 17 164 103 24 minecraft:air" >/dev/null
+ctl command "tp @s 157.5 101 20.5" >/dev/null
+ctl wait 6
+ctl command "setblock 157 100 20 extended_industrialization:universal_transformer" >/dev/null
+ctl command "setblock 156 100 20 extended_industrialization:tesla_receiver" >/dev/null
+ctl command "setblock 158 100 20 extended_industrialization:mv_tesla_receiver_hatch" >/dev/null
+ctl command "setblock 157 100 19 extended_industrialization:tesla_receiver" >/dev/null
+ctl command "setblock 161 100 20 extended_industrialization:universal_transformer" >/dev/null
+ctl command "setblock 160 100 20 extended_industrialization:mv_tesla_receiver_hatch" >/dev/null
+ctl command "setblock 162 100 20 extended_industrialization:mv_tesla_receiver_hatch" >/dev/null
+ctl command "setblock 161 100 19 extended_industrialization:tesla_receiver" >/dev/null
+ctl wait 10
+xline=$(info 157 100 20)
+echo "  transformer A info: $xline"
+[ "$(energy_of "$xline")" = 0 ] || fail "a fresh transformer holds FE: $xline"
+[ "$(capacity_of "$xline")" = 64000 ] || fail "a fresh LV/LV transformer's capacity is not 64000 FE: $xline"
+[ "$(transformer_from_of "$xline")" = lv ] || fail "a fresh transformer's from tier is not lv: $xline"
+[ "$(transformer_to_of "$xline")" = lv ] || fail "a fresh transformer's to tier is not lv: $xline"
+[ "$(chest_output_of "$xline")" = north ] || fail "a fresh transformer's output is not north: $xline"
+[ "$(transformer_routing_of "$xline")" = step-down ] || fail "an equal-tier transformer does not read step-down: $xline"
+# Fill box A's store through the energy capability, as a cable would.
+say "extended_industrialization energypush 25600 157 100 20 south"
+REPLY=$(wait_chat "Inserted 25600 FE through the south face.")
+echo "  energypush: $REPLY"
+TX_DONE=0
+for _ in $(seq 1 30); do
+    wline=$(info 156 100 20)
+    if [ "$(energy_of "$wline")" = 25600 ]; then
+        TX_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+xline=$(info 157 100 20)
+eline=$(info 158 100 20)
+nline=$(info 157 100 19)
+echo "  transformer A after the ticks: $xline"
+echo "  west LV receiver: $wline"
+echo "  east MV hatch: $eline"
+echo "  north LV receiver (output face): $nline"
+if [ "$SELFTEST" = transformer ]; then
+    [ "$TX_DONE" = 0 ] \
+        || fail "SELFTEST: the LV transformer drained 25600 FE into the west LV receiver, so the assertion is alive"
+fi
+[ "$TX_DONE" = 1 ] || fail "the LV transformer never drained 25600 FE into the west LV receiver: $wline"
+[ "$(energy_of "$xline")" = 0 ] || fail "transformer A did not empty into its west neighbour: $xline"
+[ "$(energy_of "$eline")" = 0 ] || fail "the wrong-tier MV hatch took FE from an LV/LV transformer: $eline"
+[ "$(energy_of "$nline")" = 0 ] || fail "the output-face (north) receiver took FE in the equal-tier branch: $nline"
+echo "  LV->LV exact: 25600 FE in through the capability, 25600 FE out west, 0 east (wrong tier), 0 north (output face)"
+# Box B: a superconductor pairing is refused, then LV->MV step-up.
+say "extended_industrialization transformer 161 100 20 sv mv west"
+REPLY=$(wait_chat "Superconductor transformer pairs overflow the declared FE buffer; nothing was changed.")
+echo "  transformer sv refusal: $REPLY"
+say "extended_industrialization transformer 161 100 20 lv mv west"
+REPLY=$(wait_chat "Transformer set to lv -> mv, output west.")
+echo "  transformer: $REPLY"
+ctl wait 4
+xline=$(info 161 100 20)
+echo "  transformer B info: $xline"
+[ "$(capacity_of "$xline")" = 256000 ] || fail "an LV/MV transformer's capacity is not 256000 FE: $xline"
+[ "$(transformer_from_of "$xline")" = lv ] || fail "transformer B's from tier is not lv: $xline"
+[ "$(transformer_to_of "$xline")" = mv ] || fail "transformer B's to tier is not mv: $xline"
+[ "$(chest_output_of "$xline")" = west ] || fail "transformer B's output is not west: $xline"
+[ "$(transformer_routing_of "$xline")" = step-up ] || fail "an LV->MV transformer does not read step-up: $xline"
+say "extended_industrialization energypush 25600 161 100 20 south"
+REPLY=$(wait_chat "Inserted 25600 FE through the south face.")
+echo "  energypush: $REPLY"
+TX_DONE=0
+for _ in $(seq 1 30); do
+    wline=$(info 160 100 20)
+    if [ "$(energy_of "$wline")" = 25600 ]; then
+        TX_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+xline=$(info 161 100 20)
+eline=$(info 162 100 20)
+nline=$(info 161 100 19)
+echo "  transformer B after the ticks: $xline"
+echo "  west MV hatch (output face): $wline"
+echo "  east MV hatch (right tier, wrong face): $eline"
+echo "  north LV receiver (wrong tier): $nline"
+[ "$TX_DONE" = 1 ] || fail "the LV->MV transformer never fed 25600 FE into the west MV hatch: $wline"
+[ "$(energy_of "$xline")" = 0 ] || fail "transformer B did not empty into its west neighbour: $xline"
+[ "$(energy_of "$eline")" = 0 ] || fail "the east MV hatch took FE off the output face in the step-up branch: $eline"
+[ "$(energy_of "$nline")" = 0 ] || fail "the wrong-tier LV receiver took FE from an LV->MV transformer: $nline"
+echo "  LV->MV exact: 25600 FE in, 25600 FE out the west output face, 0 east (wrong face), 0 north (wrong tier)"
+
 echo "== every block drops itself: the carried loot tables are 26.3-shaped =="
 # Terrain grass grew into the sight line to the beacon (the 0.1.13 red leg
 # `e2e-0.1.13-default-red-grass.log`: short_grass at [58,105,15] in the way).
@@ -3336,7 +3450,8 @@ for pair in "90:20:tesla_tower" "90:34:tesla_receiver" "86:34:mv_tesla_receiver_
             "86:44:polished_silver_machine_casing" "88:44:copper_tesla_winding" \
             "90:44:electrum_tesla_winding" "92:44:aluminum_tesla_winding" \
             "94:44:annealed_copper_tesla_winding" "96:44:superconductor_tesla_winding" \
-            "145:20:large_configurable_chest" "146:20:large_configurable_chest"; do
+            "145:20:large_configurable_chest" "146:20:large_configurable_chest" \
+            "157:20:universal_transformer" "161:20:universal_transformer"; do
     bx=${pair%%:*}; rest=${pair#*:}; bz=${rest%%:*}; bid=${rest#*:}
     ctl command "tp @s $bx.5 101 $bz.5" >/dev/null
     ctl wait 6
@@ -3356,4 +3471,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing"

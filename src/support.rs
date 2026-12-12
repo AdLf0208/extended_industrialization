@@ -15,41 +15,45 @@ use mod_api::{
     Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction,
     ENERGY, EnchantedBlockLootEvent, EnergyHandler, EquipmentSlot, EquipmentSlotGroup, FLUIDS,
     Flow, FluidIdentity, FluidResource, FluidStack, GetEnchantmentLevelEvent, Hand, Host,
-    HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEMS, Identifier,
-    InteractionResult, ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey,
-    ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost, LevelSide, ModContainer,
-    ModEnergyBuffer, ModFluidTanks, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
-    Text, TooltipEvent, Transaction, UseItemEvent, UseItemOnEvent, UseOnEvent,
+    HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier,
+    InteractionResult, InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent,
+    ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost,
+    LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerBreakSpeedEvent,
+    PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction, UseItemEvent,
+    UseItemOnEvent, UseOnEvent,
 };
 
 use crate::runtime::{
     ARRAY_MACHINE_ID, ArrayFamily, ArrayMachine, ArraySaved, BATCH_STEAM_TANK_MB, BEACON_BUFFER_FE,
     BEACON_ID, BEACON_POTIONS, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
     BatchTier, Beacon, BeaconPorts, BeaconSaved, Boiler, BoilerPorts, BoilerSpec, BoilerTier,
-    Brewery, BrewerySaved, BreweryTier, CAPACITY_FE, CHAINER_BUFFER_FE, CHAINER_ID,
+    Brewery, BrewerySaved, BreweryTier, CANNED_FOOD_ID, CANNED_NUTRITION,
+    CANNED_SATURATION_MODIFIER, CAPACITY_FE, CHAINER_BUFFER_FE, CHAINER_ID,
     CHAINER_MAX_TRANSFER_FE, CHEST_ID, CHEST_SLOTS, COMPOSTED_MANURE, Calcification, Canning,
     CellInSlot, CellSpec, Chainer, ChainerLinks, ChainerPorts, ChainerSaved, ChainerTarget,
     ChestConfig, ChestMode, ChestSaved, Composter, ComposterSaved, ComposterTier,
     EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU,
-    Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY,
-    INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS,
-    Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID,
-    STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status, SteamExtractor,
-    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, SuitAbility, Sun, TANK_CAPACITY_MB,
-    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
-    TESLA_TOWER_TIERS, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPorts,
-    TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode, ToolSpec,
-    TransformerConfig, TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water,
-    Weather, array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id,
-    beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan,
-    chest_extractable_slots, chest_face_offset, composter_recipe_id, farmer_can_plant,
-    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, flattened_id,
-    hive_pos, panel, recipe, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
-    tesla_coil, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx,
-    tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments,
-    tool_mode_next, tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier,
-    transformer_tier_from_word, waste_area,
+    FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts,
+    FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE,
+    OUTPUT_TANK, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, ROBOT_FEEDER_ID,
+    SLOTS, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_EXTRACTOR_ID,
+    STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw,
+    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, SuitAbility, Sun,
+    TANK_CAPACITY_MB, TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID,
+    TESLA_TOWER_ID, TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS,
+    TRANSFORMER_ID, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
+    ToolKind, ToolMode, ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector,
+    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape,
+    batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id,
+    chainer_scan, chest_extractable_slots, chest_face_offset, composter_recipe_id,
+    farmer_can_plant, farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles,
+    feeder_should_feed, flattened_id, hive_pos, panel, recipe, steam_break_speed, stripped_id,
+    suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_receiver_tier,
+    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tool_break_speed,
+    tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next,
+    tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
+    waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -139,6 +143,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     declare_chest(r);
     declare_transformer(r);
     declare_electric(r);
+    declare_steamfeeder(r);
 }
 
 /// Declare the electric tools and nano suit pieces (slice 19): one item Part
@@ -359,6 +364,28 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         "extended_industrialization suitcharge <slot:word> <amount:integer>",
         2,
     ));
+    event
+        .commands
+        .push(Command::new("extended_industrialization steam"));
+    event.commands.push(Command::op(
+        "extended_industrialization steamfill <amount:integer>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization steamfuel <item:word> <count:integer>",
+        2,
+    ));
+    event
+        .commands
+        .push(Command::new("extended_industrialization feeder"));
+    event.commands.push(Command::op(
+        "extended_industrialization feedercharge <amount:integer>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization setfood <level:integer>",
+        2,
+    ));
 }
 
 /// The `/extended_industrialization` command bodies (upstream registers no command of its own;
@@ -435,6 +462,30 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("suitcharge") => {
             suit_charge_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("steam") => {
+            steam_report(host);
+            Flow::Cancel
+        }
+        Some("steamfill") => {
+            steam_fill_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("steamfuel") => {
+            steam_fuel_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("feeder") => {
+            feeder_report(host);
+            Flow::Cancel
+        }
+        Some("feedercharge") => {
+            feeder_charge_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("setfood") => {
+            set_food_command(host, event.command);
             Flow::Cancel
         }
         _ => Flow::Continue,
@@ -7429,6 +7480,15 @@ pub(crate) fn electric_break_speed(host: &HostSide<'_>, event: &mut PlayerBreakS
     if event.cancelled {
         return Flow::Continue;
     }
+    // The steam chainsaw (slice 20): usable (water + burning or stored fuel)
+    // digs at the diamond rate when correct, 1 otherwise; unusable digs at 0.
+    if let Some(stack) = held_stack_of(host, event.player)
+        && item_id_on(host, &stack) == STEAM_CHAINSAW_ID
+    {
+        let correct = break_correct_for_drops(host, event.player, event.pos, &stack);
+        event.new_speed = steam_break_speed(steam_usable_of(&stack), correct);
+        return Flow::Continue;
+    }
     let Some((spec, stack)) = held_tool(host, event.player) else {
         return Flow::Continue;
     };
@@ -7486,6 +7546,99 @@ pub(crate) fn electric_break_speed(host: &HostSide<'_>, event: &mut PlayerBreakS
     Flow::Continue
 }
 
+/// A stack's item id on either side.
+fn item_id_on(host: &HostSide<'_>, stack: &ItemStack) -> String {
+    match host {
+        HostSide::Server(server) => stack.item().id(&**server),
+        HostSide::Client(client) => stack.item().id(&**client),
+    }
+}
+
+/// The held main-hand stack for the player with entity id `player_id`, on
+/// either side (the steam chainsaw's break-speed read).
+fn held_stack_of(host: &HostSide<'_>, player_id: u32) -> Option<ItemStack> {
+    match host {
+        HostSide::Server(server) => {
+            let players = server.players();
+            let player = players
+                .acting_player()
+                .filter(|player| player.entity().id() == player_id)
+                .or_else(|| {
+                    players
+                        .server_players()
+                        .into_iter()
+                        .find(|player| player.entity().id() == player_id)
+                })?;
+            let living = server.living(player.entity())?;
+            living.equipment(&**server, EquipmentSlot::MainHand)
+        }
+        HostSide::Client(client) => {
+            let player = client
+                .local_player()
+                .filter(|player| player.entity().id() == player_id)?;
+            let living = client.living(player.entity())?;
+            living.equipment(&**client, EquipmentSlot::MainHand)
+        }
+    }
+}
+
+/// Whether `stack` is correct for drops on the block at `pos`, on either side
+/// (the electric branch's read, shared with the steam chainsaw).
+fn break_correct_for_drops(
+    host: &HostSide<'_>,
+    player_id: u32,
+    pos: [i32; 3],
+    stack: &ItemStack,
+) -> bool {
+    match host {
+        HostSide::Server(server) => {
+            let base: &dyn Host = &**server;
+            let players = server.players();
+            let Some(player) = players
+                .acting_player()
+                .filter(|player| player.entity().id() == player_id)
+                .or_else(|| {
+                    players
+                        .server_players()
+                        .into_iter()
+                        .find(|player| player.entity().id() == player_id)
+                })
+            else {
+                return false;
+            };
+            let Some(level) = player.level(base) else {
+                return false;
+            };
+            let Some(state) = level.block_state(base, pos) else {
+                return false;
+            };
+            server
+                .block_states()
+                .is_correct_tool_for_drops(state, stack)
+                .unwrap_or(false)
+        }
+        HostSide::Client(client) => {
+            let base: &dyn Host = &**client;
+            let Some(player) = client
+                .local_player()
+                .filter(|player| player.entity().id() == player_id)
+            else {
+                return false;
+            };
+            let Some(level) = player.level(base) else {
+                return false;
+            };
+            let Some(state) = level.block_state(base, pos) else {
+                return false;
+            };
+            client
+                .block_states()
+                .is_correct_tool_for_drops(state, stack)
+                .unwrap_or(false)
+        }
+    }
+}
+
 /// The held electric tool (and its spec) for the player with entity id
 /// `player_id`, on either side.
 fn held_tool(host: &HostSide<'_>, player_id: u32) -> Option<(crate::runtime::ToolSpec, ItemStack)> {
@@ -7539,6 +7692,16 @@ pub(crate) fn electric_destroyed_block(
     };
     let id = stack.item().id(base);
     let Some(spec) = tool_of(&id) else {
+        // The steam chainsaw (slice 20): mining lights its fuel (`mineBlock`).
+        if id == STEAM_CHAINSAW_ID
+            && host
+                .block_states()
+                .destroy_speed(event.state)
+                .unwrap_or(0.0)
+                > 0.0
+        {
+            steam_trigger_fuel(host, player, Hand::Main);
+        }
         return;
     };
     if host
@@ -7649,10 +7812,14 @@ pub(crate) fn electric_block_drops(
     let Some(tool) = event.tool else {
         return Flow::Continue;
     };
-    let Some(spec) = tool_spec_of_stack(tool) else {
+    if let Some(spec) = tool_spec_of_stack(tool) {
+        if !tool_has_energy(spec.kind, item_energy_of(tool, spec.capacity_fe)) {
+            event.drops.clear();
+            event.experience = 0;
+        }
         return Flow::Continue;
-    };
-    if !tool_has_energy(spec.kind, item_energy_of(tool, spec.capacity_fe)) {
+    }
+    if is_steam_stack(tool) && !steam_usable_of(tool) {
         event.drops.clear();
         event.experience = 0;
     }
@@ -7662,6 +7829,16 @@ pub(crate) fn electric_block_drops(
 /// `get_enchantment_level`: a charged tool carries its mode's enchantments at
 /// max level, upstream's `getAllEnchantments`.
 pub(crate) fn electric_enchantment_level(event: &mut GetEnchantmentLevelEvent<'_>) {
+    // The steam chainsaw's silk toggle reads at level 1 whenever it is on
+    // (`getAllEnchantments` does not gate on usability upstream).
+    if is_steam_stack(event.stack) {
+        if steam_silk_of(event.stack)
+            && let Ok(identifier) = Identifier::parse("minecraft:silk_touch")
+        {
+            event.enchantments.upgrade(identifier, 1);
+        }
+        return;
+    }
     let Some(spec) = tool_spec_of_stack(event.stack) else {
         return;
     };
@@ -7703,6 +7880,12 @@ pub(crate) fn electric_enchanted_loot(
 /// `item_attribute_modifier`: a flat tool/suit piece grants nothing; a charged
 /// piece takes its ability modifiers (speed, step).
 pub(crate) fn electric_attribute_modifiers(event: &mut ItemAttributeModifierEvent<'_>) {
+    if is_steam_stack(event.stack) {
+        if !steam_usable_of(event.stack) {
+            event.modifiers.clear();
+        }
+        return;
+    }
     if let Some(spec) = tool_spec_of_stack(event.stack) {
         if spec.kind != ToolKind::QuantumSaber
             && !tool_has_energy(spec.kind, item_energy_of(event.stack, spec.capacity_fe))
@@ -8093,6 +8276,720 @@ fn suit_charge_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     };
     say(host, format!("Suit {slot_word} energy set to {now} FE."));
+}
+
+// ---------------------------------------------------------------------------
+// The steam chainsaw and robot auto feeder (slice 20)
+// ---------------------------------------------------------------------------
+
+/// The chainsaw's stack keys inside `minecraft:custom_data`: the water
+/// charge, the fire, the stored fuel and its cached burn time (cached at
+/// insert so the host-less hooks can judge usability from the stack alone),
+/// and the silk toggle.
+const STEAM_WATER_KEY: &str = "ei_steam_water";
+const STEAM_BURN_KEY: &str = "ei_steam_burn";
+const STEAM_MAXBURN_KEY: &str = "ei_steam_maxburn";
+const STEAM_FUEL_KEY: &str = "ei_steam_fuel";
+const STEAM_FUEL_COUNT_KEY: &str = "ei_steam_fuel_count";
+const STEAM_FUEL_BURN_KEY: &str = "ei_steam_fuel_burn";
+const STEAM_SILK_KEY: &str = "ei_steam_silk";
+
+/// Declare the steam chainsaw (its Part; upstream registers no energy or
+/// fluid capability for it — the water and fuel live on the stack) and the
+/// robot auto feeder (its Part plus the `ITEM_ENERGY` buffer at 65,536 EU).
+fn declare_steamfeeder(r: &mut dyn Registrar) {
+    let steam_key = r.item_key(STEAM_CHAINSAW_ID);
+    remember_electric_item(STEAM_CHAINSAW_ID, steam_key);
+    r.item_part(steam_key, SteamItem);
+    let feeder_key = r.item_key(ROBOT_FEEDER_ID);
+    r.item_part(feeder_key, FeederItem);
+    r.item_capability(&mod_api::ITEM_ENERGY, ROBOT_FEEDER_ID, |_, place| {
+        Some(Box::new(ItemEnergy::new(place.clone(), FEEDER_CAPACITY_FE)))
+    });
+}
+
+/// Whether `stack` is the steam chainsaw, by its remembered key (the
+/// host-less hooks cannot name an item).
+fn is_steam_stack(stack: &ItemStack) -> bool {
+    let keys = electric_keys().read().expect("the electric item table");
+    keys.get(STEAM_CHAINSAW_ID)
+        .is_some_and(|key| stack.item() == *key)
+}
+
+/// A steam stack's state and its stored fuel's cached burn ticks.
+fn steam_state_of(stack: &ItemStack) -> (SteamChainsaw, i32) {
+    let data = item_data_of(stack);
+    let int_of = |key: &str| match data.get(&key.into()) {
+        Some(Tag::Int(value)) => *value,
+        _ => 0,
+    };
+    let state = SteamChainsaw {
+        water: int_of(STEAM_WATER_KEY).clamp(0, STEAM_FULL_WATER),
+        burn_ticks: int_of(STEAM_BURN_KEY).max(0),
+        max_burn_ticks: int_of(STEAM_MAXBURN_KEY).max(0),
+        fuel: match data.get(&STEAM_FUEL_KEY.into()) {
+            Some(Tag::String(word)) if !word.to_string_lossy().is_empty() => {
+                Some(word.to_string_lossy())
+            }
+            _ => None,
+        },
+        fuel_count: u32::try_from(int_of(STEAM_FUEL_COUNT_KEY).max(0)).unwrap_or(0),
+        silk_touch: match data.get(&STEAM_SILK_KEY.into()) {
+            Some(Tag::Byte(byte)) => *byte != 0,
+            _ => true,
+        },
+    };
+    (state, int_of(STEAM_FUEL_BURN_KEY).max(0))
+}
+
+/// Keep a steam state on `stack` beside its other keys.
+fn write_steam_state(stack: &mut ItemStack, state: &SteamChainsaw, fuel_burn: i32) {
+    let mut data = item_data_of(stack);
+    let put_int = |data: &mut Compound, key: &str, value: i32| {
+        if value == 0 {
+            data.remove(&key.into());
+        } else {
+            data.insert(key.into(), Tag::Int(value));
+        }
+    };
+    put_int(&mut data, STEAM_WATER_KEY, state.water);
+    put_int(&mut data, STEAM_BURN_KEY, state.burn_ticks);
+    put_int(&mut data, STEAM_MAXBURN_KEY, state.max_burn_ticks);
+    put_int(
+        &mut data,
+        STEAM_FUEL_COUNT_KEY,
+        i32::try_from(state.fuel_count).unwrap_or(i32::MAX),
+    );
+    put_int(&mut data, STEAM_FUEL_BURN_KEY, fuel_burn);
+    match &state.fuel {
+        Some(fuel) if state.fuel_count > 0 => {
+            data.insert(STEAM_FUEL_KEY.into(), Tag::String(fuel.as_str().into()));
+        }
+        _ => {
+            data.remove(&STEAM_FUEL_KEY.into());
+        }
+    }
+    data.insert(
+        STEAM_SILK_KEY.into(),
+        Tag::Byte(if state.silk_touch { 1 } else { 0 }),
+    );
+    write_item_data(stack, data);
+}
+
+/// `SteamChainsawItem.canUse` judged from the stack alone (the stored fuel's
+/// burn ticks are the cached key, resolved at insert).
+fn steam_usable_of(stack: &ItemStack) -> bool {
+    let (state, fuel_burn) = steam_state_of(stack);
+    let burn = move |_: &str| fuel_burn;
+    state.can_use(&burn)
+}
+
+fn steam_silk_of(stack: &ItemStack) -> bool {
+    steam_state_of(stack).0.silk_touch
+}
+
+/// Light the held chainsaw's fuel if it needs lighting (`useFuel`), writing
+/// the stack back through its hand slot; true when a fuel item was consumed.
+fn steam_trigger_fuel(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> bool {
+    let place = hand_place(player, hand);
+    let Some(mut stack) = place.stack(host) else {
+        return false;
+    };
+    let (mut state, fuel_burn) = steam_state_of(&stack);
+    let burn = move |_: &str| fuel_burn;
+    if !state.use_fuel(&burn) {
+        return false;
+    }
+    write_steam_state(&mut stack, &state, fuel_burn);
+    set_held_stack(host, player, hand, stack);
+    true
+}
+
+/// The `player_set_inventory_slot` number of an `inventory_tick` slot
+/// (`Inventory.tick` numbers armour 100..103 and the off hand -106).
+fn carried_slot_number(slot: i32) -> Option<u32> {
+    match slot {
+        0..=35 => Some(u32::try_from(slot).ok()?),
+        100 => Some(36),
+        101 => Some(37),
+        102 => Some(38),
+        103 => Some(39),
+        -106 => Some(40),
+        _ => None,
+    }
+}
+
+/// The look direction from yaw/pitch degrees (`Entity.getViewVector`).
+fn look_vector(yaw: f32, pitch: f32) -> [f64; 3] {
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ]
+}
+
+/// Whether the fluid at `pos` in `level` is water (still or flowing).
+fn fluid_is_water(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> bool {
+    level
+        .fluid_state(host, pos)
+        .is_some_and(|state| state.fluid.id(host) == "minecraft:water")
+}
+
+/// The steam chainsaw's Part: sneak toggles silk, use on water fills the
+/// charge, use on a log strips it (lighting fuel), hits and shears light it,
+/// and each carried tick burns down fire and water alike.
+struct SteamItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for SteamItem {
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return Some(InteractionResult::Success);
+        };
+        let player = server.player(event.player)?;
+        let place = hand_place(player, event.hand);
+        let mut stack = place.stack(&mut *server)?;
+        let (mut state, fuel_burn) = steam_state_of(&stack);
+        let sneak = player.entity().is_shift_key_down(&*server).unwrap_or(false);
+        if sneak && event.hand == Hand::Main {
+            state.silk_touch = !state.silk_touch;
+            write_steam_state(&mut stack, &state, fuel_burn);
+            set_held_stack(server, player, event.hand, stack);
+            let _ = server.commands().feedback(Text::literal(format!(
+                "Steam chainsaw silk touch {}.",
+                if state.silk_touch { "on" } else { "off" }
+            )));
+            return Some(InteractionResult::Success);
+        }
+        // `use` on a water surface: upstream raycasts fluids; the server
+        // samples its own fluid states along the look ray to the same end.
+        let level = player.level(&*server)?;
+        let entity = player.entity();
+        let eye = entity.eye_position(&*server)?;
+        let [yaw, pitch] = entity.rotation(&*server)?;
+        let look = look_vector(yaw, pitch);
+        let base: &dyn Host = server;
+        for step in 1..=10 {
+            let distance = f64::from(step) * 0.5;
+            let pos = [
+                (eye[0] + look[0] * distance).floor() as i32,
+                (eye[1] + look[1] * distance).floor() as i32,
+                (eye[2] + look[2] * distance).floor() as i32,
+            ];
+            if fluid_is_water(base, level, pos) {
+                state.fill_water();
+                write_steam_state(&mut stack, &state, fuel_burn);
+                set_held_stack(server, player, event.hand, stack);
+                return Some(InteractionResult::Success);
+            }
+        }
+        None
+    }
+
+    fn use_on(&self, host: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        let player = server.player(event.player)?;
+        let level = player.level(&*server)?;
+        let base: &dyn Host = server;
+        let block = level.block(base, event.pos)?.id(base);
+        let stripped = stripped_id(&block);
+        if !steam_usable_of(event.stack) {
+            // Upstream's saw is a plain Item: a dry saw's use-on passes and
+            // nothing strips. The content rides the iron-axe template, whose
+            // vanilla strip would fire anyway, so a dry saw swallows the
+            // click on a strippable block instead (measured in game, slice 20).
+            return stripped.map(|_| InteractionResult::Success);
+        }
+        let stripped = stripped?;
+        let axis = level.block_property(base, event.pos, "axis");
+        let Some(new_state) = server.block_state_id(stripped) else {
+            return Some(InteractionResult::Success);
+        };
+        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+        let _ = level.set_block(server, event.pos, new_state, flags);
+        if let Some(axis) = axis {
+            server.set_block_property(event.pos, "axis", &axis);
+        }
+        steam_trigger_fuel(server, player, event.hand);
+        Some(InteractionResult::Success)
+    }
+
+    fn hurt_enemy(&self, host: &mut dyn ServerHost, event: &mut HurtEnemyEvent<'_>) {
+        let Some(player) = host.players().acting_player() else {
+            return;
+        };
+        let _ = event;
+        steam_trigger_fuel(host, player, Hand::Main);
+    }
+
+    fn item_interact_mob(
+        &self,
+        host: HostSide<'_>,
+        event: &mut ItemInteractMobEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        if event.kind != "minecraft:sheep" {
+            return None;
+        }
+        let player = server.players().acting_player()?;
+        if !steam_usable_of(event.stack) {
+            return None;
+        }
+        steam_trigger_fuel(server, player, event.hand);
+        let entity_id = u32::try_from(event.entity).ok()?;
+        let sheep = server.entity(entity_id)?;
+        let mut patch = Compound::new();
+        patch.insert("Sheared".into(), Tag::Byte(1));
+        if !sheep.merge_nbt(server, patch) {
+            return None;
+        }
+        let wool = sheep
+            .nbt(server)
+            .and_then(|nbt| match nbt.get(&"Color".into()) {
+                Some(Tag::Int(colour)) => Some(*colour),
+                _ => None,
+            })
+            .and_then(|colour| SHEEP_WOOL.get(usize::try_from(colour).ok()?))
+            .copied()
+            .unwrap_or("minecraft:white_wool");
+        if let Some(key) = server.item_key(&Identifier::parse(wool).ok()?) {
+            let resource = ItemResource::of(&ItemStack::of(key));
+            let uuid = player.uuid();
+            let _ = server.transaction(|host, tx| {
+                for slot in 0..36 {
+                    let place = ItemPlace::PlayerSlot { player: uuid, slot };
+                    if place.insert(host, tx, &resource, 1) == 1 {
+                        break;
+                    }
+                }
+                Ok::<(), std::convert::Infallible>(())
+            });
+        }
+        Some(InteractionResult::Success)
+    }
+
+    fn inventory_tick(&self, host: &mut dyn ServerHost, event: &mut InventoryTickEvent<'_>) {
+        let Some(player) = host.players().acting_player() else {
+            return;
+        };
+        let Some(slot) = carried_slot_number(event.slot) else {
+            return;
+        };
+        let mut stack = event.stack.clone();
+        let (mut state, fuel_burn) = steam_state_of(&stack);
+        let before = state.clone();
+        state.tick();
+        // Dry: top up from a water container in the inventory (upstream
+        // `tryFillWater`). The jar never drains the source — one bucket is
+        // then endless water — so this port takes its 1000 mB (the upstream
+        // defect fix recorded in notes.md): a bucket empties as it fills.
+        if state.water == 0 {
+            let uuid = player.uuid();
+            if let Some(slots) = player.inventory_slots(&*host) {
+                for (other_slot, other) in &slots {
+                    if other.item().id(&*host) == STEAM_CHAINSAW_ID {
+                        continue;
+                    }
+                    let Ok(other_slot) = i32::try_from(*other_slot) else {
+                        continue;
+                    };
+                    let place = ItemPlace::PlayerSlot {
+                        player: uuid,
+                        slot: other_slot,
+                    };
+                    let Some(handler) = place.capability(host, &ITEM_FLUIDS) else {
+                        continue;
+                    };
+                    for index in 0..handler.size(host) {
+                        let Some(resource) = handler.resource(host, index) else {
+                            continue;
+                        };
+                        let Some(fluid_key) = resource.fluid().key() else {
+                            continue;
+                        };
+                        if fluid_key.id(&*host) != "minecraft:water"
+                            || handler.amount(host, index) < 1000
+                        {
+                            continue;
+                        }
+                        let took = host
+                            .transaction(|host, tx| {
+                                Ok::<u32, std::convert::Infallible>(
+                                    handler.extract(host, tx, index, &resource, 1000),
+                                )
+                            })
+                            .unwrap_or(0);
+                        if took >= 1000 {
+                            state.fill_water();
+                        }
+                        break;
+                    }
+                    if state.water > 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        if state != before {
+            write_steam_state(&mut stack, &state, fuel_burn);
+            let _ = player.set_inventory_slot(host, slot, Some(stack));
+        }
+    }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+        let (state, _) = steam_state_of(event.stack);
+        event.lines.push((
+            Text::literal(format!(
+                "{} mB water ({}%)",
+                state.water,
+                state.water_percent()
+            )),
+            0xFF5555FF,
+        ));
+        if state.burn_ticks > 0 {
+            event.lines.push((
+                Text::literal(format!("{}s left", state.burn_ticks / 100)),
+                0xFFAAAAAA,
+            ));
+        }
+        event.lines.push((
+            Text::literal(format!(
+                "silk touch {}",
+                if state.silk_touch { "on" } else { "off" }
+            )),
+            0xFFAAAAAA,
+        ));
+        let _ = host;
+    }
+}
+
+/// The robot auto feeder's Part: every 20 ticks, a hungry-enough carrier
+/// (food level at most 18) holding a charge and a canned food is fed one
+/// canned food for 256 EU, the tin can coming back to the carrier.
+struct FeederItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for FeederItem {
+    fn inventory_tick(&self, host: &mut dyn ServerHost, event: &mut InventoryTickEvent<'_>) {
+        let Some(player) = host.players().acting_player() else {
+            return;
+        };
+        let base: &dyn Host = host;
+        let Some(level) = player.level(base) else {
+            return;
+        };
+        let Some(time) = level.game_time(base) else {
+            return;
+        };
+        if time % 20 != 0 {
+            return;
+        }
+        let energy = item_energy_of(event.stack, FEEDER_CAPACITY_FE);
+        let food_level = player.food(base).map_or(20, |food| food.level);
+        if !feeder_should_feed(food_level, energy) {
+            return;
+        }
+        let Some(slots) = player.inventory_slots(base) else {
+            return;
+        };
+        let feeder = slots
+            .iter()
+            .find(|(_, stack)| stack.item().id(base) == ROBOT_FEEDER_ID)
+            .cloned();
+        let canned = slots
+            .iter()
+            .find(|(_, stack)| stack.item().id(base) == CANNED_FOOD_ID)
+            .cloned();
+        let (Some((feeder_slot, mut feeder_stack)), Some((canned_slot, mut canned_stack))) =
+            (feeder, canned)
+        else {
+            return;
+        };
+        let held = item_energy_of(&feeder_stack, FEEDER_CAPACITY_FE);
+        if !feeder_should_feed(food_level, held) {
+            return;
+        }
+        let instabuild = player
+            .abilities(base)
+            .is_some_and(|abilities| abilities.instabuild);
+        // Take the canned food, eat it, return the tin can, pay 256 EU.
+        let _ = canned_stack.set_count(canned_stack.count().saturating_sub(1));
+        if canned_stack.count() == 0 {
+            let _ = player.set_inventory_slot(host, canned_slot, None);
+        } else {
+            let _ = player.set_inventory_slot(host, canned_slot, Some(canned_stack));
+        }
+        if !player.feed(host, CANNED_NUTRITION, CANNED_SATURATION_MODIFIER) {
+            return;
+        }
+        if !instabuild
+            && let Ok(identifier) = Identifier::parse(TIN_CAN_ID)
+            && let Some(key) = host.item_key(&identifier)
+        {
+            let _ = player.give_stack(host, ItemStack::of(key));
+        }
+        apply_item_energy(
+            &mut feeder_stack,
+            held - FEEDER_EAT_COST_FE,
+            FEEDER_CAPACITY_FE,
+        );
+        let _ = player.set_inventory_slot(host, feeder_slot, Some(feeder_stack));
+    }
+
+    fn item_bar(&self, host: &dyn ClientHost, event: &mut ItemBarEvent<'_>) {
+        let energy = item_energy_of(event.stack, FEEDER_CAPACITY_FE);
+        let width = ((energy as f64 / FEEDER_CAPACITY_FE as f64) * 13.0).round() as i32;
+        *event.bar = Some((width.clamp(0, 13), 0xFF0000));
+        let _ = host;
+    }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+        let energy = item_energy_of(event.stack, FEEDER_CAPACITY_FE);
+        event.lines.push((
+            Text::literal(format!("{energy}/{FEEDER_CAPACITY_FE} FE")),
+            0xFFFF5555,
+        ));
+        let _ = host;
+    }
+}
+
+/// `/extended_industrialization steam`: the held chainsaw's line.
+fn steam_report(host: &mut dyn ServerHost) {
+    let Some(player) = host.players().acting_player() else {
+        say(host, "No player holding a steam chainsaw.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(stack) = place.stack(host) else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let base: &dyn Host = host;
+    if stack.item().id(base) != STEAM_CHAINSAW_ID {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    }
+    let (state, fuel_burn) = steam_state_of(&stack);
+    let time = player
+        .level(base)
+        .and_then(|level| level.game_time(base))
+        .unwrap_or(0);
+    let fuel = match (&state.fuel, state.fuel_count) {
+        (Some(id), count) if count > 0 => format!("{id} x{count}"),
+        _ => "none".to_owned(),
+    };
+    say(
+        host,
+        format!(
+            "steam_chainsaw held: water {}/{} mB ({}%), burn {}/{} ticks, fuel {fuel} (burn {fuel_burn}), silk {}, usable {}, t={time}",
+            state.water,
+            STEAM_FULL_WATER,
+            state.water_percent(),
+            state.burn_ticks,
+            state.max_burn_ticks,
+            if state.silk_touch { "on" } else { "off" },
+            if state.can_use(&|_: &str| fuel_burn) {
+                "yes"
+            } else {
+                "no"
+            },
+        ),
+    );
+}
+
+/// `/extended_industrialization steamfill <amount>`: the harness water
+/// control (the gameplay fill is use-on-water; upstream's GUI has no gauge
+/// setting either).
+fn steam_fill_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(amount) = integer(command, "amount") else {
+        say(
+            host,
+            "Usage: /extended_industrialization steamfill <amount>",
+        );
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(mut stack) = place.stack(host) else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let base: &dyn Host = host;
+    if stack.item().id(base) != STEAM_CHAINSAW_ID {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    }
+    let (mut state, fuel_burn) = steam_state_of(&stack);
+    state.water = amount.clamp(0, STEAM_FULL_WATER);
+    write_steam_state(&mut stack, &state, fuel_burn);
+    set_held_stack(host, player, Hand::Main, stack);
+    say(host, format!("Steam water set to {} mB.", state.water));
+}
+
+/// `/extended_industrialization steamfuel <item> <count>`: insert fuel items
+/// into the held chainsaw (upstream's inventory-click container insert,
+/// which has no pin surface — see the census).
+fn steam_fuel_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(item_word), Some(count)) = (word(command, "item"), integer(command, "count")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization steamfuel <item> <count>",
+        );
+        return;
+    };
+    let item_id = if item_word.contains(':') {
+        item_word.to_owned()
+    } else {
+        format!("minecraft:{item_word}")
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(mut stack) = place.stack(host) else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let base: &dyn Host = host;
+    if stack.item().id(base) != STEAM_CHAINSAW_ID {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    }
+    let Ok(identifier) = Identifier::parse(&item_id) else {
+        say(
+            host,
+            format!("Unknown fuel item {item_id}; nothing was inserted."),
+        );
+        return;
+    };
+    let Some(key) = host.item_key(&identifier) else {
+        say(
+            host,
+            format!("Unknown fuel item {item_id}; nothing was inserted."),
+        );
+        return;
+    };
+    let burn = host.item_burn_time(key).unwrap_or(0).max(0);
+    let max_stack = host.max_stack_size(key).unwrap_or(64);
+    let (mut state, mut cached_burn) = steam_state_of(&stack);
+    let wanted = burn;
+    let inserted = state.insert_fuel(
+        &item_id,
+        u32::try_from(count.max(0)).unwrap_or(0),
+        max_stack,
+        &|id| {
+            if id == item_id { wanted } else { 0 }
+        },
+    );
+    if state.fuel.as_deref() == Some(item_id.as_str()) && state.fuel_count > 0 {
+        cached_burn = burn;
+    }
+    write_steam_state(&mut stack, &state, cached_burn);
+    set_held_stack(host, player, Hand::Main, stack);
+    let fuel = match (&state.fuel, state.fuel_count) {
+        (Some(id), held) if held > 0 => format!("{id} x{held}"),
+        _ => "none".to_owned(),
+    };
+    say(
+        host,
+        format!("Steam fuel inserted {inserted} of {item_id}; store {fuel}."),
+    );
+}
+
+/// The feeder stack in the acting player's inventory, with its slot number.
+fn feeder_in_inventory(host: &dyn Host, player: PlayerRef) -> Option<(u32, ItemStack)> {
+    player
+        .inventory_slots(host)?
+        .into_iter()
+        .find(|(_, stack)| stack.item().id(host) == ROBOT_FEEDER_ID)
+}
+
+/// `/extended_industrialization feeder`: the carried feeder's line.
+fn feeder_report(host: &mut dyn ServerHost) {
+    let Some(player) = host.players().acting_player() else {
+        say(host, "No player carrying a robot auto feeder.");
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((slot, stack)) = feeder_in_inventory(base, player) else {
+        say(host, "No robot auto feeder in your inventory.");
+        return;
+    };
+    let energy = item_energy_of(&stack, FEEDER_CAPACITY_FE);
+    let food_level = player.food(base).map_or(20, |food| food.level);
+    let time = player
+        .level(base)
+        .and_then(|level| level.game_time(base))
+        .unwrap_or(0);
+    say(
+        host,
+        format!(
+            "robot_auto_feeder in slot {slot}: {energy}/{FEEDER_CAPACITY_FE} FE, food level {food_level}, t={time}"
+        ),
+    );
+}
+
+/// `/extended_industrialization feedercharge <amount>`: set the carried
+/// feeder's FE through its item energy capability.
+fn feeder_charge_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(amount) = integer(command, "amount") else {
+        say(
+            host,
+            "Usage: /extended_industrialization feedercharge <amount>",
+        );
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "No robot auto feeder in your inventory.");
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((slot, _)) = feeder_in_inventory(base, player) else {
+        say(host, "No robot auto feeder in your inventory.");
+        return;
+    };
+    let place = ItemPlace::PlayerSlot {
+        player: player.uuid(),
+        slot: i32::try_from(slot).unwrap_or(-1),
+    };
+    let Some(now) = set_place_energy(host, &place, i64::from(amount)) else {
+        say(
+            host,
+            "That feeder has no energy buffer; nothing was charged.",
+        );
+        return;
+    };
+    say(host, format!("Feeder energy set to {now} FE."));
+}
+
+/// `/extended_industrialization setfood <level>`: the harness hunger control
+/// (upstream's feeder reads the level vanilla maintains; the harness cannot
+/// starve a player on cue).
+fn set_food_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(level) = integer(command, "level") else {
+        say(host, "Usage: /extended_industrialization setfood <level>");
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "No player to feed.");
+        return;
+    };
+    let level = level.clamp(0, 20);
+    let _ = player.set_food_level(host, level);
+    say(host, format!("Food level set to {level}."));
 }
 
 #[cfg(test)]

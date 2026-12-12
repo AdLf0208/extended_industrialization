@@ -160,6 +160,15 @@
 # pairing is refused (its capacity overflows the declared FE buffer).
 # SELFTEST=transformer flips the equal-tier moved assertion.
 #
+# Slice 20 adds the steam chainsaw (a dry saw strips and fills from nothing;
+# aimed at a water block it fills its 18,000 mB charge; two coal lit on the
+# first strip, exactly one consumed, the burning saw spending water and burn
+# ticks together at 5 a tick, and a dry saw topping up from a bucket in the
+# inventory, which empties) and the robot auto feeder (a hunger-10 player
+# with canned food and 2,560 FE is fed one, the tin can back; no-food, full
+# and flat controls inert). SELFTEST=steamfeeder flips the one-coal
+# assertion.
+#
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
@@ -3434,6 +3443,232 @@ esac
 echo "  flat worn helmet granted nothing and read protection none flat"
 ctl command "item replace entity @s armor.head with minecraft:air" >/dev/null
 ctl wait 4
+
+echo "== the steam chainsaw and robot auto feeder: water fill, one fuel lights the saw, the feeder feeds at hunger 10 =="
+# The steam chainsaw (slice 20): a dry saw strips nothing and fills from no
+# stone; aiming at a water block fills its 18,000 mB charge; two coal in the
+# store light on the first strip (exactly one consumed, the second strip
+# while burning consumes none) and burn+water fall together 5 a tick; at
+# water 0 a bucket in the inventory tops it up and empties (the drained
+# source is this port's fix for the jar's undrained tryFillWater). The robot
+# auto feeder (charge 256 EU a feed) feeds a hunger-10 player one canned
+# food for exactly 2560 FE with the tin can back, and is inert with no food,
+# full, or flat. SELFTEST=steamfeeder flips the one-fuel assertion.
+steam_water_of() { sed -nE 's/.*water ([0-9]+)\/.*/\1/p' <<<"$1"; }
+steam_burn_of() { sed -nE 's/.*burn ([0-9]+)\/.*/\1/p' <<<"$1"; }
+steam_line() {
+    local before line before_t
+    before=$(ctl messages 20 | jq -r '.chat[]' | grep -F "steam_chainsaw held:" | head -1) || true
+    before_t=$(tick_of "$before")
+    say "extended_industrialization steam"
+    for _ in $(seq 1 60); do
+        ctl wait 4 >/dev/null
+        line=$(ctl messages 20 | jq -r '.chat[]' | grep -F "steam_chainsaw held:" | head -1) || true
+        if [ -n "$line" ] && [ "$(tick_of "$line")" != "$before_t" ]; then
+            echo "$line"
+            return
+        fi
+    done
+    echo "NO-STEAM-LINE"
+}
+feeder_line() {
+    local before line before_t
+    before=$(ctl messages 20 | jq -r '.chat[]' | grep -F "robot_auto_feeder in slot" | head -1) || true
+    before_t=$(tick_of "$before")
+    say "extended_industrialization feeder"
+    for _ in $(seq 1 60); do
+        ctl wait 4 >/dev/null
+        line=$(ctl messages 20 | jq -r '.chat[]' | grep -F "robot_auto_feeder in slot" | head -1) || true
+        if [ -n "$line" ] && [ "$(tick_of "$line")" != "$before_t" ]; then
+            echo "$line"
+            return
+        fi
+    done
+    echo "NO-FEEDER-LINE"
+}
+feeder_fe_of() { sed -nE 's/.*: ([0-9]+)\/655360.*/\1/p' <<<"$1"; }
+inv_count() { ctl inventory | jq -r --arg i "$1" '.counts[$i] // 0'; }
+ctl command "fill 184 99 16 190 99 24 minecraft:stone" >/dev/null
+ctl command "fill 184 100 16 190 103 24 minecraft:air" >/dev/null
+ctl command "clear @s" >/dev/null
+ctl command "give @s extended_industrialization:steam_chainsaw" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:steam_chainsaw >/dev/null
+ctl wait 4
+SLINE=$(steam_line)
+echo "  steam saw fresh: $SLINE"
+[ "$(steam_water_of "$SLINE")" = 0 ] || fail "a fresh steam chainsaw is not dry at 0 mB: $SLINE"
+# Dry control: use on a log strips nothing, and use aimed at stone fills nothing.
+ctl command "setblock 186 100 20 minecraft:oak_log" >/dev/null
+ctl command "tp @s 186.5 101 20.5" >/dev/null
+ctl wait 6
+ctl look-at-block 186 100 20 up >/dev/null || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 8
+STILLLOG=$(ctl block 186 100 20 | jq -r '.name // .block // empty')
+echo "  dry steam saw use on oak_log: block(186,100,20) = $STILLLOG"
+[ "$STILLLOG" = "minecraft:oak_log" ] || fail "the dry steam chainsaw stripped a log: $STILLLOG"
+SLINE=$(steam_line)
+echo "  steam saw after dry use: $SLINE"
+[ "$(steam_water_of "$SLINE")" = 0 ] || fail "the dry steam chainsaw filled from a log/stone aim: $SLINE"
+# World fill: face a water block at eye level and use the saw on it. The
+# server scan reads the player's yaw/pitch, which `look-at-block` does not
+# set in this harness (it aims the crosshair only — measured in probe
+# `probe-fill4.log`), so turn explicitly to east (yaw -90) level.
+ctl command "setblock 187 101 20 minecraft:water" >/dev/null
+# Stand west of the water on the flat floor (feet y=100, eye in the y=101
+# row the water sits in), not on the dry-control log at 186 (eye a row high).
+ctl command "tp @s 185.5 101 20.5" >/dev/null
+ctl wait 6
+YAW=$(ctl state | jq -r '.player.yaw // 0')
+PITCH=$(ctl state | jq -r '.player.pitch // 0')
+DYAW=$(python3 -c "print(((-90 - ($YAW)) + 540) % 360 - 180)")
+DPITCH=$(python3 -c "print(0 - ($PITCH))")
+echo "  fill turn: yaw $YAW pitch $PITCH -> dyaw $DYAW dpitch $DPITCH"
+ctl turn "$DYAW" "$DPITCH" >/dev/null
+ctl wait 10
+echo "  fill stance: $(ctl state | jq -c '.player.position, .player.yaw, .player.pitch')"
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 8
+SLINE=$(steam_line)
+echo "  steam saw after the water aim: $SLINE"
+[ "$(steam_water_of "$SLINE")" = 18000 ] || fail "the steam chainsaw did not fill to 18000 mB from the water block: $SLINE"
+echo "  steam chainsaw filled to 18000 mB from the water block (dry controls inert)"
+# Fuel: two coal into the store (the harness insert; the GUI click has no pin surface).
+say "extended_industrialization steamfuel coal 2"
+REPLY=$(wait_chat "Steam fuel inserted 2 of minecraft:coal; store minecraft:coal x2.")
+echo "  steamfuel: $REPLY"
+SLINE=$(steam_line)
+echo "  steam saw fuelled: $SLINE"
+case "$SLINE" in
+    *"fuel minecraft:coal x2"*"usable yes"*) ;;
+    *) fail "the fuelled steam chainsaw does not read its coal store usable: $SLINE" ;;
+esac
+# Strip one: exactly one coal lights it.
+ctl command "setblock 188 100 20 minecraft:oak_log" >/dev/null
+ctl command "tp @s 188.5 101 20.5" >/dev/null
+ctl wait 6
+ctl look-at-block 188 100 20 up >/dev/null || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 8
+STRIPPED=$(ctl block 188 100 20 | jq -r '.name // .block // empty')
+echo "  steam saw strip: block(188,100,20) = $STRIPPED"
+[ "$STRIPPED" = "minecraft:stripped_oak_log" ] || fail "the lit steam chainsaw did not strip the log: $STRIPPED"
+SLINE=$(steam_line)
+echo "  steam saw after the strip: $SLINE"
+SF_DONE=0
+case "$SLINE" in
+    *"fuel minecraft:coal x1"*) SF_DONE=1 ;;
+esac
+if [ "$SELFTEST" = steamfeeder ]; then
+    [ "$SF_DONE" = 0 ] \
+        || fail "SELFTEST: the first strip lit exactly one coal (x2 -> x1), so the assertion is alive"
+fi
+[ "$SF_DONE" = 1 ] || fail "the first strip did not consume exactly one coal: $SLINE"
+SW1=$(steam_water_of "$SLINE"); SB1=$(steam_burn_of "$SLINE")
+[ "$SB1" -gt 0 ] && [ $((SB1 % 5)) = 0 ] || fail "the lit saw's burn ticks are not a positive multiple of 5: $SLINE"
+[ "$SW1" -lt 18000 ] && [ $((SW1 % 5)) = 0 ] || fail "the lit saw's water did not fall by 5s from 18000: $SLINE"
+echo "  first strip consumed exactly one coal (x2 -> x1), burn $SB1 ticks, water $SW1 mB"
+# Strip two while burning: no second fuel.
+ctl command "setblock 188 100 22 minecraft:oak_log" >/dev/null
+ctl command "tp @s 188.5 101 22.5" >/dev/null
+ctl wait 6
+ctl look-at-block 188 100 22 up >/dev/null || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 8
+STRIPPED=$(ctl block 188 100 22 | jq -r '.name // .block // empty')
+echo "  steam saw second strip: block(188,100,22) = $STRIPPED"
+[ "$STRIPPED" = "minecraft:stripped_oak_log" ] || fail "the burning steam chainsaw did not strip the second log: $STRIPPED"
+SLINE=$(steam_line)
+echo "  steam saw after the second strip: $SLINE"
+case "$SLINE" in
+    *"fuel minecraft:coal x1"*) ;;
+    *) fail "the second strip while burning consumed fuel it should not: $SLINE" ;;
+esac
+echo "  second strip while burning consumed no fuel (store still x1)"
+# Burn drain: water and burn ticks fall together, 5 a tick.
+SLINE=$(steam_line)
+SW1=$(steam_water_of "$SLINE"); SB1=$(steam_burn_of "$SLINE")
+ctl wait 20
+SLINE=$(steam_line)
+SW2=$(steam_water_of "$SLINE"); SB2=$(steam_burn_of "$SLINE")
+echo "  steam saw drain window: water $SW1 -> $SW2, burn $SB1 -> $SB2 ($SLINE)"
+[ $((SW1 - SW2)) = $((SB1 - SB2)) ] || fail "water and burn did not fall together: water $SW1->$SW2, burn $SB1->$SB2"
+[ $((SW1 - SW2)) -ge 50 ] && [ $((SW1 - SW2)) -le 250 ] || fail "the burn drain over the window is not 5 a tick: $((SW1 - SW2)) mB"
+echo "  burning saw spent water and burn ticks together ($((SW1 - SW2)) of each over the window)"
+# Auto-fill: dry the saw with a bucket in the inventory; it tops up and empties the bucket.
+ctl command "give @s minecraft:water_bucket" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:steam_chainsaw >/dev/null
+ctl wait 4
+say "extended_industrialization steamfill 0"
+REPLY=$(wait_chat "Steam water set to 0 mB.")
+echo "  steamfill dry: $REPLY"
+ctl wait 16
+SLINE=$(steam_line)
+echo "  steam saw after the bucket top-up: $SLINE"
+[ "$(steam_water_of "$SLINE")" -ge 17000 ] || fail "the saw did not auto-fill from the water bucket in the inventory: $SLINE"
+[ "$(inv_count minecraft:water_bucket)" = 0 ] || fail "the auto-fill left the water bucket undrained (counts: $(ctl inventory | jq -c '.counts'))"
+[ "$(inv_count minecraft:bucket)" -ge 1 ] || fail "the drained bucket is not back in the inventory (counts: $(ctl inventory | jq -c '.counts'))"
+echo "  dry saw auto-filled from the bucket and the bucket emptied (the drained-source fix)"
+# The feeder: no-food, fed, full and flat controls.
+ctl command "clear @s" >/dev/null
+ctl command "give @s extended_industrialization:robot_auto_feeder" >/dev/null
+ctl wait 4
+say "extended_industrialization feedercharge 2560"
+REPLY=$(wait_chat "Feeder energy set to 2560 FE.")
+echo "  feedercharge: $REPLY"
+say "extended_industrialization setfood 10"
+REPLY=$(wait_chat "Food level set to 10.")
+echo "  setfood: $REPLY"
+ctl wait 45
+FOOD=$(ctl state | jq -r '.player.food')
+FLINE=$(feeder_line)
+echo "  feeder no-food control: food $FOOD ($FLINE)"
+[ "$FOOD" = 10 ] || fail "the feeder fed a player holding no canned food: $FOOD"
+[ "$(feeder_fe_of "$FLINE")" = 2560 ] || fail "the feeder spent energy with nothing to eat: $FLINE"
+ctl command "give @s extended_industrialization:canned_food 3" >/dev/null
+ctl wait 4
+ctl wait 45
+FOOD=$(ctl state | jq -r '.player.food')
+FLINE=$(feeder_line)
+echo "  feeder fed: food $FOOD ($FLINE), canned $(inv_count extended_industrialization:canned_food), tin_can $(inv_count extended_industrialization:tin_can)"
+[ "$FOOD" = 12 ] || fail "the feeder did not feed the hunger-10 player one canned food (12): $FOOD"
+[ "$(feeder_fe_of "$FLINE")" = 0 ] || fail "the feed did not spend exactly 2560 FE: $FLINE"
+[ "$(inv_count extended_industrialization:canned_food)" = 2 ] || fail "the feed did not consume exactly one canned food: $(ctl inventory | jq -c '.counts')"
+[ "$(inv_count extended_industrialization:tin_can)" = 1 ] || fail "the eaten canned food's tin can did not come back: $(ctl inventory | jq -c '.counts')"
+echo "  feeder fed once: food 10 -> 12, exactly 2560 FE spent, one canned food eaten, tin can back"
+say "extended_industrialization feedercharge 2560"
+REPLY=$(wait_chat "Feeder energy set to 2560 FE.")
+echo "  feedercharge full control: $REPLY"
+say "extended_industrialization setfood 20"
+REPLY=$(wait_chat "Food level set to 20.")
+echo "  setfood full: $REPLY"
+ctl wait 45
+FOOD=$(ctl state | jq -r '.player.food')
+FLINE=$(feeder_line)
+echo "  feeder full control: food $FOOD ($FLINE)"
+[ "$FOOD" = 20 ] || fail "the feeder fed a full player: $FOOD"
+[ "$(feeder_fe_of "$FLINE")" = 2560 ] || fail "the feeder spent energy on a full player: $FLINE"
+[ "$(inv_count extended_industrialization:canned_food)" = 2 ] || fail "the feeder ate with a full player: $(ctl inventory | jq -c '.counts')"
+echo "  full player: feeder inert, charge and canned food held"
+say "extended_industrialization feedercharge 0"
+REPLY=$(wait_chat "Feeder energy set to 0 FE.")
+echo "  feedercharge flat: $REPLY"
+say "extended_industrialization setfood 10"
+REPLY=$(wait_chat "Food level set to 10.")
+echo "  setfood flat control: $REPLY"
+ctl wait 45
+FOOD=$(ctl state | jq -r '.player.food')
+echo "  feeder flat control: food $FOOD"
+[ "$FOOD" = 10 ] || fail "the flat feeder fed a hungry player: $FOOD"
+[ "$(inv_count extended_industrialization:canned_food)" = 2 ] || fail "the flat feeder ate a canned food: $(ctl inventory | jq -c '.counts')"
+echo "  flat feeder: hungry player unfed, canned food held"
+ctl wait 4
+ctl wait 4
 # Restore the empty-hand invariant the loot section's `ctl select 1` assumes
 # (third red leg: a chainsaw left in slot 1 breaks its first look/break).
 ctl command "clear @s" >/dev/null
@@ -3641,4 +3876,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat)"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert"

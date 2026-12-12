@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "extended_industrialization:item/robot_auto_feeder"
+  }
+}

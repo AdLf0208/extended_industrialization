@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–19 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools)
+# Extended Industrialization → Horizon, slices 1–20 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–19 implemented and verified in game**.
+Status: **slices 1–20 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -130,6 +130,27 @@ Status: **slices 1–19 implemented and verified in game**.
   FE a tick (flat it grants nothing and reads protection none). `SELFTEST=nanosuit`
   inverts the drill assertion (`EXIT:1`); every earlier leg including the
   transformer stays green in the same run.
+
+- **Slice 20 — the steam chainsaw and robot auto feeder** (`0.1.19`, pin `11cd443`): the
+  jar's remaining item family, both pointers corrected by the artefact (see the census). The
+  steam chainsaw (`extended_industrialization:steam_chainsaw`, `EIItems.java:71`) holds an
+  18,000 mB **water** charge and fuel items inside the stack — no steam tank: aimed at water
+  it fills, lit by one burnable fuel item it burns 5 water and 5 burn ticks a tick, strips
+  logs while lit (attack +7, diamond-rate digs, silk toggle on sneak-use) and tops itself up
+  from a water bucket in the inventory, draining the bucket the jar leaves full (the recorded
+  upstream-defect fix). The robot auto feeder (`…:robot_auto_feeder`, `EIItems.java:89`) is a
+  655,360 FE gadget: every 20 ticks a carrier at food level 18 or below holding a charge and a
+  canned food (`…:canned_food`, nutrition 2) is fed one for exactly 256 EU, the tin can
+  (`…:tin_can`) coming back. Blocked/deviation: the fuel GUI click
+  (`blocked(no inventory-click transfer hook)` — harness `steamfuel` instead), nested-container
+  extraction and the Curios shoulders slot, and the fuel crafting remainder (deviation 43).
+  Proved in game (see the slice 20 ladder): the dry saw strips nothing and fills from no stone,
+  the water aim fills it to a parsed 18,000 mB, two coal inserted light on the first strip
+  (exactly one consumed; the second strip while burning consumes none) with water and burn
+  falling together 5 a tick, a drained saw auto-fills from its bucket and empties it, and the
+  feeder takes a hunger-10 player to 12 for exactly 2,560 FE (one canned food eaten, tin can
+  back) while its no-food, full and flat controls stay inert. `SELFTEST=steamfeeder` inverts
+  the one-coal assertion (`EXIT:1`); every earlier leg including the nano suit stays green.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -958,7 +979,16 @@ parts below, not absent pin surfaces for the ported leg.
 - **the suit** (`NanoSuitArmorItem` + `ElectricArmorItem`): capabilities at the jar capacities (default `60*20*MV-max` = 1,228,800 EU = 12,288,000 FE; the gravichestplate's MI override 16,777,216 EU = 167,772,160 FE; quantum pieces declared at 0). Defence is content: NANO/GRAVICHESTPLATE 6 armor / 3 toughness / 0.1 knockback resistance a piece, quantum the jar's empty defence map (0/0/0.1). Below the 1024 EU damage cost a piece is inert — `item_attribute_modifier` clears its modifiers, upstream's flat clear — and at or above it a hit pays 1024 EU (`armor_hurt`). Abilities tick in `player_tick_post` on the worn pieces: night vision 4 EU/t (infinite effect added while providing, removed when not), speed +0.4 and step +1 multiplied-base modifiers through the attribute hook (2 EU/t each), flight through `PlayerAbilities.may_fly` (gravichestplate draining 1024 EU/t while actually flying, quantum flight free) — the creative-flight attribute the jar modifies does not exist in 26.3's registry (deviation 42).
 - **the toggles**: activated (3x3 on tools, ability on/off on pieces; tool default off, suit default on), mode and speed setting ride in the same custom_data compound. Upstream sets them by sneak-use (mode — ported in `use_item`), inventory secondary-click (3x3/ability) and a client key packet (speed) — the last two have no pin surface (`blocked(no inventory-click hook)`, `blocked(no client-to-server key action)`) and ride the `toolset` harness command (the chestslot/transformer precedent).
 
-Every input the ported half names is carryable at `11cd443` (checked before writing code, census log): the buffers are declared `ITEM_ENERGY` handlers over the stack's own data (held writes through the slot write the mininggadgets handler proves), mining is `player_break_speed` + `player_destroyed_block` (+ `PlayerRef::destroy_block` for the 3x3 plane, guarded), drops/modes/modifiers are the listen hooks above, and worn reads are `LivingRef::equipment` in the player tick. The travelling sweep entity, MI quantum attributes, dye/rainbow/decorations and the steam chainsaw/robot feeder are the blocked/deviation parts below (deviation 42).
+Every input the ported half names is carryable at `11cd443` (checked before writing code, census log): the buffers are declared `ITEM_ENERGY` handlers over the stack's own data (held writes through the slot write the mininggadgets handler proves), mining is `player_break_speed` + `player_destroyed_block` (+ `PlayerRef::destroy_block` for the 3x3 plane, guarded), drops/modes/modifiers are the listen hooks above, and worn reads are `LivingRef::equipment` in the player tick. The travelling sweep entity, MI quantum attributes and dye/rainbow/decorations are the blocked/deviation parts below (deviation 42); the steam chainsaw and robot feeder follow as slice 20.
+
+## What slice 20 is (the steam chainsaw and robot auto feeder)
+
+`extended_industrialization:{steam_chainsaw,robot_auto_feeder,canned_food,tin_can}`, upstream tag `1.16.5-1.21.1` (`EIItems.java:71,87-89`, `SteamChainsawItem.java`, `RobotAutoFeederItem.java`; verified against the jar's item models/textures/lang/recipes and the `curios:shoulders` tag — see `FINDINGS.md` slice 20 and `steamfeeder-0.1.19/census.log`). The brief's pointers ("steam fill through the fluid capability", "robot interaction surface") are corrected by the artefact: there is no steam tank and no robot. Mechanically:
+
+- **the steam chainsaw** (`SteamChainsawItem`): a water charge of `FULL_WATER` **18,000** on the stack (filled by using the saw aimed at still or flowing water; at water 0 the carried tick tops it up from a water-container stack in the inventory holding at least 1,000 mB — upstream never drains that source, and this port extracts the 1,000 mB it fills, the recorded defect fix) and a **fuel store** inside it (one burnable item kind at a time, up to that item's max stack, burn times from the pin's `item_burn_time`). `canUse` is water aboard and (burning, or a stored fuel that would light). The first mine/hit/strip/shear while the fire is out consumes one fuel item and lights its full burn (`useFuel`); while burning it spends **5 burn ticks and 5 water a tick**. Digging while usable is the diamond rate (8) on a correct block, 1 otherwise, 0 unusable; attack damage +7 only while usable; stripping keeps the log's axis. Silk touch is on by default, toggled by sneak+use, and reads as a level-1 silk touch enchantment whenever on. All state rides in the stack's `custom_data` (`ei_steam_*` keys, the fuel's burn ticks cached at insert so the host-less hooks can judge usability).
+- **the robot auto feeder** (`RobotAutoFeederItem`): an `ITEM_ENERGY` buffer of `LV maxTransfer × 256` = **65,536 EU = 655,360 FE**. Every 20 game ticks, a carrier at food level **18 or below** holding at least **256 EU** and a canned food in the main inventory is fed one canned food directly (nutrition 2, saturation modifier 0.3 — no eating animation, as upstream), pays exactly 256 EU, and gets the food's tin can back (upstream returns it to the originating container, else the inventory, else a drop; creative carriers get none). Upstream also extracts from Curios mod-slot contents and nested item-handler containers (backpacks); neither is ported (deviation 43) — the main-inventory path is.
+
+Every input the ported half names is carryable at `11cd443` (checked before writing code, census log): the world fill is a server look-ray sample of `level_fluid_state` from the eye position and rotation (the client raycast is client-only); the bucket top-up reads and drains through the stack's `ITEM_FLUIDS` capability; strip/shear/hurt/mine triggers are slice 19's Part methods; break speed, flat drops, silk enchantment and attribute clearing extend slice 19's hooks; the carried ticks are the `inventory_tick` item Part; the feeder's trigger and eat are `player_food` + `player_feed` over `player_inventory_slots`. The fuel GUI click is `blocked(no inventory-click transfer hook)` and rides the `steamfuel` harness command (the `toolset` precedent).
 
 ## Hooks declared (SDK, API 0.2)
 
@@ -1030,6 +1060,10 @@ Every input the ported half names is carryable at `11cd443` (checked before writ
 | `armor_hurt` (cancel) | `electric_armor_hurt` | A charged worn piece pays its 1024 EU damage cost per hit (slice 19). |
 | `player_tick_post` (listen) | `worn_suit_tick` | Worn abilities: night vision on/off, speed/step/flight drains, flight granted through abilities (slice 19). |
 | `item_bar` / `tooltip` (item Part, client) | `ElectricItem` | The red charge bar and FE/mode tooltip lines (slice 19). |
+| `use_item` / `use_on` / `hurt_enemy` / `item_interact_mob` / `inventory_tick` / `tooltip` (item Part) | `SteamItem` | Sneak silk toggle and look-ray water fill, log stripping, the fuel-lighting hit/shear, and the 5-a-tick burn/water drain with bucket auto-fill (slice 20). |
+| `item_energy` (capability) | `declare_steamfeeder` | The robot auto feeder's 655,360 FE buffer (slice 20). The steam chainsaw declares none, as upstream. |
+| `inventory_tick` / `item_bar` / `tooltip` (item Part) | `FeederItem` | The 20-tick feed (hunger ≤ 18, one canned food, 256 EU, tin can back), the red charge bar and FE tooltip (slice 20). |
+| `player_break_speed` / `player_destroyed_block` / `block_drops` / `get_enchantment_level` / `item_attribute_modifier` (extended) | `electric_break_speed` & friends | The steam chainsaw's usable-gated dig (8 correct / 1 / 0), its mine-lighting, flat no-drops, silk-on enchantment and flat attribute clearing (slice 20, sharing slice 19's hooks). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -1070,6 +1104,12 @@ Tool energy set to 40960 FE.
 /extended_industrialization suit   (every worn piece: FE/capacity, ability, toggle, parsed protection, then may_fly)
 /extended_industrialization suitcharge <head|chest|legs|feet> <amount>   (operator level 2, sets a worn piece's FE through its ITEM_ENERGY capability)
 Suit head energy set to 40960 FE.
+/extended_industrialization steam   (the held steam chainsaw's readout: water, burn ticks, fuel store, silk state, usable)
+/extended_industrialization steamfill <amount>   (operator level 2, the harness water control; the gameplay fill is use-on-water)
+/extended_industrialization steamfuel <item> <count>   (operator level 2, inserts burnable fuel into the held chainsaw — upstream's inventory-click container insert)
+/extended_industrialization feeder   (the carried robot auto feeder's readout: FE, the player's food level)
+/extended_industrialization feedercharge <amount>   (operator level 2, sets the carried feeder's FE through its ITEM_ENERGY capability)
+/extended_industrialization setfood <level>   (operator level 2, the harness hunger control the feeder reads)
 Extracted 5 of minecraft:cobblestone through the west face.
 ```
 
@@ -1282,6 +1322,20 @@ components (aluminum cable, stainless drill head, large/advanced motors,
 carbon plates, silicon battery, polyethylene/nylon assembler fluids), none of
 which this campaign's MI port registers; the creative tab is the entry point.
 
+Slice 20 adds the four remaining jar items the same way: the steam chainsaw on the
+iron-axe template with the jar's +7 attack modifier, diamond-rate tool rules and
+`!max_damage`/`!enchantable` removals (its usability gating rides the attribute and
+break-speed hooks, deviation 43); the robot auto feeder as a stack-1 stick-template
+stand-in for upstream's energy item (its FE buffer is the declared `ITEM_ENERGY`
+capability); canned food on the apple template with the jar's food (nutrition 2,
+saturation 1.2 = 2 × 0.3 × 2, fast 0.4 s consume, `use_remainder` tin can); and the
+plain tin can. Item models are plain handheld/generated over the jar's own item
+textures (**2,072 B, byte-identical** — MIT). Lang keys for all four names,
+creative-tab entries. Their craft recipes are **not carried**: they name MI
+components (copper gears, iron large plates, curved bronze plates, motor, robot
+arm, redstone battery), none of which this campaign's MI port registers; the
+creative tab is the entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -1380,6 +1434,14 @@ which this campaign's MI port registers; the creative tab is the entry point.
 | **electric tools: strip, hit, modes, 3x3, sweep** | **tested** (slice 19) — in game the charged chainsaw strips `oak_log` -> `stripped_oak_log` for exactly 20,480 FE and one landed hit spends the same; mode enchantments, the 3x3 area price/plane and the saber sweep are unit-tested (`tool_modes_cycle_and_carry_the_jars_enchantments`, `tool_mine_charge` area cases in `uncharged_tool_refuses_and_pays_exact_costs`) with the sweep's travelling entity **blocked(no custom sweep entity type registration in package)** — instant-arc form ported (deviation 42) |
 | **nano suit: equip, protection, abilities** (9 pieces) | **tested** (slice 19) — in game the nano helmet equipped and charged through its capability (`suitcharge head 40960`) grants `minecraft:night_vision` (read through `ctl effects`) while draining 40 FE/t, reads `protection 6 armor`, and flat grants nothing (`protection none flat`, effect gone). Unit-tested (`suit_table_carries_the_jars_capacities_defence_and_abilities`, `suit_thresholds_and_tick_costs_match_the_jar`) |
 | **quantum suit/saber extras** (MI quantum attribute, infinite saber damage, creative-flight attribute) | **blocked(MIRegistries quantum attributes are MI's)** for invulnerability and infinite damage — quantum pieces ship the jar's empty defence map (0) and the saber its type damage (deviation 42); **blocked(no creative-flight attribute)** for the modifier route — flight is driven through `PlayerAbilities.may_fly` in the tick instead |
+| **steam chainsaw: water fill** (use aimed at water → 18,000 mB; dry/stone aims fill nothing) | **tested** (slice 20, `0.1.19` at `11cd443`) — e2e: a fresh saw reads `water 0/18000`, a dry use on a log strips nothing and a stone aim fills nothing, then the water-block aim fills it to a parsed 18,000 mB. Unit-tested (`steam_chainsaw_fill_fuel_and_burn_match_the_jar`) |
+| **steam chainsaw: fuel, strip and burn drain** (one fuel lights it; 5 water + 5 burn a tick; no second fuel while lit) | **tested** (slice 20) — in game two coal inserted (`steamfuel`) light on the first strip (`oak_log` → `stripped_oak_log`, store parsed x2 → x1, burn a positive multiple of 5, water fallen from 18,000 by 5s), the second strip while burning consumes none, and over a 20-tick window water and burn fall by exactly the same amount (50–250). Unit-tested in the same test (trigger only from out, tick clamps, relight from store) |
+| **steam chainsaw: bucket auto-fill** (dry saw tops up from a water container in the inventory) | **tested** (slice 20) — in game at water 0 with a water bucket carried the saw reads back ≥17,000 mB and the bucket is emptied to a plain bucket (the drained-source fix for upstream's undrained `tryFillWater`, deviation 43) |
+| **steam chainsaw: dig, drops, silk, shear, hits** | **unit-tested** (slice 20) — `steam_break_speed` (8 correct / 1 / 0 unusable), the flat no-drops and attribute clearing and silk-on enchantment ride slice 19's hooks on the stack's own state; the strip leg proves the usable dig in game. Shear and hit fuel-lighting share the strip's `use_fuel` rule |
+| **robot auto feeder: feed cycle** (hunger ≤ 18, ≥256 EU, one canned food, tin can back) | **tested** (slice 20) — in game at food level 10 with 2,560 FE charged and 3 canned food carried, one feed window takes the level to 12 (parsed `ctl state` food), the feeder reads 0 FE (exactly 256 EU spent), canned food 3 → 2 and one tin can back in the inventory. Unit-tested (`robot_feeder_numbers_match_the_jar` — capacity 655,360 FE, cost 2,560 FE, trigger 18) |
+| **robot auto feeder: controls** (no food, full, flat) | **tested** (slice 20) — in game: hunger 10 with no canned food holds 10 and 2,560 FE over 45 ticks; food level 20 with food and charge spends and eats nothing; hunger 10 flat (0 FE) eats nothing |
+| **feeder nested extraction + Curios shoulders slot** (backpack/bundle contents, mod-slot contents) | **not ported** — expressible in principle (`ITEM_ITEMS` answers for `item_container`/`bundle_contents` stacks) but no container item exists in this package to prove it against, and no Curios slot type is registered here; the main-inventory extraction upstream also performs is ported (deviation 43) |
+| **steam chainsaw GUI fuel/water click; fuel crafting remainder** | **blocked(no inventory-click transfer hook)** for the click insert (`container_click` is cancel-only, `item_stacked_on_other` contract=cancel — harness `steamfuel` instead); the crafting remainder on a consumed fuel (a lava bucket's bucket, reinserted upstream) is **not ported** though `item_crafting_remainder` exists at the pin (deviation 43) |
 | **the tesla tower's shape** (five winding tiers of the 212-block, 17-layer template) | **tested** (slice 16, `0.1.15` at `11cd443`) — the pure rule decodes every registered tier (212 members: 23 S, 16 P, 129 T, 44 winding) and matches a built shape block-for-block; in game the copper shape forms (parsed `formed yes`, shape 0) and missing one silver block reads `formed no`. Unit-tested (`the_tower_shape_is_the_jars_212_blocks_over_17_layers`). The shape's energy-hatch blocks are **not ported** (deviation 39) |
 | **the tower/receiver cycle** (drain 640 FE, then 15,360 FE over the range cube at the same voltage) | **tested** (slice 16) — in game one cycle spends a 16,000 FE fill to 0 with the LV receiver reading back exactly 15,360 FE through `info` and drained through the capability. Unit-tested (`a_linked_in_range_receiver_gains_the_exact_fe`, `tesla_distribution_shares_fairly_after_the_smallest_room`) |
 | **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
@@ -1422,6 +1484,13 @@ pickaxe, asserting its own item in `drops`.
 e2e breaks both and asserts each drops its own item. `ports/tools/check_261_dialect.py` reports
 **6** recipe/loot files, every one in the 26.3 dialect, and every `requires_tool` block has a
 mineable tag.
+
+**The steam chainsaw's auto-fill never drains its water source.** `tryFillWater`
+(`SteamChainsawItem.java:425-448`) fills the saw to 18,000 mB whenever a carried stack's
+fluid handler totals at least 1,000 mB of water, and takes nothing from it — so one water
+bucket in the inventory is an endless supply, refilling every time the charge burns dry.
+The port extracts the 1,000 mB it fills (the bucket handler empties to a plain bucket) and
+the e2e proves the drained bucket. Worth an upstream report at the next pack bump.
 
 **The extractor eats a honey level a full tank never pays for.** `HoneyExtractorBehavior.operate()`
 drops the hive's `honey_level` by one **before** measuring the tank's remaining space
@@ -1816,30 +1885,82 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     (steam, not FE) and the robot auto feeder are separate families,
     recorded in the census, not this slice.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+43. **The steam chainsaw and feeder keep their stack state in custom_data;
+    the fuel click, nested extraction, Curios slot and fuel remainder are
+    gated or absent** (slice 20): upstream's chainsaw holds its water in MI's
+    `WATER` component, its fire in `STEAM_DRILL_FUEL`, its stored fuel in an
+    item-containing component and its silk toggle in `SILK_TOUCH`; here all
+    of it rides the stack's `minecraft:custom_data` under `ei_steam_*` keys
+    (the fuel's burn ticks cached at insert, so the host-less break-speed,
+    drops, enchantment and attribute hooks judge usability from the stack
+    alone). The world fill samples fluid states along the server look ray
+    (the pin's raycast is client-only), the bucket top-up drains its source
+    (the upstream-defect fix above), and the dig/drops/silk/attribute gates
+    reuse slice 19's hooks on that state. What the pin cannot say: inserting
+    fuel (or clicking a water container onto the saw) by inventory click is
+    `blocked(no inventory-click transfer hook)` — `container_click` is
+    cancel-only and does not hear drags, and `item_stacked_on_other` is
+    contract=cancel — so `steamfuel` is the insert surface, as `toolset` was
+    the toggles'. The feeder's nested extraction from container items and
+    its Curios mod-slot contents (upstream's `EIModSlot` contents and
+    `Capabilities.ItemHandler.ITEM` scan, with the tin can returning to the
+    origin handler) are not ported: `ITEM_ITEMS` answers for
+    `item_container`/`bundle_contents` stacks in principle, but no container
+    item exists in this package to prove a nested leg against, and no Curios
+    shoulders slot type is registered here — the feeder ticks from the main
+    inventory exactly as upstream's `inventoryTick` also does. A consumed
+    fuel's crafting remainder (a lava bucket's empty bucket, which upstream
+    reinserts into the tool) is not ported though `item_crafting_remainder`
+    exists at the pin; remainder fuels lose the remainder. The chainsaw's
+    custom tooltip component (the water bar) is rendered as tooltip lines
+    instead, and the chainsaw's and feeder's craft recipes are not carried
+    (MI components); the creative tab is the entry point.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
 
 ## Next slice
 
-The steam chainsaw and robot auto feeder (the jar's remaining item
-family — `steam_chainsaw` on tank steam and `robot_auto_feeder` on its
-65,536 EU buffer, census rows in slice 19), gated: jar inventory first
-from tag `1.16.5-1.21.1` (`SteamChainsawItem` steam costs/capacities and
-stripping behaviour, `RobotAutoFeederItem` canned-food extraction and eat
-cost), the per-part pin gate before coding (held-stack steam reads through
-the item capability or a custom_data tank key, inventory-handler reads for
-the feeder's canned food, each checked against `surface.json` at
-`11cd443`). In-game assertion when expressible: fill the chainsaw's steam
-through the fluid capability, strip a log, and assert the parsed tank
-before/after drops by exactly the jar's steam cost with the stripped block
-read back, plus a dry control; for the feeder, charge it, hold canned food,
-and assert the parsed hunger/health readout after a feed. Behind it: the
-lethal coil and calibrator linking when their gates open (deviation 39),
-the chest's per-face/lock parts (deviation 40), the transformer's casing
-slots, redstone gate and item exchange (deviation 41), and the nano
-suite's sweep entity / quantum attributes when theirs do (deviation 42).
+The remaining jar families behind their gates, jar-first from tag
+`1.16.5-1.21.1` at `f028c60c`: the tesla calibrator family (handheld and
+player receivers, calibrator linking) and the lethal coil when their
+deviation-39 gates open (`blocked(no writable held-stack component in use hooks)`,
+`blocked(no damage-type registration)`); the bending machine and alloy smelter
+families (deviation 34 — not ported at all, their recipes name MI plates this
+campaign's MI port does not register); and the block families the coverage
+table still records as not ported (the canning machine's generated
+bucket/canned-food families). Behind those, the gated parts of shipped
+families when their gates open: the chest's per-face modes, capability
+extract gate and lock-by-item (deviation 40), the transformer's casing
+slots, redstone gate, item exchange and dynamic capacity/face routing
+(deviation 41), the nano suite's sweep entity, inventory-click/key toggles,
+creative-flight attribute and MI quantum attributes (deviation 42), and this
+slice's nested feeder extraction, Curios shoulders slot and fuel crafting
+remainder (deviation 43). In-game assertion for the first candidate when its
+gate opens: link a receiver with the calibrator on a named transmitter and
+assert the parsed `info` link state flips from `no_link` to `success` with
+the same FE cycle as slice 16's, plus an unlinked control inert.
 
 ## Changelog
 
+- **0.1.19 (slice 20, pin `11cd443`)**: the steam chainsaw and robot auto
+  feeder — the chainsaw holding an 18,000 mB water charge and fuel items on
+  the stack (aimed-at-water fill, one fuel item lights it, 5 water and 5 burn
+  ticks a tick while lit, log stripping, bucket auto-fill that drains its
+  bucket — the jar leaves the source full), and the feeder (655,360 FE)
+  feeding a hunger-≤18 carrier one canned food every 20 ticks for exactly
+  256 EU with the tin can back, plus the canned food and tin can items.
+  Behind the `steam`/`steamfill`/`steamfuel`/`feeder`/`feedercharge`/
+  `setfood` harness commands. Blocked/deviation: the fuel GUI click
+  (`blocked(no inventory-click transfer hook)`), nested-container feeder
+  extraction, the Curios shoulders slot and the fuel crafting remainder
+  (deviation 43); craft recipes not carried (MI components). Proved in game:
+  dry controls inert, the water aim fills to a parsed 18,000 mB, two coal
+  light on the first strip (exactly one consumed, none on the second while
+  burning) with water and burn falling together, the bucket top-up empties
+  its bucket, and the feeder takes hunger 10 to 12 for exactly 2,560 FE
+  (one canned food eaten, tin can back) with its no-food, full and flat
+  controls inert. `SELFTEST=steamfeeder` inverts the one-coal assertion
+  (`EXIT:1`); every earlier leg stays green in the same run.
 - **0.1.18 (slice 19, pin `11cd443`)**: the nano suit and electric tools — the
   electric mining drill, electric chainsaw, nano saber, quantum nano saber and
   ultimate laser drill (item energy buffers of 98,304,000 FE, the ultimate's
@@ -2123,6 +2244,60 @@ One red leg, a harness-order defect, kept (the port was green throughout):
 transmissions (30,720 FE) instead of one cycle's 15,360 FE; the harness read was
 fixed and the final run parses exact. The leg is headless; no screenshot exists,
 and every claim is a parsed `ctl`/`info` readout.
+
+### Ladder — 0.1.19 (the steam chainsaw and robot auto feeder, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the steam/feeder runtime tests and no implementation | compile failed, exit 101, 28 errors (`SteamChainsaw`/`feeder_should_feed` not found) (`steamfeeder-0.1.19/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check`, `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied with a scoped local `cargo fmt` in the port dir, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **210 passed** (was 208), 0 failed, clippy exit 0, fmt-check exit 0 (`steamfeeder-0.1.19/sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`steamfeeder-0.1.19/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **432,419 B**, SHA-256 `e5a2c5d913d2741c9da9c8e90acaf3b5aece014a08017d108b6f00adc26ab6d8`, 516 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`steamfeeder-0.1.19/sdk-build5.log`, `sdk-build6.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.19 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 432,419 B (`steamfeeder-0.1.19/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **52** recipe/loot files, every one in the 26.3 dialect (`steamfeeder-0.1.19/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`steamfeeder-0.1.19/sdk-verify-package.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-e680ba0269b8` (`steamfeeder-0.1.19/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.18) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`steamfeeder-0.1.19/e2e-0.1.19-default.log`); the nano suit, transformer, chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run |
+| counterfactual | `SELFTEST=steamfeeder tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the first strip lit exactly one coal (x2 -> x1), so the assertion is alive` + `EXIT:1` (`steamfeeder-0.1.19/e2e-0.1.19-selftest-steamfeeder.log`) |
+
+The steamfeeder lines quoted from `e2e-0.1.19-default.log`:
+
+```
+  steam saw fresh: steam_chainsaw held: water 0/18000 mB (0%), burn 0/0 ticks, fuel none (burn 0), silk on, usable no, t=8852
+  dry steam saw use on oak_log: block(186,100,20) = minecraft:oak_log
+  steam saw after the water aim: steam_chainsaw held: water 18000/18000 mB (100%), …
+  steam chainsaw filled to 18000 mB from the water block (dry controls inert)
+  steamfuel: Steam fuel inserted 2 of minecraft:coal; store minecraft:coal x2.
+  steam saw after the strip: … water 17930/18000 mB (99%), burn 1530/1600 ticks, fuel minecraft:coal x1 (burn 1600), …
+  first strip consumed exactly one coal (x2 -> x1), burn 1530 ticks, water 17930 mB
+  second strip while burning consumed no fuel (store still x1)
+  steam saw drain window: water 17715 -> 17570, burn 1315 -> 1170 …
+  burning saw spent water and burn ticks together (145 of each over the window)
+  steam saw after the bucket top-up: … water 17865/18000 mB (99%), burn 935/1600 ticks, …
+  dry saw auto-filled from the bucket and the bucket emptied (the drained-source fix)
+  feeder no-food control: food 10 (robot_auto_feeder in slot 0: 2560/655360 FE, food level 10, …)
+  feeder fed: food 12 (robot_auto_feeder in slot 0: 0/655360 FE, food level 12, …), canned 2, tin_can 1
+  feeder fed once: food 10 -> 12, exactly 2560 FE spent, one canned food eaten, tin can back
+  full player: feeder inert, charge and canned food held
+  flat feeder: hungry player unfed, canned food held
+```
+
+Three defects the first legs found, each measured before fixing: the dry
+saw stripped a log for free (`e2e-0.1.19-default-red-dry.log`) — our Part
+refused, but the iron-axe content template's vanilla strip fired anyway;
+upstream's item is a plain `Item`, so the dry saw now swallows the click on
+a strippable block (deviation 43). The readout helper pinned the oldest
+chat line (`ctl messages` is newest-first, so `tail -1` never freshened;
+`e2e-0.1.19-default-red-readout.log`, `…-red-readout2.log`; probes
+`probe-messages.log`). And the world fill never fired aimed via
+`look-at-block`, which sets the crosshair but not the player's yaw/pitch
+the server scan reads (`probe-fill4.log`: `ctl turn` to east fills to
+18,000); the leg turns explicitly and stands off the dry-control log whose
+top surface put the eye a row above the water cell
+(`e2e-0.1.19-default-red-fill.log`, `…-red-fill2.log`). The leg is
+`--headless`; no screenshot was taken and every claim is a parsed `ctl`
+readout.
 
 ### Ladder — 0.1.18 (the nano suit and electric tools, pin `11cd443`)
 

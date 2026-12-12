@@ -586,3 +586,44 @@ quantum defence map 0 and saber-type damage shipped as the jar declares
 them outside those attributes). Adjacent census rows: `steam_chainsaw`
 (steam, separate family) and `robot_auto_feeder` (feeder gadget) are not
 this slice.
+
+## Slice 20 — the steam chainsaw and robot auto feeder (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Read against the tag source (`EIItems.java:71,87-89`, `item/SteamChainsawItem.java`,
+`item/RobotAutoFeederItem.java`, `item/tooltip/SteamChainsawTooltipComponent.java`; the jar's
+item models/textures/lang/recipes and the `curios:shoulders` tag) and the jar. Full census:
+`steamfeeder-0.1.19/census.log` in the evidence dir. The brief's pointers are corrected by the
+artefact on both families: the chainsaw holds **water**, not steam, and burns **fuel items**
+stored inside it; the feeder is an energy gadget, not a robot.
+
+| What | Upstream | Where |
+|---|---|---|
+| steam chainsaw | `SteamChainsawItem extends Item implements DynamicToolItem, ItemContainingItemHelper`, tags axes/hoes/swords/`c:tools/shear`, handheld model, rarity UNCOMMON, stacksTo 1; components `SILK_TOUCH=true`, `STEAM_DRILL_FUEL=EMPTY`, `WATER=0` | `EIItems.java:71`; `SteamChainsawItem.java:91-99` |
+| water charge | `FULL_WATER 18000`; `use` raycasts fluids ANY and fills to full from still/flowing water; inventory auto-fill from a water-container stack whose total water × count ≥ 1000 (source never drained) | `:89,216-246,272-279,425-448` |
+| fuel store | `StorageBehaviour`: capacity = the resource's max stack, insert only `burnTime > 0`; `useFuel` consumes one item when water > 0 and the fire is out, setting burn = maxBurn = that fuel's burn time, the crafting remainder reinserted into the tool | `:75-87,194-213,318-337` |
+| burn tick | `inventoryTick`: burning spends 5 burn ticks and 5 water a tick; at burn 0 the fuel record is removed | `:282-306` |
+| usability | `canUse`: water > 0 and (burning or a stored fuel that would light); destroy speed diamond-tier (8) when correct else 1, 0 when unusable; attack damage +7 mainhand only when usable, cleared by event otherwise | `:124-178,308-316` |
+| actions | `mineBlock`/`hurtEnemy`/shear (shear tag + `IShearable`) call `useFuel`; `useOn` strips (`AXE_STRIP`, axis kept) when usable and axes-tagged; sneak+use toggles silk touch; `getAllEnchantments` carries silk touch alone when on (foil likewise), ungated by usability | `:181-192,249-270,339-388` |
+| feeder | `RobotAutoFeederItem implements ISimpleEnergyItem`: capacity `CableTier.LV.getMaxTransfer() * 256` = 65,536 EU, in/out cap the capacity; `hasEnergy` ≥ 256 EU | `RobotAutoFeederItem.java:32-70`; `EIItems.java:89` (`simpleEnergyItem`) |
+| feed tick | `inventoryTick`, server, `gameTime % 20 == 0`, player, foodLevel ≤ 18, hasEnergy: extract one canned food (inventory, then Curios mod-slot contents, then nested `ItemHandler.ITEM` containers), `eat` it directly (food properties, sounds, consume trigger, effect, consume 1), container (the food's `usingConvertsTo`) back to the origin handler else inventory else drop, then pay 256 EU | `:90-202` |
+| canned food / tin can | `canned_food`: nutrition 2, saturationModifier 0.3, fast, converts to `tin_can`; wolf/cat food tags. `tin_can`: plain item | `EIItems.java:87-88` |
+| recipes | craft rows naming MI components (`c:gears/copper`, furnace, bucket, diamond, `iron_large_plate` / bronze curved plate, electronic circuit, motor, robot arm, redstone battery) — not carried, as for slices 1–19 | jar `recipe/tool/craft/{steam_chainsaw,robot_auto_feeder}.json` |
+
+Gate at `11cd443` (per part, census log has the full table): the water/fuel/silk state is a
+custom-data stack record (slice 19's shape); the world fill is a server look-ray sample of
+`level_fluid_state` (eye position + rotation, `entity_eye_position`/`entity_rotation`); fuel
+burn times are `item_burn_time`; break speed/drops/enchantments/attribute clearing are slice
+19's hooks; strip/shear/hurt/mine triggers are its Part methods; the carried tick is the
+`inventory_tick` item Part; the feeder's buffer is `ITEM_ENERGY` at 655,360 FE, its trigger and
+eat are `player_food` + `player_feed`, its canned extraction is `player_inventory_slots` +
+`player_set_inventory_slot`. Blocked/deviation per part: the fuel GUI click
+(`blocked(no inventory-click transfer hook)` — `container_click` is cancel-only,
+`item_stacked_on_other` is contract=cancel; harness `steamfuel` instead), nested-container
+extraction and its tin-can return-to-origin (expressible in principle through `ITEM_ITEMS`,
+not ported — no container item exists in this package to prove it against; the main-inventory
+path is ported), the Curios shoulders slot (not ported — no curios slot type registered here;
+the main-inventory tick is), and the fuel crafting remainder (expressible through
+`item_crafting_remainder`, not ported — remainder fuels lose the remainder). Upstream defect
+fixed: the auto-fill never drains its water source (`tryFillWater` fills from a bucket without
+taking the bucket's water, so one bucket is endless 18,000 mB charges); the port extracts the
+1000 mB it fills from, so the bucket empties — proved in game.

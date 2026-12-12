@@ -1,0 +1,17 @@
+{
+  "template": "minecraft:apple",
+  "components": {
+    "!minecraft:compostable": {},
+    "minecraft:consumable": {
+      "consume_seconds": 0.4
+    },
+    "minecraft:food": {
+      "nutrition": 2,
+      "saturation": 1.2
+    },
+    "minecraft:use_remainder": {
+      "id": "extended_industrialization:tin_can"
+    },
+    "minecraft:item_model": "extended_industrialization:item/canned_food"
+  }
+}

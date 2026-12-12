@@ -10908,6 +10908,178 @@ pub fn stripped_id(block: &str) -> Option<&'static str> {
         .map(|(_, to)| *to)
 }
 
+/// The steam chainsaw's item id (`SteamChainsawItem`, `EIItems.java:71`).
+pub const STEAM_CHAINSAW_ID: &str = "extended_industrialization:steam_chainsaw";
+/// The robot auto feeder's item id (`RobotAutoFeederItem`, `EIItems.java:89`).
+pub const ROBOT_FEEDER_ID: &str = "extended_industrialization:robot_auto_feeder";
+/// The canned food the feeder extracts (`EIItems.java:88`).
+pub const CANNED_FOOD_ID: &str = "extended_industrialization:canned_food";
+/// The tin can an eaten canned food converts to (`EIItems.java:88`).
+pub const TIN_CAN_ID: &str = "extended_industrialization:tin_can";
+/// A full water charge (`SteamChainsawItem.FULL_WATER`).
+pub const STEAM_FULL_WATER: i32 = 18_000;
+/// Water and burn ticks spent per inventory tick while burning.
+pub const STEAM_DRAIN_PER_TICK: i32 = 5;
+/// The chainsaw's attack damage while usable (+7 over the bare hand).
+pub const STEAM_ATTACK_DAMAGE: f64 = 7.0;
+/// The feeder buffer: the LV cable max transfer (256 EU) times the eat cost.
+pub const FEEDER_CAPACITY_FE: i64 = 655_360;
+/// One feed's energy cost (256 EU), in FE.
+pub const FEEDER_EAT_COST_FE: i64 = 2_560;
+/// The food level at or below which the feeder feeds its player.
+pub const FEEDER_TRIGGER_LEVEL: i32 = 18;
+/// Canned food's nutrition (`EIItems.java:88`).
+pub const CANNED_NUTRITION: i32 = 2;
+/// Canned food's saturation modifier (`EIItems.java:88`).
+pub const CANNED_SATURATION_MODIFIER: f32 = 0.3;
+
+/// The steam chainsaw's stack state (`SteamChainsawItem`): the water charge,
+/// the burning fuel's remaining/max ticks, the fuel item stored inside it and
+/// the silk-touch toggle (on by component default).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamChainsaw {
+    pub water: i32,
+    pub burn_ticks: i32,
+    pub max_burn_ticks: i32,
+    pub fuel: Option<String>,
+    pub fuel_count: u32,
+    pub silk_touch: bool,
+}
+
+impl SteamChainsaw {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            water: 0,
+            burn_ticks: 0,
+            max_burn_ticks: 0,
+            fuel: None,
+            fuel_count: 0,
+            silk_touch: true,
+        }
+    }
+
+    /// The stored fuel's burn time in ticks (0 with no fuel stored, as
+    /// upstream's simulated consume).
+    #[must_use]
+    pub fn fuel_burn_time(&self, burn_time: &dyn Fn(&str) -> i32) -> i32 {
+        if self.fuel_count == 0 {
+            return 0;
+        }
+        self.fuel.as_deref().map_or(0, |id| burn_time(id).max(0))
+    }
+
+    /// `SteamChainsawItem.canUse`: water aboard and either already burning or
+    /// a stored fuel that would light.
+    #[must_use]
+    pub fn can_use(&self, burn_time: &dyn Fn(&str) -> i32) -> bool {
+        self.water > 0 && (self.burn_ticks > 0 || self.fuel_burn_time(burn_time) > 0)
+    }
+
+    /// `fillWater`: top the water charge to full; false when already full.
+    pub fn fill_water(&mut self) -> bool {
+        if self.water == STEAM_FULL_WATER {
+            return false;
+        }
+        self.water = STEAM_FULL_WATER;
+        true
+    }
+
+    /// `useFuel`: with water aboard and the fire out, consume one stored fuel
+    /// item and light its full burn time; true when a fuel was consumed.
+    pub fn use_fuel(&mut self, burn_time: &dyn Fn(&str) -> i32) -> bool {
+        if self.water <= 0 || self.burn_ticks > 0 {
+            return false;
+        }
+        let burn = self.fuel_burn_time(burn_time);
+        if burn <= 0 || self.fuel_count == 0 {
+            return false;
+        }
+        self.fuel_count -= 1;
+        if self.fuel_count == 0 {
+            self.fuel = None;
+        }
+        self.burn_ticks = burn;
+        self.max_burn_ticks = burn;
+        true
+    }
+
+    /// One `inventoryTick` while carried: a burning saw spends 5 burn ticks
+    /// and 5 water; at zero the fire's record is dropped.
+    pub fn tick(&mut self) {
+        if self.burn_ticks > 0 {
+            self.burn_ticks = (self.burn_ticks - STEAM_DRAIN_PER_TICK).max(0);
+            self.water = (self.water - STEAM_DRAIN_PER_TICK).max(0);
+        }
+        if self.burn_ticks == 0 {
+            self.max_burn_ticks = 0;
+        }
+    }
+
+    /// Insert fuel items (upstream's `StorageBehaviour`: only burnable items,
+    /// one resource at a time, capacity the fuel item's max stack). Returns
+    /// how many went in.
+    pub fn insert_fuel(
+        &mut self,
+        item: &str,
+        count: u32,
+        max_stack: u32,
+        burn_time: &dyn Fn(&str) -> i32,
+    ) -> u32 {
+        if burn_time(item) <= 0 {
+            return 0;
+        }
+        if self.fuel_count > 0 && self.fuel.as_deref() != Some(item) {
+            return 0;
+        }
+        let room = max_stack.saturating_sub(self.fuel_count);
+        let inserted = count.min(room);
+        if inserted > 0 {
+            self.fuel = Some(item.to_owned());
+            self.fuel_count += inserted;
+        }
+        inserted
+    }
+
+    /// The tooltip's whole-percent water level.
+    #[must_use]
+    pub fn water_percent(&self) -> i32 {
+        (i64::from(self.water) * 100 / i64::from(STEAM_FULL_WATER)) as i32
+    }
+}
+
+impl Default for SteamChainsaw {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `SteamChainsawItem.getDestroySpeed`: unusable 0, usable-and-correct the
+/// diamond tier's 8, usable-otherwise 1.
+#[must_use]
+pub fn steam_break_speed(can_use: bool, correct_for_drops: bool) -> f32 {
+    if !can_use {
+        0.0
+    } else if correct_for_drops {
+        8.0
+    } else {
+        1.0
+    }
+}
+
+/// `RobotAutoFeederItem.inventoryTick`'s gate: hungry enough (level at most
+/// 18) and at least one feed's energy stored.
+#[must_use]
+pub fn feeder_should_feed(food_level: i32, energy_fe: i64) -> bool {
+    food_level <= FEEDER_TRIGGER_LEVEL && energy_fe >= FEEDER_EAT_COST_FE
+}
+
+/// The food level after one canned food (nutrition 2, clamped to 20).
+#[must_use]
+pub fn feeder_level_after(food_level: i32) -> i32 {
+    (food_level + CANNED_NUTRITION).clamp(0, 20)
+}
+
 /// The block a shovel flattens soil into (vanilla's flatten set), if this is
 /// one.
 #[must_use]
@@ -15756,5 +15928,85 @@ mod tests {
             Some("minecraft:dirt_path")
         );
         assert_eq!(flattened_id("minecraft:stone"), None);
+    }
+
+    fn burn_times(item: &str) -> i32 {
+        match item {
+            "minecraft:coal" => 1600,
+            "minecraft:oak_planks" => 300,
+            "minecraft:lava_bucket" => 20_000,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn steam_chainsaw_fill_fuel_and_burn_match_the_jar() {
+        assert_eq!(STEAM_FULL_WATER, 18_000);
+        assert_eq!(STEAM_DRAIN_PER_TICK, 5);
+        assert_eq!(STEAM_ATTACK_DAMAGE, 7.0);
+        let mut saw = SteamChainsaw::new();
+        assert!(saw.silk_touch, "the jar component default is silk on");
+        assert_eq!(saw.water, 0);
+        assert!(!saw.can_use(&burn_times), "dry saw cannot be used");
+        assert!(saw.fill_water());
+        assert_eq!(saw.water, STEAM_FULL_WATER);
+        assert!(
+            !saw.fill_water(),
+            "already full: the jar sets nothing again"
+        );
+        assert!(!saw.can_use(&burn_times), "water alone is not usable");
+        assert_eq!(saw.insert_fuel("minecraft:stone", 1, 64, &burn_times), 0);
+        assert_eq!(saw.insert_fuel("minecraft:coal", 2, 64, &burn_times), 2);
+        assert_eq!(
+            saw.insert_fuel("minecraft:oak_planks", 1, 64, &burn_times),
+            0
+        );
+        assert_eq!(saw.insert_fuel("minecraft:coal", 100, 64, &burn_times), 62);
+        assert!(saw.can_use(&burn_times));
+        assert!(saw.use_fuel(&burn_times), "first use lights one coal");
+        assert_eq!(saw.burn_ticks, 1600);
+        assert_eq!(saw.max_burn_ticks, 1600);
+        assert_eq!(saw.fuel_count, 63);
+        assert!(
+            !saw.use_fuel(&burn_times),
+            "already burning: no second fuel"
+        );
+        assert_eq!(saw.fuel_count, 63);
+        saw.tick();
+        assert_eq!(saw.burn_ticks, 1595);
+        assert_eq!(saw.water, STEAM_FULL_WATER - 5);
+        for _ in 0..320 {
+            saw.tick();
+        }
+        assert_eq!(saw.burn_ticks, 0);
+        assert_eq!(saw.max_burn_ticks, 0);
+        assert_eq!(saw.water, STEAM_FULL_WATER - 1600);
+        assert!(saw.can_use(&burn_times), "stored coal relights it");
+        saw.water = 0;
+        assert!(!saw.can_use(&burn_times), "no water: never usable");
+        assert!(!saw.use_fuel(&burn_times));
+        assert_eq!(steam_break_speed(false, true), 0.0);
+        assert_eq!(steam_break_speed(true, true), 8.0);
+        assert_eq!(steam_break_speed(true, false), 1.0);
+        assert_eq!(saw.water_percent(), 0);
+        saw.water = 9000;
+        assert_eq!(saw.water_percent(), 50);
+    }
+
+    #[test]
+    fn robot_feeder_numbers_match_the_jar() {
+        assert_eq!(FEEDER_CAPACITY_FE, 655_360);
+        assert_eq!(FEEDER_EAT_COST_FE, 2_560);
+        assert_eq!(FEEDER_TRIGGER_LEVEL, 18);
+        assert_eq!(CANNED_NUTRITION, 2);
+        assert_eq!(CANNED_SATURATION_MODIFIER, 0.3);
+        assert!(feeder_should_feed(18, FEEDER_EAT_COST_FE));
+        assert!(feeder_should_feed(0, FEEDER_CAPACITY_FE));
+        assert!(!feeder_should_feed(19, FEEDER_CAPACITY_FE));
+        assert!(!feeder_should_feed(20, FEEDER_CAPACITY_FE));
+        assert!(!feeder_should_feed(10, FEEDER_EAT_COST_FE - 1));
+        assert_eq!(feeder_level_after(10), 12);
+        assert_eq!(feeder_level_after(19), 20);
+        assert_eq!(feeder_level_after(20), 20);
     }
 }

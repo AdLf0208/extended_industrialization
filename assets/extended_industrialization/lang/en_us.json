@@ -122,5 +122,9 @@
   "item.extended_industrialization.nano_quantum_helmet": "Quantum Nano Helmet",
   "item.extended_industrialization.nano_quantum_chestplate": "Quantum Nano Chestplate",
   "item.extended_industrialization.nano_quantum_leggings": "Quantum Nano Leggings",
-  "item.extended_industrialization.nano_quantum_boots": "Quantum Nano Boots"
+  "item.extended_industrialization.nano_quantum_boots": "Quantum Nano Boots",
+  "item.extended_industrialization.steam_chainsaw": "Steam Chainsaw",
+  "item.extended_industrialization.robot_auto_feeder": "Robot Auto Feeder",
+  "item.extended_industrialization.canned_food": "Canned Food",
+  "item.extended_industrialization.tin_can": "Tin Can"
 }

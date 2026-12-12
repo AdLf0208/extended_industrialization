@@ -71,6 +71,10 @@
     "extended_industrialization:nano_quantum_helmet",
     "extended_industrialization:nano_quantum_chestplate",
     "extended_industrialization:nano_quantum_leggings",
-    "extended_industrialization:nano_quantum_boots"
+    "extended_industrialization:nano_quantum_boots",
+    "extended_industrialization:steam_chainsaw",
+    "extended_industrialization:robot_auto_feeder",
+    "extended_industrialization:canned_food",
+    "extended_industrialization:tin_can"
   ]
 }

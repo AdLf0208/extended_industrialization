@@ -2,7 +2,7 @@
 # Cargo's package name and version are not the mod's.
 id = "extended_industrialization"
 name = "Extended Industrialization"
-version = "0.1.18"
+version = "0.1.19"
 description = """A port of Extended Industrialization 1.16.5 for Horizon: the modern_industrialization
 machine tier's LV machines. Slice 1 is the electric canning machine: a 32,000 FE buffer, two item
 input slots, two item output slots and the mod's two 16,000 mB tanks, running Modern Industrialization's
@@ -65,7 +65,7 @@ from/to cable tiers (EU in is EU out; the tiers gate which neighbours it feeds),
 its output face and step-down every other face, behind the `transformer` and `energypush` harness
 commands. The rest of
 the canning machine's
-generated recipes, the other multiblocks, the tesla network and the tools are not ported yet. Slice 19 is the nano suit and electric tools: the electric mining drill, electric chainsaw, nano saber, quantum nano saber and ultimate laser drill (item energy buffers of 98,304,000 FE, the ultimate's 786,432,000 FE, at 2048 EU a use, with flat tools digging at nothing and dropping nothing), and the nine nano suit pieces (12,288,000 FE, the gravichestplate's 167,772,160 FE, cleared modifiers while flat, night vision and speed/step abilities draining while worn) behind the `tool`, `toolcharge`, `toolset`, `suit` and `suitcharge` harness commands. The rest of the canning machine's generated recipes and the other multiblocks are not ported yet."""
+generated recipes, the other multiblocks, the tesla network and the tools are not ported yet. Slice 19 is the nano suit and electric tools: the electric mining drill, electric chainsaw, nano saber, quantum nano saber and ultimate laser drill (item energy buffers of 98,304,000 FE, the ultimate's 786,432,000 FE, at 2048 EU a use, with flat tools digging at nothing and dropping nothing), and the nine nano suit pieces (12,288,000 FE, the gravichestplate's 167,772,160 FE, cleared modifiers while flat, night vision and speed/step abilities draining while worn) behind the `tool`, `toolcharge`, `toolset`, `suit` and `suitcharge` harness commands. Slice 20 is the steam chainsaw and robot auto feeder: the steam chainsaw holds 18,000 mB of water and fuel items inside it, burning 5 water and 5 burn ticks a tick while lit (filled from water, lit by coal-class fuel, stripping logs for one fuel item), and the robot auto feeder (655,360 FE) feeds its hungry carrier one canned food every 20 ticks for 256 EU, the tin can coming back, behind the `steam`, `steamfill`, `steamfuel`, `feeder`, `feedercharge` and `setfood` harness commands. The rest of the canning machine's generated recipes and the other multiblocks are not ported yet."""
 authors = ["Swedz", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside the carried assets/ and data/.

@@ -3610,6 +3610,290 @@ pub const RECIPES: &[CanningRecipe] = &[
 ];
 
 // ---------------------------------------------------------------------------
+// The steel canning machine (slice 24)
+// ---------------------------------------------------------------------------
+
+/// The steel canning machine's block id (`EIMachines.java:254-266`: the `canning_machine`
+/// builder's `.steel().electric()` tier, `SteamMode.BOTH`, two item inputs, two item outputs
+/// and two 16-bucket fluid tanks).
+pub const STEEL_CANNING_ID: &str = "extended_industrialization:steel_canning_machine";
+/// The steel tier's base rate: MI's `MachineTier.STEEL` `baseEu` 4, as the steel composter's.
+pub const STEEL_CANNING_BASE_EU: i32 = 4;
+/// The steel tier's ceiling: MI's `MachineTier.STEEL` `maxEu` 4.
+pub const STEEL_CANNING_MAX_EU: i32 = 4;
+/// The locked steam slot's capacity: 4 buckets, ahead of the recipe tanks, as the steel
+/// composter's and brewery's.
+pub const STEEL_CANNING_STEAM_CAPACITY_MB: i32 = 4_000;
+/// The steam slot's tank index, ahead of the recipe tanks (`SingleBlockCraftingMachines` puts
+/// the locked steam input first).
+pub const STEEL_CANNING_STEAM_TANK: usize = 0;
+/// The recipe fluid input tank's index, behind the steam slot.
+pub const STEEL_CANNING_IN_TANK: usize = 1;
+/// The recipe fluid output tank's index.
+pub const STEEL_CANNING_OUT_TANK: usize = 2;
+/// Tank capacities in saved order: the 4-bucket steam slot, then the 16-bucket recipe pair.
+pub const STEEL_CANNING_TANK_CAPACITIES: &[i32] = &[
+    STEEL_CANNING_STEAM_CAPACITY_MB,
+    TANK_CAPACITY_MB,
+    TANK_CAPACITY_MB,
+];
+
+/// What a steel canning machine saves, so a reload resumes the run (`CrafterComponent`'s keys;
+/// the steam tier saves no FE, its store is the steam tank).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteelCanningSaved {
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+}
+
+/// What `/extended_industrialization info` prints for a steel canning machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteelCanningStatus {
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id.
+    pub active: Option<&'static str>,
+    /// Progress through the active run, in thousandths.
+    pub progress_permille: u16,
+}
+
+/// What one steel canning tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteelCanningTick {
+    /// EU the tick consumed, in mB of steam.
+    pub energy_used_eu: i64,
+    /// The recipe that finished this tick, if one did.
+    pub crafted: Option<&'static str>,
+    /// Whether the machine ran this tick.
+    pub active: bool,
+}
+
+/// The steel canning machine's state: the run in progress and the overclock ticks. The slots
+/// and tanks belong to the block entity, not here; the tier has no FE buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteelCanning {
+    /// EU the active run has used.
+    pub used_eu: i64,
+    /// EU the active run costs in all.
+    pub recipe_energy: i64,
+    /// EU a tick the active run takes now.
+    pub recipe_max_eu: i64,
+    /// Overclock ticks earned.
+    pub efficiency: i32,
+    /// The most overclock ticks this machine can hold.
+    pub max_efficiency: i32,
+    /// The active recipe's id; a warm machine stays locked to it.
+    pub active: Option<&'static str>,
+}
+
+/// `CrafterComponent.getRecipeMaxEu` at the steel tier's base and ceiling.
+pub fn steel_canning_recipe_max_eu(recipe_eu: i32, total_eu: i64, efficiency: i32) -> i64 {
+    let base = i64::from(STEEL_CANNING_BASE_EU).max(i64::from(recipe_eu));
+    let overclocked = base + i64::from(efficiency) * total_eu / OVERCLOCK_DIVISOR;
+    total_eu.min(overclocked.min(i64::from(STEEL_CANNING_MAX_EU)))
+}
+
+/// Whether a steel run can start: every item input is in the slots, every fluid input in the
+/// recipe input tank (tank 1, behind the steam slot), and every output has room.
+fn steel_canning_can_start(recipe: &CanningRecipe, ports: &dyn Ports) -> bool {
+    recipe.eu <= STEEL_CANNING_MAX_EU
+        && recipe
+            .item_inputs
+            .iter()
+            .all(|input| ports.count(&input.item) >= input.amount)
+        && recipe
+            .fluid_inputs
+            .iter()
+            .all(|input| ports.fluid(STEEL_CANNING_IN_TANK, input.fluid) >= input.amount)
+        && recipe
+            .item_outputs
+            .iter()
+            .all(|output| ports.room(&output.item, output.amount) >= output.amount)
+        && recipe.fluid_outputs.iter().all(|output| {
+            ports.fluid_room(STEEL_CANNING_OUT_TANK, output.fluid, output.amount) >= output.amount
+        })
+}
+
+impl SteelCanning {
+    /// A fresh steel canning machine.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the block entity type is this machine's.
+    pub fn is_machine(id: &str) -> bool {
+        id == STEEL_CANNING_ID
+    }
+
+    /// The machine a saved compound describes; a recipe the table no longer holds resets the
+    /// run, as upstream resets `usedEnergy` for a lost recipe.
+    pub fn from_saved(saved: &SteelCanningSaved) -> Self {
+        let active = saved.active.filter(|id| recipe(id).is_some());
+        let (used_eu, recipe_energy, recipe_max_eu) = match active {
+            Some(_) => (
+                saved.used_eu.max(0),
+                saved.recipe_energy.max(0),
+                saved.recipe_max_eu.max(0),
+            ),
+            None => (0, 0, 0),
+        };
+        Self {
+            used_eu,
+            recipe_energy,
+            recipe_max_eu,
+            efficiency: saved.efficiency.max(0),
+            max_efficiency: saved.max_efficiency.max(0),
+            active,
+        }
+    }
+
+    /// What to save.
+    pub fn saved(&self) -> SteelCanningSaved {
+        SteelCanningSaved {
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+        }
+    }
+
+    /// What the info command prints.
+    pub fn status(&self) -> SteelCanningStatus {
+        let progress = if self.recipe_energy > 0 {
+            (self.used_eu * 1_000 / self.recipe_energy).clamp(0, 1_000)
+        } else {
+            0
+        };
+        SteelCanningStatus {
+            used_eu: self.used_eu,
+            recipe_energy: self.recipe_energy,
+            recipe_max_eu: self.recipe_max_eu,
+            efficiency: self.efficiency,
+            max_efficiency: self.max_efficiency,
+            active: self.active,
+            progress_permille: u16::try_from(progress).unwrap_or(0),
+        }
+    }
+
+    /// One server tick (`CrafterComponent.tickRecipe` at the steel tier): start a run if the
+    /// steam slot holds at least 1 EU (1 mB of steam is 1 EU) and a recipe fits, take its
+    /// inputs, feed it the tier's fixed rate out of the steam slot, and finish it into the
+    /// outputs. The shared [`RECIPES`] table runs, the electric tier's rows included.
+    pub fn tick(&mut self, ports: &mut dyn Ports) -> SteelCanningTick {
+        let mut started = false;
+
+        // START.
+        if self.used_eu == 0 && ports.fluid(STEEL_CANNING_STEAM_TANK, STEAM) >= 1 {
+            let locked = if self.efficiency > 0 {
+                self.active.and_then(recipe)
+            } else {
+                None
+            };
+            let candidate = locked
+                .filter(|found| steel_canning_can_start(found, ports))
+                .or_else(|| {
+                    RECIPES
+                        .iter()
+                        .find(|found| steel_canning_can_start(found, ports))
+                });
+            if let Some(found) = candidate {
+                if self.active != Some(found.id) || self.efficiency == 0 {
+                    self.max_efficiency = 0;
+                    self.efficiency = self.efficiency.min(self.max_efficiency);
+                }
+                for input in found.item_inputs {
+                    ports.take(&input.item, input.amount);
+                }
+                for input in found.fluid_inputs {
+                    ports.take_fluid(STEEL_CANNING_IN_TANK, input.fluid, input.amount);
+                }
+                self.active = Some(found.id);
+                self.used_eu = 0;
+                self.recipe_energy = found.total_eu();
+                self.recipe_max_eu =
+                    steel_canning_recipe_max_eu(found.eu, self.recipe_energy, self.efficiency);
+                started = true;
+            }
+        }
+
+        // PROCESS.
+        let mut energy_used_eu = 0;
+        let mut finished = false;
+        let mut crafted = None;
+        if let Some(found) = self.active.and_then(recipe) {
+            self.recipe_max_eu =
+                steel_canning_recipe_max_eu(found.eu, self.recipe_energy, self.efficiency);
+            if self.used_eu > 0 || started {
+                let needed_eu = (self.recipe_energy - self.used_eu)
+                    .max(0)
+                    .min(self.recipe_max_eu);
+                // `SteamHelper.consumeSteamEu`: 1 mB of steam is 1 EU.
+                let moved_eu = i64::from(ports.take_fluid(
+                    STEEL_CANNING_STEAM_TANK,
+                    STEAM,
+                    i32::try_from(needed_eu).unwrap_or(i32::MAX),
+                ));
+                self.used_eu += moved_eu;
+                energy_used_eu = moved_eu;
+                if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
+                    for output in found.item_outputs {
+                        let leftover = ports.put(&output.item, output.amount);
+                        debug_assert_eq!(leftover, 0, "an item output without room is lost");
+                    }
+                    for output in found.fluid_outputs {
+                        let leftover =
+                            ports.put_fluid(STEEL_CANNING_OUT_TANK, output.fluid, output.amount);
+                        debug_assert_eq!(leftover, 0, "a fluid output without room is lost");
+                    }
+                    self.used_eu = 0;
+                    finished = true;
+                    crafted = Some(found.id);
+                }
+            }
+        }
+        let active = energy_used_eu > 0;
+
+        // EFFICIENCY.
+        if finished {
+            if self.efficiency < self.max_efficiency {
+                self.efficiency += 1;
+            }
+        } else if energy_used_eu < self.recipe_max_eu && self.efficiency > 0 {
+            self.efficiency -= 1;
+        }
+        if self.efficiency == 0 && self.used_eu == 0 {
+            self.active = None;
+        }
+
+        SteelCanningTick {
+            energy_used_eu,
+            crafted,
+            active,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The composter (slice 8)
 // ---------------------------------------------------------------------------
 
@@ -14574,6 +14858,21 @@ mod tests {
         None
     }
 
+    /// Ticks a steel canning machine until it crafts or the budget runs out.
+    fn run_steel_canning(
+        machine: &mut SteelCanning,
+        bench: &mut Bench,
+        budget: usize,
+    ) -> Option<&'static str> {
+        for _ in 0..budget {
+            let tick = machine.tick(bench);
+            if let Some(done) = tick.crafted {
+                return Some(done);
+            }
+        }
+        None
+    }
+
     #[test]
     fn the_composter_tiers_are_the_jars_three_with_their_rates() {
         assert_eq!(ComposterTier::ALL.len(), 3);
@@ -14696,6 +14995,61 @@ mod tests {
         assert_eq!(bench.fluid(0, STEAM), 0, "400 mB of steam paid");
         assert_eq!(bench.fluid(1, MANURE), 0);
         assert_eq!(bench.fluid(2, COMPOSTED_MANURE), 200);
+    }
+
+    #[test]
+    fn the_steel_canning_tier_is_the_jars_steel_numbers() {
+        assert_eq!(
+            STEEL_CANNING_ID,
+            "extended_industrialization:steel_canning_machine"
+        );
+        assert_eq!(STEEL_CANNING_TANK_CAPACITIES, &[4_000, 16_000, 16_000]);
+        assert_eq!(STEEL_CANNING_STEAM_TANK, 0);
+        assert_eq!(STEEL_CANNING_IN_TANK, 1);
+        assert_eq!(STEEL_CANNING_OUT_TANK, 2);
+        assert_eq!((STEEL_CANNING_BASE_EU, STEEL_CANNING_MAX_EU), (4, 4));
+        assert!(SteelCanning::is_machine(STEEL_CANNING_ID));
+        assert!(!SteelCanning::is_machine(MACHINE_ID));
+    }
+
+    #[test]
+    fn a_steamless_steel_canning_machine_runs_nothing() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 1)
+            .with_fluid(STEEL_CANNING_IN_TANK, WATER, 350);
+        let mut machine = SteelCanning::new();
+        let done = run_steel_canning(&mut machine, &mut bench, 40);
+        assert_eq!(done, None);
+        assert_eq!(bench.fluid(STEEL_CANNING_STEAM_TANK, STEAM), 0);
+        assert_eq!(bench.fluid(STEEL_CANNING_IN_TANK, WATER), 350);
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 1);
+        assert_eq!(machine.status().active, None);
+    }
+
+    #[test]
+    fn the_steel_canning_machine_fills_a_water_bottle_paying_200_mb_of_steam() {
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 1)
+            .with_fluid(STEEL_CANNING_STEAM_TANK, STEAM, 200)
+            .with_fluid(STEEL_CANNING_IN_TANK, WATER, 350);
+        let mut machine = SteelCanning::new();
+        let done = run_steel_canning(&mut machine, &mut bench, 300);
+        assert_eq!(
+            done,
+            Some("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
+        );
+        assert_eq!(
+            bench.fluid(STEEL_CANNING_STEAM_TANK, STEAM),
+            0,
+            "exactly 200 mB of steam paid"
+        );
+        assert_eq!(bench.fluid(STEEL_CANNING_IN_TANK, WATER), 0);
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 0);
+        assert_eq!(
+            bench.output_count(ItemSpec::potion(WATER_POTION)),
+            1,
+            "one water bottle in the output slots"
+        );
     }
 
     #[test]

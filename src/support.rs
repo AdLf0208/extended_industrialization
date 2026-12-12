@@ -39,24 +39,27 @@ use crate::runtime::{
     LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID, LETHAL_RANGE, LETHAL_TESLA_COIL_ID,
     LETHAL_TICK_COST_FE, LethalCoil, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS,
     Panel, PanelSpec, PanelTier, Ports, ROBOT_FEEDER_ID, SLOTS, STACK_SIZE, STEAM,
-    STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT,
+    STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_CANNING_ID, STEEL_CANNING_IN_TANK,
+    STEEL_CANNING_OUT_TANK, STEEL_CANNING_STEAM_CAPACITY_MB, STEEL_CANNING_STEAM_TANK,
+    STEEL_CANNING_TANK_CAPACITIES, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT,
     SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw, SteamExtractor, SteamExtractorPorts,
-    SteamWasteCollector, SteamWastePorts, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID,
-    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS,
-    TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE,
-    TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget, TeslaPorts, TeslaReceiverState,
-    TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode, ToolSpec, TransformerConfig,
-    TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
-    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
-    beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan, chest_extractable_slots,
-    chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
-    farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id, hive_pos, panel, recipe,
-    steam_break_speed, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
-    tesla_coil, tesla_network_key, tesla_parse_network_key, tesla_player_charge,
-    tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
-    tesla_tower_tx, tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge,
-    tool_mode_enchantments, tool_mode_next, tool_of, transformer_capacity_fe_i32,
-    transformer_neighbour_tier, transformer_tier_from_word, waste_area,
+    SteamWasteCollector, SteamWastePorts, SteelCanning, SteelCanningSaved, SuitAbility, Sun,
+    TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID, TESLA_COIL_ID, TESLA_COIL_RANGE,
+    TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
+    TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID,
+    TeslaPlayerTarget, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
+    ToolKind, ToolMode, ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector,
+    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape,
+    batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id,
+    chainer_scan, chest_extractable_slots, chest_face_offset, composter_recipe_id,
+    farmer_can_plant, farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles,
+    feeder_should_feed, flattened_id, hive_pos, panel, recipe, steam_break_speed, stripped_id,
+    suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_network_key,
+    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
+    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tool_break_speed,
+    tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next,
+    tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
+    waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -125,6 +128,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     for tier in BreweryTier::ALL {
         declare_brewery(r, tier);
     }
+    declare_steel_canning(r);
     for tier in WasteTier::ALL {
         declare_waste_collector(r, tier);
     }
@@ -1566,6 +1570,177 @@ fn steel_extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) 
 }
 
 // ---------------------------------------------------------------------------
+// The steel canning machine (slice 24)
+// ---------------------------------------------------------------------------
+
+/// The steel canning machine (`EIMachines.java:254-266`): a block entity type of its own, the
+/// canning machine's two input and two output slots, and three tanks — a locked steam slot
+/// (4 buckets) ahead of the 16-bucket recipe input and output. No energy buffer: the steam
+/// tier pays its EU in mB of steam, as the steel composter's and brewery's do.
+fn declare_steel_canning(r: &mut dyn Registrar) {
+    let block = r.block_key(STEEL_CANNING_ID);
+    let kind = r
+        .block_entity_type("steel_canning_machine_block_entity")
+        .blocks(&["steel_canning_machine"])
+        .build();
+    let _ = r.block_entity_part(&kind, SteelCanningPart);
+    r.block_container(&block, container());
+    r.block_fluids(&block, steel_canning_tanks());
+}
+
+/// The steel canning machine's tanks: the steam slot is an input ahead of the recipe input;
+/// the recipe output is the only output. Every face reaches every tank, as
+/// `MachineInventoryComponent` orders its fluid inputs before its fluid outputs.
+pub(crate) fn steel_canning_tanks() -> ModFluidTanks {
+    let mut tanks = ModFluidTanks::default();
+    tanks.tanks = STEEL_CANNING_TANK_CAPACITIES.to_vec();
+    let all: Vec<usize> = (0..tanks.tanks.len()).collect();
+    tanks.faces = array::from_fn(|_| all.clone());
+    tanks.inputs = vec![STEEL_CANNING_STEAM_TANK, STEEL_CANNING_IN_TANK];
+    tanks.outputs = vec![STEEL_CANNING_OUT_TANK];
+    tanks
+}
+
+/// The saved steel canning machine; a fresh compound is a fresh machine.
+fn steel_canning_state(nbt: &Compound) -> SteelCanning {
+    SteelCanning::from_saved(&SteelCanningSaved {
+        used_eu: be_long(nbt, "usedEnergy"),
+        recipe_energy: be_long(nbt, "recipeEnergy"),
+        recipe_max_eu: be_long(nbt, "recipeMaxEu"),
+        efficiency: be_int(nbt, "efficiencyTicks"),
+        max_efficiency: be_int(nbt, "maxEfficiencyTicks"),
+        active: be_recipe(nbt),
+    })
+}
+
+/// Writes the steel canning machine back under upstream's own keys, so a reload resumes the run.
+fn store_steel_canning(nbt: &mut Compound, machine: &SteelCanning) {
+    let saved = machine.saved();
+    set_be_long(nbt, "usedEnergy", saved.used_eu);
+    set_be_long(nbt, "recipeEnergy", saved.recipe_energy);
+    set_be_long(nbt, "recipeMaxEu", saved.recipe_max_eu);
+    set_be_int(nbt, "efficiencyTicks", saved.efficiency);
+    set_be_int(nbt, "maxEfficiencyTicks", saved.max_efficiency);
+    set_be_recipe(nbt, saved.active);
+}
+
+/// A steel canning machine's block-entity Part: the shared `CrafterComponent` tick at the
+/// steel tier's fixed rate, paid from the locked steam slot ahead of the recipe tanks.
+struct SteelCanningPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for SteelCanningPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for SteelCanningPart {
+    fn block_entity(
+        &self,
+        _level: LevelSide,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let fields = &mut *event.entity;
+        if fields.items.len() < SLOTS {
+            fields.items.resize(SLOTS, None);
+        }
+        // As the canning machine's Part: the engine sizes the slots only on a `Changed`
+        // reply, so the first tick of a fresh or reloaded entity has to write back.
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
+        let before = steel_canning_state(&fields.nbt);
+        let before_tanks = read_tanks_n(&fields.nbt, STEEL_CANNING_TANK_CAPACITIES);
+        let mut after = before;
+        let tanks = {
+            let base: &dyn Host = host;
+            let mut view = RecipeView {
+                host: base,
+                items: &mut fields.items,
+                tanks: before_tanks.clone(),
+                capacities: STEEL_CANNING_TANK_CAPACITIES,
+                input_slots: INPUT_SLOTS,
+                slots: SLOTS,
+            };
+            after.tick(&mut view);
+            view.tanks
+        };
+        if after != before || tanks != before_tanks {
+            store_steel_canning(&mut fields.nbt, &after);
+            write_tanks_n(&mut fields.nbt, &tanks, STEEL_CANNING_TANK_CAPACITIES);
+        } else if slots_ready {
+            *event.reply = BlockEntityTickReply::Unchanged;
+        }
+    }
+}
+
+/// The steel canning machine at `pos`, when the block there is one, and the block entity
+/// behind it.
+fn steel_canning_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<BlockEntityRef> {
+    let dimension = command.dimension.id(host)?;
+    let level = host.level(&dimension)?;
+    let block = host.block_key(STEEL_CANNING_ID)?;
+    if level.block(host, pos) != Some(block) {
+        return None;
+    }
+    host.block_entity(level, pos)
+}
+
+/// A steel canning machine's info line: its steam slot, its recipe tanks, its four slots, its run.
+fn steel_canning_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
+    let nbt = entity.data(host)?;
+    let status = steel_canning_state(&nbt).status();
+    let tanks = read_tanks_n(&nbt, STEEL_CANNING_TANK_CAPACITIES);
+    let now = entity
+        .level(host)
+        .and_then(|level| level.game_time(host))
+        .unwrap_or(0);
+    let active = status.active.unwrap_or("none");
+    let tank = |index: usize| match (
+        tanks.get(index).and_then(|held| held.fluid.as_deref()),
+        tanks.get(index).map_or(0, |held| held.amount),
+    ) {
+        (Some(fluid), amount) => format!("{amount} mB of {fluid}"),
+        (None, _) => "empty".to_owned(),
+    };
+    let slots: Vec<String> = (0..SLOTS)
+        .map(
+            |index| match entity.item_slot(host, index as u32).ok().flatten() {
+                Some(stack) => format!("{index}={}", slot_text(host, &stack)),
+                None => format!("{index}=empty"),
+            },
+        )
+        .collect();
+    let steam_mb = match tanks[STEEL_CANNING_STEAM_TANK].fluid.as_deref() {
+        Some(STEAM) => tanks[STEEL_CANNING_STEAM_TANK].amount,
+        _ => 0,
+    };
+    Some(format!(
+        "{STEEL_CANNING_ID} at {},{},{}: steam {steam_mb}/{STEEL_CANNING_STEAM_CAPACITY_MB} mB of {STEAM}, in: {}, out: {}, slots [{}], progress {}/1000, {} EU/t, efficiency {}/{}, active {active}, t={now}",
+        pos[0],
+        pos[1],
+        pos[2],
+        tank(STEEL_CANNING_IN_TANK),
+        tank(STEEL_CANNING_OUT_TANK),
+        slots.join(", "),
+        status.progress_permille,
+        status.recipe_max_eu,
+        status.efficiency,
+        status.max_efficiency,
+    ))
+}
+
 // The composter (slice 8)
 // ---------------------------------------------------------------------------
 
@@ -4701,13 +4876,15 @@ impl ItemPart for CalibratorItem {
         let place = hand_place(player, event.hand);
         let mut stack = place.stack(&mut *server)?;
         // The same click that selected on a transmitter also reaches this
-        // hook at this pin; upstream's consuming select means a genuine
-        // sneak-use-air clear is a later tick's click.
+        // hook at this pin, sometimes a tick later (measured: the select and
+        // the clear both print, phase-dependent); upstream's consuming
+        // select means a genuine sneak-use-air clear is a later click, so
+        // suppress a clear within one tick of the select.
         let now = player
             .level(&*server)
             .and_then(|level| level.game_time(&*server))
             .unwrap_or(0);
-        if i64::from(tesla_selected_at_of(&stack)) >= now {
+        if i64::from(tesla_selected_at_of(&stack)) >= now - 1 {
             return Some(InteractionResult::Success);
         }
         write_tesla_selected(&mut stack, None);
@@ -4780,13 +4957,15 @@ impl ItemPart for HandheldItem {
         let place = hand_place(player, event.hand);
         let mut stack = place.stack(&mut *server)?;
         // The same click that selected on a transmitter also reaches this
-        // hook at this pin; upstream's consuming select means a genuine
-        // sneak-use-air clear is a later tick's click.
+        // hook at this pin, sometimes a tick later (measured: the select and
+        // the clear both print, phase-dependent); upstream's consuming
+        // select means a genuine sneak-use-air clear is a later click, so
+        // suppress a clear within one tick of the select.
         let now = player
             .level(&*server)
             .and_then(|level| level.game_time(&*server))
             .unwrap_or(0);
-        if i64::from(tesla_selected_at_of(&stack)) >= now {
+        if i64::from(tesla_selected_at_of(&stack)) >= now - 1 {
             return Some(InteractionResult::Success);
         }
         write_tesla_selected(&mut stack, None);
@@ -6481,6 +6660,14 @@ fn report(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         return;
     }
+    if let Some(entity) = steel_canning_at(host, command, pos) {
+        let base: &dyn Host = host;
+        match steel_canning_line(base, entity, pos) {
+            Some(line) => say(host, line),
+            None => say(host, "No block entity there."),
+        }
+        return;
+    }
     if let Some((tier, entity)) = waste_at(host, command, pos) {
         let base: &dyn Host = host;
         match waste_line(base, tier, entity, pos) {
@@ -6728,6 +6915,12 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
             return;
         }
         (entity, amount.clamp(0, tier.buffer_fe_i32()))
+    } else if steel_canning_at(base, command, pos).is_some() {
+        say(
+            host,
+            "That block entity is a steel (steam) canning machine; it has no FE buffer, fill its steam tank with the fluid command.",
+        );
+        return;
     } else {
         say(
             host,
@@ -6781,6 +6974,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let steel_extractor = steel_extractor_at(base, command, pos);
     let composter = composter_at(base, command, pos);
     let brewery = brewery_at(base, command, pos);
+    let steel_canning = steel_canning_at(base, command, pos);
     let waste = waste_at(base, command, pos);
     let farmer = farmer_at(base, command, pos);
     let batch = batch_at(base, command, pos);
@@ -6791,6 +6985,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         && steel_extractor.is_none()
         && composter.is_none()
         && brewery.is_none()
+        && steel_canning.is_none()
         && waste.is_none()
         && farmer.is_none()
         && batch.is_none()
@@ -6873,6 +7068,23 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                         tier.id()
                     ),
                 },
+            );
+            return;
+        }
+    }
+    // A steel canning machine's target tank depends on the fluid: steam in its locked slot
+    // (tank 0), and the recipe fluids (water or honey) in the recipe input behind it (tank 1).
+    if steel_canning.is_some() {
+        if fluid == STEAM {
+            target_tank = STEEL_CANNING_STEAM_TANK;
+        } else if fluid == WATER || fluid == HONEY {
+            target_tank = STEEL_CANNING_IN_TANK;
+        } else {
+            say(
+                host,
+                format!(
+                    "The steel canning machine's tanks hold {STEAM} (tank {STEEL_CANNING_STEAM_TANK}) or {WATER}/{HONEY} (tank {STEEL_CANNING_IN_TANK}) only; nothing was inserted."
+                ),
             );
             return;
         }
@@ -7093,6 +7305,15 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 host,
                 entity,
                 tier.tank_capacities(),
+                target_tank,
+                fluid,
+                want_i32,
+            )
+        } else if let Some(entity) = steel_canning {
+            fill_recipe_tank(
+                host,
+                entity,
+                STEEL_CANNING_TANK_CAPACITIES,
                 target_tank,
                 fluid,
                 want_i32,
@@ -7407,6 +7628,7 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         let extractor = extractor_at(base, command, pos).is_some();
         let composter = composter_at(base, command, pos);
         let waste = waste_at(base, command, pos);
+        let steel_canning = steel_canning_at(base, command, pos).is_some();
         (
             machine_at(base, command, pos).is_some()
                 || panel_at(base, command, pos).is_some()
@@ -7415,6 +7637,7 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 || steel_extractor_at(base, command, pos).is_some()
                 || composter.is_some()
                 || waste.is_some()
+                || steel_canning
                 || array_at(base, command, pos).is_some(),
             // The electric extractor's honey tank is its only tank (0); the steel extractor's
             // is tank 1 behind its steam input, as every other machine's output is. A steam
@@ -7425,6 +7648,7 @@ fn drain_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                 (Some((tier, _)), _) => tier.out_tank(),
                 (_, Some((tier, _))) => tier.out_tank(),
                 (None, None) if extractor => 0,
+                (None, None) if steel_canning => STEEL_CANNING_OUT_TANK,
                 _ => OUTPUT_TANK,
             },
         )
@@ -10134,6 +10358,18 @@ mod tests {
             Some(&"blazing_essence"),
             "the brewery's fluid is declared tank-only"
         );
+    }
+
+    #[test]
+    fn the_steel_canning_machine_declares_its_tanks() {
+        let tanks = steel_canning_tanks();
+        assert_eq!(tanks.tanks, vec![4_000, 16_000, 16_000]);
+        assert_eq!(tanks.inputs, vec![0, 1], "steam slot, then recipe input");
+        assert_eq!(tanks.outputs, vec![2]);
+        let container = container();
+        assert_eq!(container.slots, 4);
+        assert_eq!(container.inputs, vec![0, 1]);
+        assert_eq!(container.outputs, vec![2, 3]);
     }
 
     #[test]

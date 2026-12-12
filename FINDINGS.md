@@ -743,3 +743,17 @@ package's tank-only steam, each `blocked(<fluid>_bucket)`; other mods' foods
 and fluids as a class (deviations 21/44 shape). The port carries the 49 rows
 in the shared `RECIPES` table (`tools/gen_canning_recipes.py`) and proves the
 apple row in game (2 tin cans + 1 apple -> 2 canned food, exactly 200 EU).
+
+## Slice 24 — the steel canning machine (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Re-read for this slice (clone deleted after): `EIMachines.java:254-266` —
+`hook.builder("canning_machine", …).steel().electric()`, `SteamMode.BOTH`,
+`itemInputs(58, 27, 1, 2)`, `itemOutputs(102, 27, 1, 2)`, `fluidInput(38, 27, 16)`,
+`fluidOutput(122, 27, 16)`, front+side overlays — and the jar's steel artefacts
+(blockstate, steel-casing model, loot table, craft/assembler recipes naming MI
+components this port does not carry as recipes). The tier numbers are the ones
+slices 8/9 derived from MI: `MachineTier.STEEL` (steam, maxEu 4, baseEu 4) with a
+locked steam input of 4 buckets ahead of the recipe fluid inputs
+(`MachineTier.java`, `SingleBlockCraftingMachines.buildComponent` — see the slice
+8/9 rows above), so the steel machine pays the shared recipe table's EU in mB of
+steam from tank 0. Gate evidence: `steamtier-0.1.23/gate.log`.

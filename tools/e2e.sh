@@ -42,10 +42,18 @@
 # assertion denies). SELFTEST=distilled flips the distilled panel's "the buffer rose 1.5x" assertion.
 # SELFTEST=honey flips the honey filling's "a honey bottle was produced" assertion.
 # SELFTEST=canned flips the generated canned-food row's "2 canned food" assertion.
+# SELFTEST=steelcanning flips the steel tier's "one water bottle" assertion.
 #
 # Generated canned food (slice 23): a third canning machine runs the runtime-generated
 # canned-food row for an apple — 2 tin cans + 1 apple -> 2 canned food for exactly
 # 200 EU — while a glass-bottle wrong-container control spends and takes nothing.
+#
+# Steel canning machine (slice 24): the steam tier upstream registers beside the electric
+# one (EIMachines.java:254) on the composter/brewery steam-tier shape — a locked 4,000 mB
+# steam slot ahead of the recipe tanks, the shared RECIPES table at the steel tier's fixed
+# 4 EU/t. A steam-less control runs nothing (parsed steam unchanged); with exactly 200 mB
+# of steam the filling run spends all 200 mB for one water bottle (bottle and 350 mB of
+# water consumed). SELFTEST=steelcanning flips the water-bottle assertion.
 #
 # Distilled water (slice 4): a panel filled through `fluid … distilled_water` reads 480 FE/t and
 # wears its cell about half as fast as the dry panel beside the same sun; a boiler fed distilled
@@ -801,6 +809,78 @@ esac
 [ "$(slot_of "$line" 1)" = empty ] \
     || fail "the apple was not consumed by the canned run: $line"
 echo "  2 tin cans + 1 apple -> 2 canned food, both consumed, exactly 2,000 FE spent"
+
+echo "== the steel (steam) canning machine: steam-less inert, 200 mB of steam fills one water bottle =="
+# The steel tier upstream registers beside the electric one (EIMachines.java:254,
+# .steel().electric()): a locked 4,000 mB steam slot ahead of the 16-bucket recipe tanks,
+# paying the shared RECIPES table's EU in steam at the steel tier's fixed 4 EU/t (1 mB = 1 EU).
+STEELCANNING=extended_industrialization:steel_canning_machine
+STEELX=3
+ctl command "setblock $STEELX $Y $Z $STEELCANNING" >/dev/null
+ctl wait 6
+got=$(ctl block "$STEELX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($STEELX,$Y,$Z) = $got"
+[ "$got" = "$STEELCANNING" ] || fail "expected $STEELCANNING at $STEELX,$Y,$Z, got '$got'"
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  fresh steel canning machine: $line"
+[ "$(steam_capacity_of "$line")" = 4000 ] \
+    || fail "the steel canning machine's steam slot is not 4,000 mB: $line"
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:glass_bottle
+say "extended_industrialization fluid 350 $STEELX $Y $Z water"
+REPLY=$(wait_chat "Inserted 350 mB of minecraft:water into tank 1.")
+echo "  fluid water: $REPLY"
+[ "$REPLY" = "Inserted 350 mB of minecraft:water into tank 1." ] \
+    || fail "the steel canning machine's recipe tank did not take 350 mB of water: $REPLY"
+ctl wait 40
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  steam-less steel canning machine after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the steam-less steel canning machine started a run: $line" ;;
+esac
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steam-less steel canning machine holds steam: $line"
+[ "$(in_mb "$line")" = 350 ] \
+    || fail "the steam-less steel canning machine took water: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:glass_bottle x1" ] \
+    || fail "the steam-less steel canning machine took the glass bottle: $line"
+echo "  the steam-less control ran nothing: steam, water and glass bottle unchanged"
+
+# Take the glass bottle back out before filling steam, so the run cannot start on the fill
+# itself and the parsed before-value is exactly 200 mB (filled with the bottle in, the
+# readout already reads the ticks spent). The bottle goes back in right after the read.
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:air
+ctl wait 4
+say "extended_industrialization fluid 200 $STEELX $Y $Z steam"
+REPLY=$(wait_chat "Inserted 200 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 200 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the steel canning machine's steam slot did not take 200 mB of steam: $REPLY"
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  steel canning machine after the steam fill: $line"
+STEAM_BEFORE=$(steam_of "$line")
+[ "$STEAM_BEFORE" = 200 ] || fail "the steel canning machine's steam slot does not hold 200 mB: $line"
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:glass_bottle
+ctl wait 80
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  after the steel canning run: $line"
+STEEL_FILLED=$(slot_of "$line" 2)
+echo "  produced: $STEEL_FILLED"
+if [ "$SELFTEST" = steelcanning ]; then
+    [ "$STEEL_FILLED" = "minecraft:potion(minecraft:water) x0" ] \
+        || fail "SELFTEST: the steel canning run gave $STEEL_FILLED, so the assertion is alive"
+fi
+case "$STEEL_FILLED" in
+    "minecraft:potion(minecraft:water) x1") ;;
+    *) fail "expected one water bottle in output slot 2, got '$STEEL_FILLED' ($line)" ;;
+esac
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steel canning run did not spend exactly its 200 mB of steam (before $STEAM_BEFORE): $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the glass bottle was not consumed by the steel run: $line"
+[ "$(in_mb "$line")" = "" ] \
+    || fail "the steel run did not take its 350 mB of water: $line"
+echo "  one glass bottle + 350 mB of water -> one water bottle, exactly 200 mB of steam spent (parsed 200 -> 0)"
 
 # Steel honey extractor (slice 7): the steam twin of the electric one below, run first so the
 # extended SELFTEST=extractor flips on its harvest. A steam-less control facing a level-3 hive
@@ -4301,4 +4381,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed"

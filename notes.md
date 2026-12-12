@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–23 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families)
+# Extended Industrialization → Horizon, slices 1–24 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–23 implemented and verified in game**.
+Status: **slices 1–24 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -223,6 +223,23 @@ Status: **slices 1–23 implemented and verified in game**.
   inputs consumed, the glass-bottle wrong-container control inert.
   `SELFTEST=canned` inverts the canned assertion (`EXIT:1`); every earlier
   leg stays green in the same run.
+
+- **Slice 24 — the steel canning machine** (`0.1.23`, pin `11cd443`): the steam
+  tier upstream registers beside the electric one (`EIMachines.java:254-266`,
+  `.steel().electric()`, `SteamMode.BOTH`), gated first against the jar and the
+  pin (`steamtier-0.1.23/gate.log`: every part expressible, no
+  `blocked(<symbol>)`). MI's `MachineTier.STEEL` on the composter/brewery
+  steam-tier shape: a locked 4,000 mB steam slot ahead of the 16-bucket recipe
+  tanks, no FE buffer, the shared `RECIPES` table (slice 23's generated rows
+  included) at the tier's fixed 4 EU/t paid in mB of steam. Proved in game:
+  the steam-less control runs nothing (parsed steam unchanged at 0, the glass
+  bottle and its 350 mB of water untouched), and with exactly 200 mB of steam
+  filled the run spends all 200 mB for one water bottle in the output slot
+  (parsed steam 200 -> 0, bottle and water consumed). `SELFTEST=steelcanning`
+  inverts the water-bottle assertion (`EXIT:1`); the canned-food and every
+  earlier leg stay green in the same run. The same slice fixes the tesla
+  handheld/calibrator same-click clear race (the guard now covers the tick
+  after the select; measured red leg in the ladder).
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1181,6 +1198,40 @@ declared here), the crystallized-honey canned row
 and fluids as a class, and the steel (steam) canning tier
 `EIMachines.java:254` registers beside the electric one.
 
+## What slice 24 is (the steel canning machine)
+
+`extended_industrialization:steel_canning_machine`, upstream tag `1.16.5-1.21.1`
+(`EIMachines.java:254-266`: the `canning_machine` builder's `.steel().electric()` on
+`SteamMode.BOTH`, two item inputs, two item outputs, two 16-bucket fluid tanks; the jar's
+steel blockstate, model (steel casing), loot table and craft/assembler recipes), gated
+first (`steamtier-0.1.23/gate.log`):
+
+- **the steam-tier shape** (the composter/brewery precedent, slices 8–9): MI's
+  `MachineTier.STEEL` — base and ceiling both 4 EU a tick, paid in mB of steam at
+  1 mB = 1 EU from a locked steam slot of 4 buckets ahead of the recipe fluid inputs
+  (`FINDINGS.md` slices 8/9, from MI's `MachineTier.java` and
+  `SingleBlockCraftingMachines.buildComponent`). Tanks in saved order: steam 4,000 mB
+  (tank 0, input only), recipe input 16,000 mB (tank 1), recipe output 16,000 mB
+  (tank 2). Two item inputs, two item outputs, every face. No FE buffer is declared.
+- **the recipes**: the shared `RECIPES` table — the jar's water and honey pairs and
+  slice 23's generated canned-food and bucket rows, all at 2 EU x 100, under the steel
+  ceiling of 4, so every carried row runs on this tier as upstream's machine runs its
+  whole recipe type. The water filling run is the in-game proof (200 EU = 200 mB of
+  steam at 4 EU/t = 50 ticks).
+- **the surface**: `info` reads `steam N/4000 mB of extended_industrialization:steam,
+  in: ..., out: ..., slots [...]` with `N EU/t`; the `fluid` command fills steam into
+  tank 0 and water/honey into tank 1 (through the capability first, the saved-`fluids`
+  route where it refuses the mod fluid, as for the steel composter); `fluiddrain`
+  reads tank 2; `energy` refuses (no buffer). Every pin surface was gated before
+  writing code (`block_fluids`, `declare_fluid`, `BlockEntityPart` and
+  `block_container` in the `11cd443` SDK vocab) — no `blocked(<symbol>)` was needed.
+
+Deviation 44's steel-tier clause is closed by this slice; its bucket-item rows stand.
+The tesla same-click clear guard widened here (calibrator and handheld: a clear within
+one tick of the select is the selecting click reaching `use_item` at this pin, not a
+genuine sneak-use-air clear) is a pin-delivery race fix, measured in the ladder's red
+legs; a genuine clear clicked later still clears (the slice 21/22 legs stay green).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -1212,6 +1263,9 @@ and fluids as a class, and the steel (steam) canning tier
 | `block_entity_container` (16) | `declare_brewery` | The brewery's three input and three output slots (slice 9). |
 | `block_entity_energy` (142) | `declare_brewery` | The electric brewery's 32,000 FE insert-only buffer; the steel tier declares none (slice 9). |
 | `block_entity_tick` (17) | `BreweryPart::block_entity_tick` | One `CrafterComponent` tick at the tier's rate: FE on electric, mB of steam out of tank 0 on steel (slice 9). |
+| `block_entity_fluids` (54) | `declare_steel_canning` | The steel canning machine's tanks: locked 4,000 mB steam input (tank 0), 16-bucket recipe input (tank 1), 16-bucket recipe output (tank 2); no energy buffer is declared (slice 24). |
+| `block_entity_container` (16) | `declare_steel_canning` | The steel canning machine's two input and two output slots (slice 24). |
+| `block_entity_tick` (17) | `SteelCanningPart::block_entity_tick` | One `CrafterComponent` tick at the steel tier's fixed 4 EU/t, paid in mB of steam out of tank 0 (slice 24). |
 | `block_entity_fluids` (54) | `declare_waste_collector` | The waste tiers' tanks: locked steam input + manure output (8 buckets bronze, 16 steel); the 32-bucket manure tank alone on electric. No fluid declaration needed — `manure` is slice 8's (slice 10). |
 | `block_entity_energy` (142) | `declare_waste_collector` | The electric collector's 32,000 FE insert-only buffer; the steam tiers declare none (slice 10). |
 | `block_entity_tick` (17) | `WastePart::block_entity_tick` | One pumping tick: pay the tier's euCost with an animal over the machine, harvest at 300 (slice 10). |
@@ -1542,6 +1596,7 @@ creative tab is the entry point.
 | canning machine, **honey** empty (`…/emptying/minecraft/honey_bottle`: 1 honey bottle → 1 glass bottle + 250 mB `extended_industrialization:honey`, 2 EU × 100) | **tested** (slice 5) — the honey bottle is consumed and tank 1 reads 250 mB of honey with the glass bottle in output slot 2. Unit-tested (`honey_emptying_gives_250_mb_and_a_glass_bottle`) |
 | canning machine, generated canned-food recipes (every food) | **tested** (slice 23, `0.1.22`) — the 44 vanilla foods and the mulch, regenerated by `tools/gen_canning_recipes.py`; in game 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE with both inputs consumed and a glass-bottle wrong-container control inert (`SELFTEST=canned` inverts, `EXIT:1`); the table, counts and remainders are unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_canned_food_run_takes_the_tin_cans_and_the_food`). Blacklisted upstream (`canned_food`, `ominous_bottle`) generate no row; `crystallized_honey` is `blocked(extended_industrialization:crystallized_honey)` (deviation 44) |
 | canning machine, generated bucket recipes (every bucket) | **unit-tested** for the carried vanilla pairs (slice 23) — water/lava fill+empty at 1000 mB, 2 EU x 100 (`the_table_holds_the_generated_vanilla_bucket_rows`, `a_bucket_filling_run_takes_1000_mb_and_the_bucket`); the in-game generated leg proves the canned-food representative. Every EI fluid's pair is `blocked(extended_industrialization:<fluid>_bucket)` — no bucket item registered here (deviation 44) |
+| canning machine, **steel (steam) tier** (the jar's `EIMachines.java:254` `.steel()` machine over the shared recipe table) | **tested** (slice 24, `0.1.23`) — the steam slot reads 4,000 mB; the steam-less control runs nothing (parsed steam 0 unchanged, glass bottle and 350 mB of water untouched, `active none`); with exactly 200 mB of steam filled the filling run spends all 200 mB (parsed 200 -> 0) for one water bottle in output slot 2 with the bottle and water consumed (`SELFTEST=steelcanning` inverts, `EXIT:1`); the tier numbers and both runs are unit-tested (`the_steel_canning_tier_is_the_jars_steel_numbers`, `a_steamless_steel_canning_machine_runs_nothing`, `the_steel_canning_machine_fills_a_water_bottle_paying_200_mb_of_steam`, `the_steel_canning_machine_declares_its_tanks`) |
 | the canning machine block | **tested** — placed, read back; the break drops one of its own item (loot); an unmodded game answers `Unknown block type` |
 | the machine's four slots | **tested** — `/item replace block … container.N` fills slot 0 and 1 and clears slot 2; the info line reads every slot back |
 | the machine's two tanks | **tested** — the fluid control inserts through the capability (1000 mB read back), and the two runs move 350 mB out of tank 0 and 350 mB into tank 1 |
@@ -2173,8 +2228,9 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     tank-only `steam`, each `blocked(extended_industrialization:<fluid>_bucket)`.
     The mulch canned row rides the registered mulch item (deviation 23: no food
     component here, upstream nutrition 2). The steel (steam) canning tier
-    (`EIMachines.java:254`, `.steel().electric()`) is likewise not registered by
-    this package — only the electric machine carries the generated rows.
+    (`EIMachines.java:254`, `.steel().electric()`) was likewise unregistered at
+    slice 23; slice 24 (`0.1.23`) registers it and it carries the same generated
+    rows (the shared `RECIPES` table), proved in game on the water filling run.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
@@ -2186,16 +2242,17 @@ re-derived: zero of the jar's 37 rows run over materials this package
 registers, each `blocked(<item>)` — revisit only if the parent MI port
 registers its plates/rods/ingots in a namespace this game loads alongside),
 and the canning machine's generated families are carried for the registered
-rows (slice 23, deviation 44), so the first candidate is the steel (steam)
-canning tier upstream registers beside the electric one
-(`EIMachines.java:254`, `.steel().electric()`; deviation 44's last gap line):
-its surface is the composter/brewery steam-tier shape (locked steam slot
-ahead of the recipe tanks, the shared `RECIPES` table including slice 23's
-generated rows). In-game assertion: with no steam in the locked slot a glass
-bottle + 350 mB of water in tank 1 runs nothing (parsed steam unchanged); with
-steam filled, the run finishes into one water bottle in the output slot with
-the steam tank parsed spent by exactly the recipe's 200 EU (200 mB at
-1 mB = 1 EU) and the bottle and water consumed. Behind that, the gated parts
+rows (slice 23, deviation 44), and the steel (steam) canning tier is carried
+(slice 24), so the first candidate is the EI bucket items that would unblock
+deviation 44's bucket pairs (`blocked(extended_industrialization:<fluid>_bucket)`
+for the nine EI fluids and this package's steam): gate first whether the pin
+can register a bucket item for a tank-only declared fluid (the liquid-block and
+item surfaces per fluid), jar-first from `EIFluids.java:37-55`. In-game
+assertion: on the electric canning machine, one empty EI bucket + 1,000 mB of
+that fluid in the input tank fills to the EI bucket item (fluid parsed spent
+1,000 mB, bucket item in the output slot), and the emptying run returns the
+empty bucket and 1,000 mB; a steam-less or wrong-fluid control runs nothing.
+Behind that, the gated parts
 of shipped families when their gates open: the offhand placement link and the
 interdimensional upgrade (`blocked(no tower upgrade-slot surface)`,
 deviation 39), the chest's per-face modes, capability extract gate and
@@ -2205,11 +2262,24 @@ suite's sweep entity, inventory-click/key toggles, creative-flight attribute
 and MI quantum attributes (deviation 42), and slice 20's nested feeder
 extraction, Curios shoulders slot and fuel crafting remainder (deviation
 43), plus the lethal coil's fake-player source, placer exclusion,
-enchantment-module surcharge and kill advancement (deviation 39), and the
-EI bucket items that would unblock deviation 44's bucket pairs.
+enchantment-module surcharge and kill advancement (deviation 39).
 
 ## Changelog
 
+- **0.1.23 (slice 24, pin `11cd443`)**: the steel (steam) canning machine.
+  Gate first (`steamtier-0.1.23/gate.log`): the jar's steel tier
+  (`EIMachines.java:254-266`, `.steel().electric()`, steel-casing model and loot)
+  and every pin surface (fluids, container, block-entity tick) expressible —
+  no blocked part. MI's steel tier on the composter/brewery shape: a locked
+  4,000 mB steam slot ahead of the 16-bucket recipe tanks, no FE buffer, the
+  shared recipe table at a fixed 4 EU/t paid in steam (`SteelCanning` in the
+  runtime, `SteelCanningPart` in support; `info`/`fluid`/`fluiddrain` routed,
+  `energy` refused). Proved in game: the steam-less control runs nothing
+  (parsed steam unchanged, bottle and 350 mB of water untouched), and exactly
+  200 mB of steam buys one water bottle (parsed 200 -> 0, both inputs
+  consumed). `SELFTEST=steelcanning` inverts (`EXIT:1`); the canned-food and
+  every earlier leg stay green. Also fixed in this slice: the tesla
+  handheld/calibrator same-click clear race (guard widened by one tick).
 - **0.1.22 (slice 23, pin `11cd443`)**: the canning machine's generated families.
   Gate first (`canning-0.1.22/census-verdicts.log`): 49 generated rows carry over
   items this package or vanilla 26.3 registers — 45 canned-food rows (44 vanilla
@@ -2624,6 +2694,59 @@ top surface put the eye a row above the water cell
 (`e2e-0.1.19-default-red-fill.log`, `…-red-fill2.log`). The leg is
 `--headless`; no screenshot was taken and every claim is a parsed `ctl`
 readout.
+
+### Ladder — 0.1.23 (the steel canning machine, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| gate (first) | jar census + upstream tag `1.16.5-1.21.1` at `f028c60c` (`EIMachines.java:254-266`) + pin `11cd443` SDK vocab greps (`steamtier-0.1.23/gate.log`) | steel tier expressible per part (content, BE Part tick, tanks 4,000/16,000/16,000, container, no buffer, shared recipes); steam-tier numbers 4 EU/t and the 4-bucket locked slot from MI `MachineTier.STEEL` via the slice 8/9 derivation; no `blocked(<symbol>)` |
+| the slice's tests (RED) | `cargo test --offline steel_canning` through the forwarded slot (`BUILD_LOCAL` unset) with the steel tests and no implementation | exit 101, 20 errors (`SteelCanning` and the tier constants missing) (`steamtier-0.1.23/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo test --offline` through forwarded slots (`BUILD_LOCAL` unset; after the guard fix below, clippy and tests re-run green — `sdk-clippy2.log`, `sdk-test2.log`) | **227 passed** (was 223: 3 runtime + 1 support declaration test), 0 failed, clippy clean, fmt clean |
+| generated tables | the five `tools/gen_*.py --check` generators from the port dir | all exit 0 (49 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`steamtier-0.1.23/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **462,786 B**, SHA-256 `1a201c9f0fd4b6aab90f404e2757ecb4249673eb028fa37a2bf6da037ff40c00`, `LADDER:builds-identical` (`steamtier-0.1.23/sdk-build-check3.log`; `sdk-build-check.log` hashed the stale 0.1.22 root file and is superseded by `sdk-build-check2.log`, then the guard fix's `sdk-build-check3.log`) |
+| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset) | exit 0: `extended_industrialization 0.1.23 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 462,786 bytes at the sha256 above; `11cd443  made for` (`steamtier-0.1.23/sdk-check-fits2.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`steamtier-0.1.23/sdk-dialect2.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`steamtier-0.1.23/sdk-verify-package2.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg only; every compile step above forwarded with it unset) | exit 0, `native-11cd443-6112d2d137eb` with `0.1.23` (`steamtier-0.1.23/launcher-build2.log`; the pre-guard-fix build is `launcher-build.log`, superseded) |
+| in-game | launcher env exported (`launcher-game.sh env`), then `../tools/build-slot.sh e2e --job EI-steamtier --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** with `BUILD_LOCAL=1` (scoped launcher-path slot: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths) | **PASS** + `EXIT:0` (`steamtier-0.1.23/e2e-0.1.23-default.log`); the steel leg is proved (quotes below) and the canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
+| counterfactual | `SELFTEST=steelcanning tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the steel canning run gave minecraft:potion(minecraft:water) x1, so the assertion is alive` + `EXIT:1` (`steamtier-0.1.23/e2e-0.1.23-selftest-steeltier.log`) |
+
+The steel lines quoted from `e2e-0.1.23-default.log`:
+
+```
+  fresh steel canning machine: extended_industrialization:steel_canning_machine at 3,100,0: steam 0/4000 mB of extended_industrialization:steam, in: empty, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=705
+  steam-less steel canning machine after 40 ticks: extended_industrialization:steel_canning_machine at 3,100,0: steam 0/4000 mB of extended_industrialization:steam, in: 350 mB of minecraft:water, out: empty, slots [0=minecraft:glass_bottle x1, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=763
+  steel canning machine after the steam fill: extended_industrialization:steel_canning_machine at 3,100,0: steam 200/4000 mB of extended_industrialization:steam, in: 350 mB of minecraft:water, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=785
+  after the steel canning run: extended_industrialization:steel_canning_machine at 3,100,0: steam 0/4000 mB of extended_industrialization:steam, in: empty, out: empty, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=876
+  one glass bottle + 350 mB of water -> one water bottle, exactly 200 mB of steam spent (parsed 200 -> 0)
+```
+
+Red legs, measured before fixing and kept in `steamtier-0.1.23/`:
+
+- `e2e-0.1.23-default-red-steamrace.log` (FAIL + `EXIT:1`): with the glass
+  bottle in place, the run started on the steam fill itself, so the parsed
+  before-value read 168/4000 mB (32 mB already spent, progress 160/1000). The
+  runtime is untouched; the harness now takes the bottle out before the fill
+  and puts it back after the parsed 200 read, assertion unchanged
+  (200 -> 0 parsed, one water bottle out — see the quotes above).
+- `e2e-0.1.23-default-red-handheldrace.log` (FAIL + `EXIT:1`): the steel leg
+  passed, then the slice-22 tesla handheld leg failed — `Tesla handheld
+  receiver selected network …` printed and immediately `Tesla handheld
+  receiver selection cleared.`, so the tower read 0 receivers. Root cause
+  (systematic debugging): the same sneaked click that selects on the tower
+  also reaches the handheld's sneaked `use_item` clear hook; the 0.1.21 guard
+  only suppressed a clear in the select's own tick, and this slice's added
+  ticks shifted the phase so the clear arrived a tick later and passed the
+  guard. A plain (unsneaked) interact selects nothing here (no message at
+  all), so the harness sneak stands; the fix is in the runtime guard, widened
+  to one tick after the select for both the handheld and the calibrator
+  (`now - 1`), which is what upstream's consuming select means at this pin.
+  A genuine later clear still clears (slices 21/22 legs green in the final
+  run). This changed the package bytes, so the ladder above (build 3, check,
+  launcher build 2, and the final default leg) is the guard-fixed package.
+
+The leg is `--headless`; no screenshot was taken and every claim is a parsed
+`ctl`/`info` readout, stated here instead of a visual check.
 
 ### Ladder — 0.1.22 (the canning machine's generated families, pin `11cd443`)
 

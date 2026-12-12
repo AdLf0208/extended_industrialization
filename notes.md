@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–21 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil)
+# Extended Industrialization → Horizon, slices 1–22 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–21 implemented and verified in game**.
+Status: **slices 1–22 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -176,6 +176,25 @@ Status: **slices 1–21 implemented and verified in game**.
   with unpowered and out-of-box controls untouched and the player 20.0 to
   18.0 only with the toggle on. `SELFTEST=tesla` and `SELFTEST=lethal` invert
   their legs (`EXIT:1`); every earlier leg stays green in the same run.
+
+- **Slice 22 — the tesla handheld and player receivers** (`0.1.21`, pin
+  `11cd443`): the handheld receiver
+  (`extended_industrialization:tesla_handheld_receiver`, `EIItems.java:93`)
+  selects a transmitter's network key onto its stack by plain use (upstream's
+  `onItemUseFirst`, no sneak — the slot-write route slice 21 proved) and its
+  carrier becomes a mobile player receiver of that network: no voltage check
+  (upstream `PlayerTeslaReceiver.getCableTier` throws), link then per-axis
+  range, charged in the transmitter tick's unified fair share and filled
+  sequentially through its inventory's energy items in armor-main-offhand
+  order (`ChargeInventoryHelper` upstream). The modslot (Curios) contents
+  part is `blocked(no mod-slot contents surface in this package)` — deviation
+  39 updated. Proved in game (see the slice 22 ladder): plain-use selection
+  flips the tower readout to feed the carrier; one copper cycle parsed exact
+  (tower 16,000 to 0 paying the 640 drain, the carrier's flat drill 0 to
+  15,360 FE, the unlinked block receiver 0), a cleared selection and an
+  out-of-range carrier stayed flat under power. `SELFTEST=teslahandheld`
+  inverts the carrier cycle (`EXIT:1`); every earlier leg including the
+  calibrator and lethal coil stays green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1055,6 +1074,49 @@ chest's routes, the tick scan is slice 16's, the hurt is `EntityRef::hurt` again
 content-registered damage type. The handheld/player receivers, the offhand placement
 link, the interdimensional upgrade and the lethal extras are in deviation 39.
 
+## What slice 22 is (the tesla handheld receiver and player receivers)
+
+`extended_industrialization:tesla_handheld_receiver` plus the mobile player
+receivers it creates, upstream tag `1.16.5-1.21.1` (`EIItems.java:93`,
+`TeslaHandheldReceiverItem.java:29-62`, `PlayerTeslaReceiver.java:14-92`,
+`TeslaNetworkReceiversPlayerMixin.java`, `TeslaReceiver.java:35-53`,
+`TeslaNetwork.java:95-176`, tesseract `ChargeInventoryHelper.java:22-36` and
+`TransferHelper.java:568-602` — see `FINDINGS.md` slice 22 and
+`teslahandheld-0.1.21/census.log`). The slice-21 gate is re-derived, not
+inherited, and both correction points matter: selection is **plain** use (no
+sneak, upstream's `onItemUseFirst`), and the carrier's inventory charge is
+**sequential** fill, not a fair split:
+
+- **the handheld** (`TeslaHandheldReceiverItem`): use on a transmitter (coil
+  or tower) writes its network key onto the held stack's `custom_data
+  ei_tesla_selected` through its inventory slot (slice 21's route; the
+  hover line names the selection), sneak-use air clears it (same-tick guard
+  as the calibrator). No energy capability, as upstream.
+- **the carrier** (`PlayerTeslaReceiver` + the player-tick mixin): any
+  carried handheld naming a network makes its player a mobile receiver of
+  that network — one per (player, key). Here the transmitter tick scans
+  fresh: `server_players()` in the tick's level, block position from the
+  entity position, linked when a carried handheld names the tick's network.
+  **No voltage check** (`getCableTier` throws upstream; the inherited check
+  is dimension then per-axis range) — dimension by the same-level scan,
+  range from the transmitter source, applied in the tick filter upstream's
+  `cleanBucket` applies at receive time.
+- **the charge**: the player receiver joins the tick's one fair-share pass
+  (upstream priority 0, `distributeLong` sorted by simulated room — its
+  inventory's total room), and inside the carrier `ChargeInventoryHelper`
+  fills armor, then main inventory, then offhand **sequentially** (each item
+  up to what remains) through `ITEM_ENERGY` capability inserts at
+  `ItemPlace::PlayerSlot` numbers (0..35 main, 100..103 armor, -106
+  offhand) — the `toolcharge` route generalized. The readout's fed count
+  includes carriers.
+
+Every input is carryable at `11cd443` (checked before writing code, census
+log) except the modslot contents: upstream also charges `EIModSlot`
+(Curios shoulders) contents, and
+`blocked(no mod-slot contents surface in this package)` — no Curios slot type
+is registered here (deviation 39, as updated). The offhand placement link
+and the interdimensional upgrade remain as recorded in deviation 39.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -1115,6 +1177,7 @@ link, the interdimensional upgrade and the lethal extras are in deviation 39.
 | `block_entity_energy` (142) | `declare_lethal_coil` | The lethal coil's 192,000 FE insert-only buffer (slice 21). |
 | `block_entity_tick` (17) | `LethalPart::block_entity_tick` | One lethal tick: the paid-tick rule (40 FE and a 2.0 tesla hit every 20 affordable ticks in the ±2 box; players only with the toggle on) (slice 21). |
 | `use_on` / `use_item` / `tooltip` (item Part) | `CalibratorItem` | Sneak-use a transmitter selects its network key onto the stack, plain use on a receiver saves the key on it, sneak-use air clears (later ticks only), the hover line names the selection (slice 21). |
+| `use_on` / `use_item` / `tooltip` (item Part) | `HandheldItem` | Plain use on a transmitter selects its network key onto the stack (no sneak, upstream's `onItemUseFirst`), sneak-use air clears (later ticks only), the hover line names the selection; the carrier scan/charge rides the transmitter tick (slice 22). |
 | `block_entity_container` (16) | `declare_chest` | The chest's 54 slots, every face reaching every slot as input and output (slice 17). No tanks and no energy buffer are declared (upstream registers the item API alone). |
 | `block_entity_tick` (17) | `ChestPart::block_entity_tick` | One chest tick: size the 54 slots once, then, with auto-extract on, push every pipe-extractable slot's stack into the output neighbour through its item capability (slice 17). |
 | `can_place_item` (v1) | `ChestPart::can_place_item` | The per-slot insert gate upstream's `MIStorage` applies: `pipesInsert` off, or a slot already holding its adjusted capacity, refuses the capability/hopper insert (slice 17). |
@@ -1517,7 +1580,7 @@ creative tab is the entry point.
 | **the tesla controls** (unpowered, mis-shaped, wrong voltage, out of range) | **tested** (slice 16) — in game: an unpowered tower fed nothing over 20 ticks; a tower missing one silver block held its 16,000 FE whole; the MV hatch beside the LV tower read `link mismatching_voltage` and took 0 FE across the powered cycle; the LV receiver 37 blocks past the range read `link no_link` and took 0 FE. Unit-tested (`out_of_range_wrong_tier_and_unpowered_receivers_gain_nothing`, `tesla_check_reads_voltage_first_then_range`) |
 | **the coil, tower, receiver (LV) and hatch (LV/MV/HV/EV) blocks, five windings, polished silver casing** | **tested** (slice 16) — placed, read back (`info` buffers/limits/links) and broken into their own items (26.3 loot); an unmodded game answers `Unknown block type` for all thirteen. Hatch buffers read 192,000 / 768,000 / 6,144,000 / 49,152,000 FE (unit-tested `the_tesla_blocks_declare_their_buffers`) |
 | **tesla linking (calibrator selection)** | **tested** (slice 21, `0.1.20` at `11cd443`) — the slice-16 gate read only the read-only use-event field; the inventory slot behind the hand is writable from the use hooks (slices 19-20), so sneak-use selects the tower's key onto the held calibrator, plain use saves it on the receiver, and the parsed `info` link flips `no_link` to `success` with slice 16's exact FE cycle (tower 16,000 to 0, receiver 0 to 15,360) while the unlinked powered control stays inert. Unit-tested (`tesla_network_keys_name_their_transmitter`, `an_unlinked_receiver_gains_nothing`). The offhand placement link is **not ported** (deferred; `on_block_placed_by` exists, deviation 39) |
-| **handheld + player receivers** | **not ported** (slice 21 gate: expressible — the same slot-write selection, and player charging through `ITEM_ENERGY` inserts — deferred outside this slice's assertion, deviation 39) |
+| **handheld + player receivers** | **tested** (slice 22, `0.1.21` at `11cd443`) — plain use on the copper tower selects its key onto the handheld stack (tower readout then feeds the carrier, `receivers 1` parsed); one tower cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill 0 → 15,360 FE through its `ITEM_ENERGY` capability, the still-unlinked block receiver 0); a cleared selection and an out-of-range carrier (37 blocks past the source) stayed flat under power (drill 0 FE, tower below its fill by drain alone) with no voltage check (an MV tower feeds a carrier — unit-tested). Unit-tested (`the_handheld_receiver_is_the_jars_item`, `a_carriers_inventory_charges_sequentially_not_fairly`, `a_linked_carrier_takes_its_fair_share_of_one_tower_cycle`, `an_unlinked_or_out_of_range_carrier_gains_nothing`, `a_carrier_has_no_voltage_check`). The modslot-contents part is **blocked(no mod-slot contents surface in this package)** (deviation 39) |
 | **interdimensional upgrade** | **blocked(no tower upgrade-slot surface)** — the tower declares an energy buffer only, no container or upgrade slot for the upgrade item (deviation 39) |
 | **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
 | **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The fake-player source, placer exclusion, enchantment-module surcharge and kill advancement are **not ported** (deviation 39) |
@@ -1796,9 +1859,10 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     recipes are not carried (see Content); the creative tab is the entry point.
 
 
-39. **The tesla link is the calibrator's saved key; the handheld family and
-    the upgrade slot stay gated or deferred, and the lethal coil's fake
-    player is not ported** (slice 16, rewritten slice 21): upstream a receiver
+39. **The tesla link is the calibrator's saved key; the handheld carrier is
+    a mobile receiver with no voltage check, its modslot contents and the
+    upgrade slot stay gated, and the lethal coil's fake player is not
+    ported** (slice 16, rewritten slices 21-22): upstream a receiver
     joins exactly one transmitter's network when the calibrator writes that
     transmitter's key onto it (and the handheld receiver selects a network
     onto itself, making its carrier a mobile receiver; a tower upgrade slot
@@ -1809,13 +1873,20 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     hooks, so slice 21 persists the selection there (`ei_tesla_selected`
     custom_data) and saves the key on the receiver. A receiver now feeds only
     from its keyed transmitter (link, then voltage, then range), and a fresh
-    receiver is inert until calibrated. What stays gated or deferred: the
-    handheld and player receivers are expressible by the same routes
-    (selection write-back; transmitter-tick player scan charging `ITEM_ENERGY`
-    stacks) and are deferred outside slice 21's assertion; the offhand
-    placement link is deferred (`on_block_placed_by` exists, unprobed); the
-    interdimensional upgrade is `blocked(no tower upgrade-slot surface)` —
-    the tower declares an energy buffer only. The lethal coil (slice 21)
+    receiver is inert until calibrated. Slice 22 ships the handheld family
+    on the same routes: plain use selects the network onto the held stack,
+    the transmitter tick scans carriers fresh (upstream's player-tick
+    registration), and a carrier feeds with **no voltage check** (its tier
+    accessor throws upstream), link then range, charged sequentially
+    through its armor-main-offhand energy items in the tick's unified fair
+    share. What stays gated or deferred: charging energy items in Curios
+    modslot contents is `blocked(no mod-slot contents surface in this
+    package)` — no Curios slot type is registered here (slice 20's feeder
+    precedent), and body/saddle slots are not carrier slots upstream
+    either; the offhand placement link is deferred (`on_block_placed_by`
+    exists, unprobed); the interdimensional upgrade is
+    `blocked(no tower upgrade-slot surface)` — the tower declares an energy
+    buffer only. The lethal coil (slice 21)
     registers its `tesla` damage type from the content datapack file
     (probed in game) and hurts through `EntityRef::hurt` with no causing
     entity: the fake-player source, the placer exclusion (no placed-by
@@ -2003,11 +2074,10 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
 ## Next slice
 
 The remaining jar families, jar-first from tag `1.16.5-1.21.1` at `f028c60c`:
-the tesla handheld and player receivers (slice 21 gate: expressible by the
-slot-write selection and `ITEM_ENERGY` inserts, deferred — deviation 39),
-then the bending machine and alloy smelter families (deviation 34 — not
-ported at all, their recipes name MI plates this campaign's MI port does
-not register), and the canning machine's generated bucket/canned-food
+the bending machine and alloy smelter families (deviation 34 — not ported
+at all, their recipes name MI plates this campaign's MI port does not
+register; gate first which jar rows, if any, run over materials this
+package registers), and the canning machine's generated bucket/canned-food
 families the coverage table still records as not carried. Behind those, the
 gated parts of shipped families when their gates open: the offhand placement
 link and the interdimensional upgrade (`blocked(no tower upgrade-slot
@@ -2019,14 +2089,32 @@ creative-flight attribute and MI quantum attributes (deviation 42), and
 slice 20's nested feeder extraction, Curios shoulders slot and fuel crafting
 remainder (deviation 43), plus the lethal coil's fake-player source, placer
 exclusion, enchantment-module surcharge and kill advancement (deviation
-39). In-game assertion for the first candidate: select the copper tower on
-the handheld receiver, stand the carrier in its range cube holding a flat
-electric tool, run one tower cycle and assert the tool's parsed FE rises by
-exactly its fair share of 15,360 FE (the tower store parsed spent as slice
-16's cycle), with an unlinked handheld and an out-of-range carrier flat.
+39). In-game assertion for the first candidate: place the bending machine,
+insert one jar-declared input sheet over a material this package registers,
+tick to completion and assert the documented output id and count leaving
+the output slot with the store parsed spent by exactly the recipe's EU
+cost, a wrong-sheet control inert.
 
 ## Changelog
 
+- **0.1.21 (slice 22, pin `11cd443`)**: the tesla handheld receiver and the
+  player receivers. The handheld receiver (`tesla_handheld_receiver`)
+  selects a transmitter's network key onto its stack by plain use (the
+  slot-write route slice 21 proved, no sneak), sneak-use air clears it, and
+  its carrier becomes a mobile receiver of that network in the transmitter
+  tick: no voltage check, link then per-axis range, one unified fair share
+  with the block receivers, and inside the carrier a sequential
+  armor-main-offhand fill through each item's energy capability. Blocked:
+  the modslot (Curios) contents part
+  (`blocked(no mod-slot contents surface in this package)`); the offhand
+  placement link and the interdimensional upgrade stand as deviation 39
+  records; craft recipes not carried (MI components). Proved in game:
+  selection flips the parsed tower readout to feed the carrier, one copper
+  cycle parsed exact (tower 16,000 to 0 paying 640 drain, the carrier's
+  flat drill 0 to 15,360 FE, the unlinked block receiver 0), a cleared
+  selection and an out-of-range carrier flat under power.
+  `SELFTEST=teslahandheld` inverts the carrier cycle (`EXIT:1`); every
+  earlier leg stays green in the same run.
 - **0.1.20 (slice 21, pin `11cd443`)**: the tesla calibrator and the lethal
   coil, and the linking rule slice 16 deferred. The calibrator
   (`tesla_calibrator`) selects a transmitter's network key onto its stack by
@@ -2408,6 +2496,46 @@ top surface put the eye a row above the water cell
 (`e2e-0.1.19-default-red-fill.log`, `…-red-fill2.log`). The leg is
 `--headless`; no screenshot was taken and every claim is a parsed `ctl`
 readout.
+
+### Ladder — 0.1.21 (the tesla handheld and player receivers, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the five handheld/player tests and no implementation | compile failed, exit 101, 17 errors (`TESLA_HANDHELD_RECEIVER_ID`/`TeslaPlayerTarget`/`tesla_player_charge`/`tesla_player_check` absent) (`teslahandheld-0.1.21/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo test --offline` in one forwarded slot lease (fmt fixes applied with a scoped local `cargo fmt`, the slot fmt-apply having run at the campaign root and been redone in the port dir; every compile forwarded with `BUILD_LOCAL` unset) | **219 passed** (was 214), 0 failed, clippy exit 0, fmt-check exit 0 (`teslahandheld-0.1.21/sdk-ladder.log`) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`teslahandheld-0.1.21/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease with `check`/`fits` | **453,504 B**, SHA-256 `5d21bd141bafd58f233a3bb80a7055fa4f4579548c0afcea7788ea569cc49d31`, 538 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`teslahandheld-0.1.21/sdk-build-check.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.21 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 453,504 B (same log) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **53** recipe/loot files, every one in the 26.3 dialect (`teslahandheld-0.1.21/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`teslahandheld-0.1.21/sdk-verify-package.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-750572eec0df` (`teslahandheld-0.1.21/launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.20) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`teslahandheld-0.1.21/e2e-0.1.21-default.log`); the calibrator, lethal, steamfeeder, nano suit, transformer, chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run |
+| counterfactual | `SELFTEST=teslahandheld tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the carrier took the tower's whole 15360 FE fair share into its flat drill, spending the tower store to 0, so the assertion is alive` + `EXIT:1` (`teslahandheld-0.1.21/e2e-0.1.21-selftest-teslahandheld.log`) |
+
+The handheld lines quoted from `e2e-0.1.21-default.log`:
+
+```
+  tower with its carrier selected: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, …, receivers 1, …
+  drill held after the carrier cycle: …:electric_mining_drill held: 15360/98304000 FE (1536 EU), …
+  block receiver after the carrier cycle: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link no_link, transmitter -, …
+  one handheld cycle parsed exact (tower 16000 -> 0, carrier's drill 0 -> 15360 FE)
+  the unlinked carrier stayed flat (drill 0 FE, tower below its 16000 fill by drain alone)
+  the out-of-range carrier stayed flat (drill 0 FE, tower below its 16000 fill by drain alone)
+```
+
+Red legs, all measured before fixing and kept: `e2e-0.1.21-default-red-select.log`
+and `-red-select2.log` — plain and `--sneak` interacts from the spot above
+the tower base did not dispatch the use (fixed with the calibrator's proven
+key-shift-down + interact sequence at the same spot; the `probe-aim.log` and
+`probe-select.log` runs on a coil then showed plain dispatch working on an
+unoccluded block, and `…-red-helper.log` — the poll loop called `tool_fe_of`
+before its definition executed (the cycle itself parsed exact in that log:
+drill 15360, tower spent), fixed by defining the parser beside the tesla
+parsers; `…-red-drain.log` — the drain-only controls asserted the tower's
+remainder after one tick, but the tower pays its drain every tick (fixed to
+drill-flat plus drain-paid). The leg is `--headless`; no screenshot was
+taken; every claim is a parsed `ctl`/`info` readout.
 
 ### Ladder — 0.1.20 (the tesla calibrator and lethal coil, pin `11cd443`)
 

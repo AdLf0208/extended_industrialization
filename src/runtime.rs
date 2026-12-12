@@ -9382,6 +9382,10 @@ pub const TESLA_TOWER_ID: &str = "extended_industrialization:tesla_tower";
 /// The tesla calibrator item (`EIItems.java:92`): sneak-use a transmitter to
 /// select its network key onto the stack, use a receiver to link it.
 pub const TESLA_CALIBRATOR_ID: &str = "extended_industrialization:tesla_calibrator";
+/// The tesla handheld receiver item (`EIItems.java:93`): use it on a
+/// transmitter to select that network onto the stack; its carrier then is a
+/// mobile player receiver of that network (slice 22).
+pub const TESLA_HANDHELD_RECEIVER_ID: &str = "extended_industrialization:tesla_handheld_receiver";
 /// The tower's polished-silver casing block (the shape's `T` positions,
 /// `TeslaTowerShapes`).
 pub const POLISHED_SILVER_ID: &str = "extended_industrialization:polished_silver_machine_casing";
@@ -9826,6 +9830,59 @@ pub struct TeslaRxTarget {
     pub linked: bool,
 }
 
+/// One player receiver a transmitter's tick can see (slice 22): a carrier
+/// whose handheld receiver names this transmitter. Upstream
+/// `PlayerTeslaReceiver` is mobile and has **no voltage check** (its
+/// `getCableTier` throws; the default `TeslaReceiver.checkReceiveFrom` has
+/// no tier term), so there is no tier here — only the link and the per-axis
+/// range test. `room_fe` is the total room of the carrier's inventory
+/// energy items (upstream's `receiveEnergy(max, simulate)`), which is what
+/// the transmitter's fair share sorts by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeslaPlayerTarget {
+    /// The carrier's block position.
+    pub pos: [i32; 3],
+    /// Free FE across the carrier's chargeable inventory items.
+    pub room_fe: i32,
+    /// Whether a handheld the carrier holds names this transmitter.
+    pub linked: bool,
+}
+
+/// Whether a player receiver may take energy from a transmitter
+/// (`TeslaReceiver.checkReceiveFrom` as `PlayerTeslaReceiver` inherits it:
+/// link first, then the per-axis range — never voltage).
+#[must_use]
+pub fn tesla_player_check(
+    linked: bool,
+    tx_source: [i32; 3],
+    rx_pos: [i32; 3],
+    tx_range: i32,
+) -> TeslaReceiverState {
+    if !linked {
+        TeslaReceiverState::NoLink
+    } else if tesla_in_range(tx_source, rx_pos, tx_range) {
+        TeslaReceiverState::Success
+    } else {
+        TeslaReceiverState::TooFar
+    }
+}
+
+/// How a carrier's inventory takes `amount` FE (`ChargeInventoryHelper.
+/// charge` upstream): **sequentially** in the order the rooms are given
+/// (armor, then main inventory, then offhand) — each item takes up to what
+/// is left, clamped by its own room. Answers the FE each room took.
+#[must_use]
+pub fn tesla_player_charge(rooms: &[i32], amount: i32) -> Vec<i32> {
+    let mut remaining = amount.max(0);
+    let mut taken = Vec::with_capacity(rooms.len());
+    for room in rooms {
+        let got = remaining.min((*room).max(0));
+        taken.push(got);
+        remaining -= got;
+    }
+    taken
+}
+
 /// What the glue hands a transmitter tick: every receiver in the scan cube
 /// (the runtime filters by tier and range) and the insert that actually
 /// lands FE through a receiver's declared energy capability.
@@ -9834,6 +9891,16 @@ pub trait TeslaPorts {
     fn receivers(&mut self) -> Vec<TeslaRxTarget>;
     /// Insert up to `amount` FE at `pos`, answering what landed.
     fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32;
+    /// The player receivers in reach of the scan (slice 22); empty for a
+    /// ports view with no player scan.
+    fn player_receivers(&mut self) -> Vec<TeslaPlayerTarget> {
+        Vec::new()
+    }
+    /// Charge a carrier's inventory items sequentially with up to `amount`
+    /// FE, answering what landed.
+    fn receive_player(&mut self, _pos: [i32; 3], _amount: i32) -> i32 {
+        0
+    }
 }
 
 /// What one transmitter tick did.
@@ -9920,7 +9987,30 @@ impl TeslaTransmitter {
                 receivers: 0,
             };
         }
-        let mut targets: Vec<TeslaRxTarget> = ports
+        // One fair-share pass over block receivers and player receivers
+        // alike (upstream `TeslaNetwork.receive` buckets by priority — all
+        // zero here — then `distributeLong` over every receiver): block
+        // receivers must match voltage, player receivers have no tier.
+        enum Target {
+            Block(TeslaRxTarget),
+            Player(TeslaPlayerTarget),
+        }
+        impl Target {
+            fn pos(&self) -> [i32; 3] {
+                match self {
+                    Self::Block(target) => target.pos,
+                    Self::Player(target) => target.pos,
+                }
+            }
+
+            fn room_fe(&self) -> i32 {
+                match self {
+                    Self::Block(target) => target.room_fe,
+                    Self::Player(target) => target.room_fe,
+                }
+            }
+        }
+        let mut targets: Vec<Target> = ports
             .receivers()
             .into_iter()
             .filter(|target| {
@@ -9929,15 +10019,31 @@ impl TeslaTransmitter {
                     && target.room_fe > 0
                     && tesla_in_range(self.source, target.pos, self.range)
             })
+            .map(Target::Block)
             .collect();
-        targets.sort_by_key(|target| (target.room_fe, target.pos));
+        targets.extend(
+            ports
+                .player_receivers()
+                .into_iter()
+                .filter(|target| {
+                    target.room_fe > 0
+                        && tesla_player_check(target.linked, self.source, target.pos, self.range)
+                            .is_success()
+                })
+                .map(Target::Player),
+        );
+        targets.sort_by_key(|target| (target.room_fe(), target.pos()));
         let mut remaining = self.transfer_fe.min(self.energy_fe).max(0);
         let total = remaining;
         let mut fed = 0;
         for (index, target) in targets.iter().enumerate() {
             let left = targets.len() - index;
             let share = remaining / i32::try_from(left).unwrap_or(1);
-            let got = ports.receive(target.pos, share.min(target.room_fe)).max(0);
+            let want = share.min(target.room_fe());
+            let got = match target {
+                Target::Block(_) => ports.receive(target.pos(), want).max(0),
+                Target::Player(_) => ports.receive_player(target.pos(), want).max(0),
+            };
             remaining -= got;
             self.energy_fe -= got;
             if got > 0 {
@@ -15582,6 +15688,147 @@ mod tests {
         assert_eq!(tick.transmitted_fe, 100);
         assert_eq!(bench.received, vec![([1, 100, 0], 30), ([2, 100, 0], 70)]);
         assert_eq!(tx.energy_fe, 900);
+    }
+
+    // -- the tesla handheld + player receivers (slice 22) -------------------
+    // Upstream (FINDINGS slice 16/22): holding a selected handheld makes its
+    // carrier a mobile receiver (PlayerTeslaReceiver) with NO voltage check;
+    // a transmitter's fair share reaches it like any receiver, and inside the
+    // carrier ChargeInventoryHelper fills inventory energy items sequentially
+    // (armor, main, offhand), not fairly.
+
+    struct TeslaPlayerBench {
+        players: Vec<TeslaPlayerTarget>,
+        received: Vec<([i32; 3], i32)>,
+    }
+
+    impl TeslaPorts for TeslaPlayerBench {
+        fn receivers(&mut self) -> Vec<TeslaRxTarget> {
+            Vec::new()
+        }
+
+        fn receive(&mut self, _pos: [i32; 3], _amount: i32) -> i32 {
+            0
+        }
+
+        fn player_receivers(&mut self) -> Vec<TeslaPlayerTarget> {
+            self.players.clone()
+        }
+
+        fn receive_player(&mut self, pos: [i32; 3], amount: i32) -> i32 {
+            let room = self
+                .players
+                .iter()
+                .find(|target| target.pos == pos)
+                .map_or(0, |target| target.room_fe);
+            let got = amount.min(room).max(0);
+            self.received.push((pos, got));
+            got
+        }
+    }
+
+    #[test]
+    fn the_handheld_receiver_is_the_jars_item() {
+        assert_eq!(
+            TESLA_HANDHELD_RECEIVER_ID,
+            "extended_industrialization:tesla_handheld_receiver"
+        );
+    }
+
+    #[test]
+    fn a_carriers_inventory_charges_sequentially_not_fairly() {
+        // ChargeInventoryHelper.charge: each stack in order takes up to what
+        // is left (armor room 100 first, then main 50, then offhand 30).
+        assert_eq!(tesla_player_charge(&[100, 50, 30], 120), vec![100, 20, 0]);
+        assert_eq!(
+            tesla_player_charge(&[100, 50, 30], 10_000),
+            vec![100, 50, 30]
+        );
+        assert_eq!(tesla_player_charge(&[100, 50, 30], 0), vec![0, 0, 0]);
+        assert_eq!(tesla_player_charge(&[100, 50, 30], -5), vec![0, 0, 0]);
+        assert_eq!(tesla_player_charge(&[], 120), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn a_linked_carrier_takes_its_fair_share_of_one_tower_cycle() {
+        // Copper tower, sole receiver is the carrier in range: drain 640 FE,
+        // then the whole 15,360 FE transfer limit reaches the carrier.
+        let mut bench = TeslaPlayerBench {
+            players: vec![TeslaPlayerTarget {
+                pos: [90, 101, 23],
+                room_fe: 98_304_000,
+                linked: true,
+            }],
+            received: Vec::new(),
+        };
+        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(tick.drained_fe, 640);
+        assert_eq!(tick.transmitted_fe, 15_360);
+        assert_eq!(tower.energy_fe, 0);
+        assert_eq!(bench.received, vec![([90, 101, 23], 15_360)]);
+    }
+
+    #[test]
+    fn an_unlinked_or_out_of_range_carrier_gains_nothing() {
+        for player in [
+            TeslaPlayerTarget {
+                pos: [90, 101, 23],
+                room_fe: 98_304_000,
+                linked: false,
+            },
+            TeslaPlayerTarget {
+                pos: [90, 101, 90],
+                room_fe: 98_304_000,
+                linked: true,
+            },
+        ] {
+            let mut bench = TeslaPlayerBench {
+                players: vec![player],
+                received: Vec::new(),
+            };
+            let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+            let tick = tower.tick(&mut bench);
+            assert_eq!(
+                tick.drained_fe, 640,
+                "upstream pays the passive drain first"
+            );
+            assert_eq!(tick.transmitted_fe, 0);
+            assert_eq!(tower.energy_fe, 16_000 - 640);
+            assert!(bench.received.iter().all(|(_, got)| *got == 0));
+        }
+    }
+
+    #[test]
+    fn a_carrier_has_no_voltage_check() {
+        // PlayerTeslaReceiver.getCableTier throws upstream; the default
+        // checkReceiveFrom has no tier term, so an MV tower feeds a carrier.
+        let mut bench = TeslaPlayerBench {
+            players: vec![TeslaPlayerTarget {
+                pos: [90, 101, 23],
+                room_fe: 98_304_000,
+                linked: true,
+            }],
+            received: Vec::new(),
+        };
+        let mut tower = tesla_tower_tx([90, 114, 23], 1, 100_000).expect("electrum tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(tick.drained_fe, 2_560);
+        assert_eq!(tick.transmitted_fe, 61_440);
+        assert_eq!(bench.received, vec![([90, 101, 23], 61_440)]);
+        // The player check itself: link first, then per-axis range.
+        assert_eq!(
+            tesla_player_check(false, [0, 0, 0], [1, 0, 0], 32),
+            TeslaReceiverState::NoLink
+        );
+        assert_eq!(
+            tesla_player_check(true, [0, 0, 0], [33, 0, 0], 32),
+            TeslaReceiverState::TooFar
+        );
+        assert_eq!(
+            tesla_player_check(true, [0, 0, 0], [32, 32, 32], 32),
+            TeslaReceiverState::Success
+        );
     }
 
     #[test]

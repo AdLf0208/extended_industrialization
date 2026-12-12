@@ -651,3 +651,28 @@ parsed `info` link to `success` with slice 16's exact FE cycles (tower 16,000 �
 0 → 15,360; coil fair shares), the lethal cow falls 10.0 → 8.0 → 6.0 at exactly 40 FE a hit
 with unpowered and out-of-box controls untouched, and the player keeps 20.0 with the toggle
 off and drops to 18.0 with it on.
+
+## Slice 22 — the tesla handheld receiver and player receivers (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Gate-first re-derivation of slice 21's deferred handheld verdict, read against the tag source
+plus the tesseract library it delegates to (`ChargeInventoryHelper.java`, `TransferHelper.java`
+in `Swedz/tesseract-neoforge`, analysis only; full census in
+`teslahandheld-0.1.21/census.log`):
+
+| Part | Upstream (tag `1.16.5-1.21.1`) | Gate at `11cd443` |
+|---|---|---|
+| handheld selection | `tesla_handheld_receiver` (`EIItems.java:93`, stacksTo 1, no energy capability): **plain** use on a transmitter selects its key onto the held stack (`onItemUseFirst`, no sneak — `TeslaHandheldReceiverItem.java:29-62`); sneak-use air clears (`:64-73`) | **expressible** — slice 21's slot write-back route (`hand_place`/`set_held_stack`, `custom_data ei_tesla_selected`); the trigger differs from the calibrator's sneak-select. Same-click clear guarded by `ei_tesla_selected_at` |
+| carrier = player receiver | the player tick scans armor+main+offhand+modslot stacks and registers one `PlayerTeslaReceiver` per distinct selected key (`TeslaNetworkReceiversPlayerMixin.java` tick TAIL; `PlayerTeslaReceiver.java:24-47`) | **expressible** — the transmitter tick scans fresh (slice-16 discipline): `host.players().server_players()` + `PlayerRef::inventory_slots` + entity position floor; linked when a carried handheld names the tick's network |
+| voltage | **none**: `PlayerTeslaReceiver.getCableTier()` throws; it inherits `TeslaReceiver.checkReceiveFrom` (dimension, then per-axis range) with no tier term — the tier compare lives only in `TeslaReceiverComponent` for block receivers | **expressible by omission** — player targets bypass the tick's tier filter (`tesla_player_check`: link → range) |
+| range/dimension | `TeslaNetwork.receive` cleans mobile receivers failing `checkReceiveFrom` at receive time (`cleanBucket`); `TeslaNetwork.update` admits mobile receivers on transmitter-loaded alone | **expressible** — same-level player scan (dimension by construction) + per-axis cube from the transmitter source, applied in the tick filter |
+| carrier inventory charge | `ChargeInventoryHelper.charge(items, maxReceive)`: **sequential** fill in armor → main → offhand → modslot order, each stack up to what remains (`tesseract ChargeInventoryHelper.java:22-36`) — no fair split inside one carrier | **expressible** — `ItemPlace::PlayerSlot` (0..35 main, 100..103 armor, -106 offhand at the pin) + `ITEM_ENERGY` inserts in transactions (the `toolcharge` route); the pure rule is unit-tested (`tesla_player_charge`) |
+| cross-receiver fair share | `TeslaNetwork.receive`: priority buckets (mobile = 0), then `TransferHelper.distributeLong` — shuffle, simulate each receiver's `receiveEnergy(max)`, sort ascending by simulated amount, each takes `remaining / remaining-targets` | **expressible** — the runtime tick unifies block and player targets in that order (room = buffer room / total inventory room); shuffle not ported (slice 16's recorded order) |
+| modslot contents | carried energy items in EIModSlot (Curios shoulders) contents charge too (`PlayerTeslaReceiver.java:40`; the mixin scans them for handhelds) | **`blocked(no mod-slot contents surface in this package)`** — no Curios slot type is registered here (slice 20 feeder precedent); armor/main/offhand charge |
+
+Implemented: the handheld item (selection Part, tooltip) and player receivers in the
+transmitter tick (scan, clean-by-range, unified fair share, sequential inventory charge),
+with the readout's fed count including carriers. Proved in game (slice 22 ladder in
+`notes.md`): plain-use selection makes the tower readout feed the carrier; one copper-tower
+cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill
+0 → 15,360 FE, the still-unlinked block receiver 0); a cleared selection and an out-of-range
+carrier stay flat under power (drill 0, tower drain-only).

@@ -361,6 +361,9 @@ chainer_fail_of() { sed -nE 's/.*fail ([^,]+),.*/\1/p' <<<"$1"; }
 tesla_link_of() { sed -nE 's/.*link ([a-z_]+),.*/\1/p' <<<"$1"; }
 # tesla_receivers_of LINE: how many receivers a transmitter would feed now.
 tesla_receivers_of() { sed -nE 's/.*receivers ([0-9]+),.*/\1/p' <<<"$1"; }
+# tool_fe_of LINE: the FE a held electric tool's readout carries (also defined
+# at the nano-suit phase; the tesla handheld phase parses it earlier).
+tool_fe_of() { sed -nE 's/.*held: ([0-9]+)\/.*/\1/p' <<<"$1"; }
 # chest_filled_of LINE: how many of the chest's 54 slots hold something.
 chest_filled_of() { sed -nE 's/.*filled ([0-9]+)\/54.*/\1/p' <<<"$1"; }
 # chest_output_of LINE: the chest's configured output face word.
@@ -2961,6 +2964,154 @@ echo "  receiver after the powered unlinked wait: $rline"
 [ "$(energy_of "$rline")" = 0 ] || fail "the powered tower fed its unlinked receiver: $rline"
 [ "$(tesla_link_of "$rline")" = no_link ] || fail "the unlinked receiver's link changed under power: $rline"
 echo "  the unlinked control stayed inert under power (receiver 0 FE, link no_link)"
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+# Handheld + player receiver (slice 22, TeslaHandheldReceiverItem /
+# PlayerTeslaReceiver): plain use on the tower selects its network onto the
+# handheld stack (no sneak, upstream's onItemUseFirst) and the carrier
+# becomes a mobile receiver with no voltage check, charging its inventory
+# energy items sequentially. The tower's block receiver is still unlinked,
+# so the carrier is the tower's only receiver this cycle: its flat drill
+# takes the whole 15,360 FE fair share (the tower store parsed spent).
+# A cleared selection and an out-of-range carrier stay flat (drain only).
+echo "== the tesla handheld receiver: the carrier's flat drill takes one tower cycle =="
+ctl command "clear @s" >/dev/null
+ctl command "give @s extended_industrialization:tesla_handheld_receiver" >/dev/null
+ctl command "give @s extended_industrialization:electric_mining_drill" >/dev/null
+ctl wait 6
+HAND_N=$(ctl inventory | jq -r '.counts["extended_industrialization:tesla_handheld_receiver"] // 0')
+echo "  handheld receiver in inventory: $HAND_N"
+[ "$HAND_N" = 1 ] || fail "the tesla handheld receiver did not give: $HAND_N"
+ctl select extended_industrialization:tesla_handheld_receiver >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 90 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+ctl wait 6
+echo "  handheld messages after selecting on the tower: $(ctl messages 10 | jq -r '.chat[]' | grep -F 'Tesla handheld' | head -2)"
+line=$(info 90 100 20)
+echo "  tower with its carrier selected: $line"
+[ "$(tesla_receivers_of "$line")" = 1 ] || fail "selecting on the handheld did not make the carrier a receiver of the tower: $line"
+# The carrier stands inside the source cube (source 90,114,23, range 32)
+# holding the flat drill; the handheld rides in the inventory behind it.
+ctl command "tp @s 90.5 101 23.5" >/dev/null
+ctl wait 6
+ctl select extended_industrialization:electric_mining_drill >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 0"
+REPLY=$(wait_chat "Tool energy set to 0 FE.")
+echo "  toolcharge flat: $REPLY"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+HAND_DONE=0
+for _ in $(seq 1 30); do
+    say "extended_industrialization tool"
+    TLINE=$(wait_chat "electric_mining_drill held:")
+    if [ "$(tool_fe_of "$TLINE")" = 15360 ]; then
+        HAND_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+line=$(info 90 100 20)
+echo "  tower after the carrier cycle: $line"
+echo "  drill held after the carrier cycle: $TLINE"
+if [ "$SELFTEST" = teslahandheld ]; then
+    [ "$HAND_DONE" = 0 ] \
+        || fail "SELFTEST: the carrier took the tower's whole 15360 FE fair share into its flat drill, spending the tower store to 0, so the assertion is alive"
+fi
+[ "$HAND_DONE" = 1 ] || fail "the carrier's flat drill did not take the tower's 15360 FE cycle: $TLINE"
+[ "$(energy_of "$line")" = 0 ] || fail "the tower's fill did not spend to 0 behind the carrier (640 drain + 15360 sent): $line"
+rline=$(info 90 100 34)
+echo "  block receiver after the carrier cycle: $rline"
+[ "$(energy_of "$rline")" = 0 ] || fail "the still-unlinked block receiver took FE from the carrier's cycle: $rline"
+echo "  one handheld cycle parsed exact (tower 16000 -> 0, carrier's drill 0 -> 15360 FE)"
+# Unlinked control: sneak-use air on the handheld clears the selection; a
+# powered tower then pays only its 640 FE drain and the drill stays flat.
+ctl select extended_industrialization:tesla_handheld_receiver >/dev/null
+ctl wait 4
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+echo "  handheld messages after clearing: $(ctl messages 10 | jq -r '.chat[]' | grep -F 'Tesla handheld' | head -2)"
+line=$(info 90 100 20)
+echo "  tower after the clear: $line"
+[ "$(tesla_receivers_of "$line")" = 0 ] || fail "the cleared handheld still names the carrier a receiver: $line"
+ctl select extended_industrialization:electric_mining_drill >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 0"
+REPLY=$(wait_chat "Tool energy set to 0 FE.")
+echo "  toolcharge flat: $REPLY"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+say "extended_industrialization tool"
+TLINE=$(wait_chat "electric_mining_drill held: 0/98304000 FE")
+echo "  drill held after the unlinked wait: $TLINE"
+[ "$(tool_fe_of "$TLINE")" = 0 ] || fail "the unlinked carrier's drill charged under power: $TLINE"
+line=$(info 90 100 20)
+echo "  tower after the unlinked wait: $line"
+[ "$(energy_of "$line")" -lt 16000 ] || fail "the tower did not pay its 640 FE drain behind the unlinked carrier: $line"
+echo "  the unlinked carrier stayed flat (drill 0 FE, tower below its 16000 fill by drain alone)"
+# Out-of-range control: re-select on the tower, then stand the carrier past
+# the range cube (source 90,114,23, range 32; z=60 is 37 past the source).
+ctl select extended_industrialization:tesla_handheld_receiver >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 90 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+ctl wait 6
+ctl command "tp @s 90.5 101 60.5" >/dev/null
+ctl wait 6
+ctl select extended_industrialization:electric_mining_drill >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 0"
+REPLY=$(wait_chat "Tool energy set to 0 FE.")
+echo "  toolcharge flat: $REPLY"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+say "extended_industrialization tool"
+TLINE=$(wait_chat "electric_mining_drill held: 0/98304000 FE")
+echo "  drill held after the out-of-range wait: $TLINE"
+[ "$(tool_fe_of "$TLINE")" = 0 ] || fail "the out-of-range carrier's drill charged under power: $TLINE"
+line=$(info 90 100 20)
+echo "  tower after the out-of-range wait: $line"
+[ "$(energy_of "$line")" -lt 16000 ] || fail "the tower did not pay its 640 FE drain behind the out-of-range carrier: $line"
+[ "$(tesla_receivers_of "$line")" = 0 ] || fail "the out-of-range carrier still counts as a fed receiver: $line"
+echo "  the out-of-range carrier stayed flat (drill 0 FE, tower below its 16000 fill by drain alone)"
+# Cleanup: clear the selection again and flatten the drill and the tower,
+# so the calibrator legs below run with the carrier inert.
+ctl select extended_industrialization:tesla_handheld_receiver >/dev/null
+ctl wait 4
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+ctl select extended_industrialization:electric_mining_drill >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 0"
+REPLY=$(wait_chat "Tool energy set to 0 FE.")
+echo "  toolcharge flat: $REPLY"
 say "extended_industrialization energy 0 90 100 20"
 REPLY=$(wait_chat "Energy set to 0 FE.")
 echo "  energy: $REPLY"

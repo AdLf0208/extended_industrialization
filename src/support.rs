@@ -42,17 +42,18 @@ use crate::runtime::{
     STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT,
     SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw, SteamExtractor, SteamExtractorPorts,
     SteamWasteCollector, SteamWastePorts, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID,
-    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
-    TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID,
-    TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode,
-    ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier,
-    Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id,
-    beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan,
-    chest_extractable_slots, chest_face_offset, composter_recipe_id, farmer_can_plant,
-    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed,
-    flattened_id, hive_pos, panel, recipe, steam_break_speed, stripped_id, suit_has_energy,
-    suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_network_key,
-    tesla_parse_network_key, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
+    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS,
+    TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE,
+    TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget, TeslaPorts, TeslaReceiverState,
+    TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode, ToolSpec, TransformerConfig,
+    TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
+    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
+    beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan, chest_extractable_slots,
+    chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
+    farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id, hive_pos, panel, recipe,
+    steam_break_speed, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
+    tesla_coil, tesla_network_key, tesla_parse_network_key, tesla_player_charge,
+    tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
     tesla_tower_tx, tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge,
     tool_mode_enchantments, tool_mode_next, tool_of, transformer_capacity_fe_i32,
     transformer_neighbour_tier, transformer_tier_from_word, waste_area,
@@ -148,6 +149,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     declare_electric(r);
     declare_steamfeeder(r);
     declare_calibrator(r);
+    declare_handheld(r);
 }
 
 /// Declare the electric tools and nano suit pieces (slice 19): one item Part
@@ -4125,6 +4127,149 @@ fn tesla_receivers_at(
     targets
 }
 
+/// The `ItemPlace` of a vanilla inventory slot number (`inventory_slots`:
+/// 0..35 main, 36..39 armor feet..head, 40 offhand) in `ItemPlace` numbers
+/// (pin `native_item_places`: 0..35 main, 100..103 armor, -106 offhand).
+/// Body/saddle slots (41/42) are not carrier slots upstream and answer None.
+fn tesla_place_of(uuid: u128, vanilla_slot: u32) -> Option<ItemPlace> {
+    let slot = match vanilla_slot {
+        0..=35 => i32::try_from(vanilla_slot).ok()?,
+        36..=39 => 100 + i32::try_from(vanilla_slot - 36).ok()?,
+        40 => -106,
+        _ => return None,
+    };
+    Some(ItemPlace::PlayerSlot { player: uuid, slot })
+}
+
+/// A carrier's chargeable inventory slots in upstream's charge order
+/// (`PlayerTeslaReceiver.receiveEnergy`: armor, main inventory, offhand):
+/// the vanilla numbers `inventory_slots` answers, reordered.
+fn tesla_chargeable_slots(slots: &[(u32, ItemStack)]) -> Vec<u32> {
+    let present = |want: u32| slots.iter().any(|(slot, _)| *slot == want);
+    let mut ordered: Vec<u32> = (36..40).filter(|slot| present(*slot)).collect();
+    ordered.extend((0..36).filter(|slot| present(*slot)));
+    if present(40) {
+        ordered.push(40);
+    }
+    ordered
+}
+
+/// The FE room of the energy buffer at `place` (0 with no buffer).
+fn tesla_place_room(host: &mut dyn ServerHost, place: &ItemPlace) -> i32 {
+    let Some(energy) = place.capability(host, &mod_api::ITEM_ENERGY) else {
+        return 0;
+    };
+    let room = i64::from(energy.capacity(host)) - i64::from(energy.amount(host));
+    i32::try_from(room.max(0)).unwrap_or(i32::MAX)
+}
+
+/// The player receivers of the level in place (slice 22): every online
+/// player of this level, at its block position, linked when a handheld
+/// receiver it carries names `network`, with the room of its chargeable
+/// inventory items. Upstream registers these from the player tick; here
+/// the transmitter tick scans fresh, as it scans receiver blocks.
+fn tesla_players_at(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    network: &str,
+) -> Vec<TeslaPlayerTarget> {
+    let mut targets = Vec::new();
+    for player in host.players().server_players() {
+        let base: &dyn Host = &*host;
+        if player.level(base) != Some(level) {
+            continue;
+        }
+        let Some(at) = player.entity().position(base) else {
+            continue;
+        };
+        let pos = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        let Some(slots) = player.inventory_slots(base) else {
+            continue;
+        };
+        let linked = slots.iter().any(|(_, stack)| {
+            stack.item().id(base) == TESLA_HANDHELD_RECEIVER_ID
+                && tesla_selected_of(stack).as_deref() == Some(network)
+        });
+        let uuid = player.uuid();
+        let mut room_fe = 0;
+        for slot in tesla_chargeable_slots(&slots) {
+            if let Some(place) = tesla_place_of(uuid, slot) {
+                room_fe += tesla_place_room(&mut *host, &place);
+            }
+        }
+        targets.push(TeslaPlayerTarget {
+            pos,
+            room_fe,
+            linked,
+        });
+    }
+    targets
+}
+
+/// Charge the carrier standing at `pos` in this level, sequentially in
+/// upstream's armor-main-offhand order through each item's `ITEM_ENERGY`
+/// capability (the `toolcharge` route generalized to any slot), answering
+/// what landed.
+fn tesla_receive_player(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    amount: i32,
+) -> i32 {
+    if amount <= 0 {
+        return 0;
+    }
+    let base: &dyn Host = &*host;
+    let Some(player) = host.players().server_players().into_iter().find(|player| {
+        player.level(base) == Some(level)
+            && player.entity().position(base).is_some_and(|at| {
+                [
+                    at[0].floor() as i32,
+                    at[1].floor() as i32,
+                    at[2].floor() as i32,
+                ] == pos
+            })
+    }) else {
+        return 0;
+    };
+    let Some(slots) = player.inventory_slots(base) else {
+        return 0;
+    };
+    let uuid = player.uuid();
+    let places: Vec<ItemPlace> = tesla_chargeable_slots(&slots)
+        .iter()
+        .filter_map(|slot| tesla_place_of(uuid, *slot))
+        .collect();
+    let mut rooms: Vec<i32> = Vec::with_capacity(places.len());
+    for place in &places {
+        rooms.push(tesla_place_room(&mut *host, place));
+    }
+    let mut landed = 0;
+    for (place, want) in places.iter().zip(tesla_player_charge(&rooms, amount)) {
+        if want <= 0 {
+            continue;
+        }
+        let Some(energy) = place.capability(&mut *host, &mod_api::ITEM_ENERGY) else {
+            continue;
+        };
+        let got = host
+            .transaction(|host, tx| {
+                Ok::<u32, std::convert::Infallible>(energy.insert(
+                    host,
+                    tx,
+                    u32::try_from(want).unwrap_or(u32::MAX),
+                ))
+            })
+            .unwrap_or(0);
+        landed += i32::try_from(got).unwrap_or(i32::MAX);
+    }
+    landed
+}
+
 /// A transmitter tick's view: the receivers in its source cube and the
 /// capability insert that actually lands FE in each.
 struct TeslaView<'a> {
@@ -4159,6 +4304,14 @@ impl TeslaPorts for TeslaView<'_> {
             .transaction(|host, tx| Ok::<u32, ()>(battery.insert(host, tx, want)))
             .unwrap_or(0);
         i32::try_from(got).unwrap_or(i32::MAX)
+    }
+
+    fn player_receivers(&mut self) -> Vec<TeslaPlayerTarget> {
+        tesla_players_at(self.host, self.level, &self.network)
+    }
+
+    fn receive_player(&mut self, pos: [i32; 3], amount: i32) -> i32 {
+        tesla_receive_player(self.host, self.level, pos, amount)
     }
 }
 
@@ -4433,6 +4586,14 @@ fn declare_calibrator(r: &mut dyn Registrar) {
     r.item_part(key, CalibratorItem);
 }
 
+/// Declare the tesla handheld receiver: its item Part only (upstream
+/// registers no energy capability for it either; the selection lives on
+/// the stack and its carrier becomes the receiver — slice 22).
+fn declare_handheld(r: &mut dyn Registrar) {
+    let key = r.item_key(TESLA_HANDHELD_RECEIVER_ID);
+    r.item_part(key, HandheldItem);
+}
+
 /// The network key selected on a calibrator stack, if any.
 fn tesla_selected_of(stack: &ItemStack) -> Option<String> {
     match item_data_of(stack).get(&TESLA_SELECTED_KEY.into()) {
@@ -4554,6 +4715,85 @@ impl ItemPart for CalibratorItem {
         let _ = server
             .commands()
             .feedback(Text::literal("Tesla calibrator selection cleared."));
+        Some(InteractionResult::Success)
+    }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+        if let Some(key) = tesla_selected_of(event.stack) {
+            event.lines.push((
+                Text::literal(format!("Selected network: {key}")),
+                0xFFFFFF55,
+            ));
+        }
+        let _ = host;
+    }
+}
+
+/// The tesla handheld receiver's Part (`TeslaHandheldReceiverItem.java:
+/// 29-62`): plain use on a transmitter (coil or tower — upstream's
+/// `onItemUseFirst`, no sneak) selects that network's key onto the held
+/// stack through its inventory slot, making the carrier a mobile receiver
+/// of that network; sneak-use air clears it (with the calibrator's
+/// same-tick guard, since one click reaches both use hooks here). The
+/// carrier scan and charge live in the transmitter tick
+/// ([`tesla_players_at`]), upstream's player-tick registration taken fresh.
+struct HandheldItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for HandheldItem {
+    fn use_on(&self, host: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        let player = server.player(event.player)?;
+        let level = player.level(&*server)?;
+        let base: &dyn Host = &*server;
+        let block = level.block(base, event.pos)?.id(base);
+        if block != TESLA_COIL_ID && block != TESLA_TOWER_ID {
+            return None;
+        }
+        let key = tesla_network_key(&level_dimension_id(base, level), event.pos);
+        let at = i32::try_from(level.game_time(base).unwrap_or(0)).unwrap_or(i32::MAX);
+        let place = hand_place(player, event.hand);
+        let mut stack = place.stack(&mut *server)?;
+        write_tesla_selected(&mut stack, Some((&key, at)));
+        set_held_stack(server, player, event.hand, stack);
+        let _ = server.commands().feedback(Text::literal(format!(
+            "Tesla handheld receiver selected network {key}."
+        )));
+        Some(InteractionResult::Success)
+    }
+
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        let player = server.player(event.player)?;
+        let sneak = player.entity().is_shift_key_down(&*server).unwrap_or(false);
+        if !sneak {
+            return None;
+        }
+        let place = hand_place(player, event.hand);
+        let mut stack = place.stack(&mut *server)?;
+        // The same click that selected on a transmitter also reaches this
+        // hook at this pin; upstream's consuming select means a genuine
+        // sneak-use-air clear is a later tick's click.
+        let now = player
+            .level(&*server)
+            .and_then(|level| level.game_time(&*server))
+            .unwrap_or(0);
+        if i64::from(tesla_selected_at_of(&stack)) >= now {
+            return Some(InteractionResult::Success);
+        }
+        write_tesla_selected(&mut stack, None);
+        set_held_stack(server, player, event.hand, stack);
+        let _ = server
+            .commands()
+            .feedback(Text::literal("Tesla handheld receiver selection cleared."));
         Some(InteractionResult::Success)
     }
 
@@ -5461,8 +5701,9 @@ fn tesla_receiver_at(
 }
 
 /// How many receivers a transmitter at `source` with `tier` and `range`
-/// would feed this tick (linked to its network, same tier, in range), for
-/// the readout.
+/// would feed this tick (linked to its network, same tier for blocks, in
+/// range), for the readout. Player receivers count too (slice 22): linked,
+/// in range, any tier — upstream's mobile receivers are network receivers.
 fn tesla_fed_count(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
@@ -5471,10 +5712,15 @@ fn tesla_fed_count(
     range: i32,
     network: &str,
 ) -> usize {
-    tesla_receivers_at(host, level, source, range, network)
+    let blocks = tesla_receivers_at(host, level, source, range, network)
         .iter()
         .filter(|target| target.linked && target.tier == tier)
-        .count()
+        .count();
+    let players = tesla_players_at(host, level, network)
+        .iter()
+        .filter(|target| tesla_player_check(target.linked, source, target.pos, range).is_success())
+        .count();
+    blocks + players
 }
 
 /// A tesla coil's info line: its buffer, tier, range, drain and transfer,

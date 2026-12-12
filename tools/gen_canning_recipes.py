@@ -10,8 +10,12 @@ bucket fill/empty rows for every unique fluid source (1000 mB, 2 EU x 100). At
 `minecraft:use_remainder` components in the prepared resources' items.json, and
 the vanilla fluid registry in registries.json. One further row is EI's own
 mulch (upstream food, EIItems.java:100, nutrition 2; the item this package
-registers). EI's own fluids have no bucket item registered here, so their bucket
-rows are blocked (see notes.md). `--check` verifies the section without writing.
+registers). EI's own honey bucket pair is carried too: the honey fluid is
+registered as a world fluid with its bucket item (`extended_industrialization:
+honey_bucket`, slice 25; upstream `EIFluids.java:44-47`), so its fill/empty
+rows generate like the vanilla pairs. The other EI fluids' bucket rows stay
+deferred (see notes.md, deviation 44). `--check` verifies the section without
+writing.
 """
 from __future__ import annotations
 
@@ -32,6 +36,12 @@ BLACKLIST = {"extended_industrialization:canned_food", "minecraft:ominous_bottle
 
 # EI's own food this package registers (EIItems.java:100: nutrition 2, no remainder).
 EXTRA_FOODS = [("extended_industrialization:mulch", 2, None)]
+
+# EI fluids this package registers with a bucket item (slice 25: honey is a
+# world fluid here, so the pin brings `extended_industrialization:honey_bucket`;
+# upstream EIFluids.java:44-47 registers the same bucket). Their fill/empty
+# rows generate exactly like the vanilla pairs.
+EXTRA_BUCKET_FLUIDS = ["extended_industrialization:honey"]
 
 
 def slice_field(name: str, type_name: str, elems: list[tuple[str, str]]) -> list[str]:
@@ -119,6 +129,53 @@ def rows(resources: Path) -> list[str]:
             recipe_id = (
                 "extended_industrialization:canning_machine/generated/"
                 f"{direction}/minecraft/{path}_bucket"
+            )
+            if direction == "filling":
+                lines = [
+                    "    CanningRecipe {",
+                    f'        id: "{recipe_id}",',
+                    "        eu: 2,",
+                    "        duration: 100,",
+                    *slice_field(
+                        "item_inputs", "ItemInput", item_elems([("minecraft:bucket", 1)])
+                    ),
+                    *slice_field("fluid_inputs", "FluidInput", fluid_elem),
+                    *slice_field(
+                        "item_outputs", "ItemOutput", item_elems([(full, 1)])
+                    ),
+                    *slice_field("fluid_outputs", "FluidOutput", []),
+                    "    },",
+                ]
+            else:
+                lines = [
+                    "    CanningRecipe {",
+                    f'        id: "{recipe_id}",',
+                    "        eu: 2,",
+                    "        duration: 100,",
+                    *slice_field(
+                        "item_inputs", "ItemInput", item_elems([(full, 1)])
+                    ),
+                    *slice_field("fluid_inputs", "FluidInput", []),
+                    *slice_field(
+                        "item_outputs",
+                        "ItemOutput",
+                        item_elems([("minecraft:bucket", 1)]),
+                    ),
+                    *slice_field("fluid_outputs", "FluidOutput", fluid_elem),
+                    "    },",
+                ]
+            out.append("\n".join(lines))
+
+    # EI bucket rows: this package's own fluids registered with a bucket item,
+    # the same fill/empty shape as the vanilla pairs above.
+    for fluid in EXTRA_BUCKET_FLUIDS:
+        ns, path = fluid.split(":", 1)
+        full = f"{fluid}_bucket"
+        fluid_elem = [(f'fluid: "{fluid}",', "amount: 1_000,")]
+        for direction in ("filling", "emptying"):
+            recipe_id = (
+                "extended_industrialization:canning_machine/generated/"
+                f"{direction}/{ns}/{path}_bucket"
             )
             if direction == "filling":
                 lines = [

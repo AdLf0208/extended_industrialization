@@ -129,6 +129,8 @@
   "item.extended_industrialization.robot_auto_feeder": "Robot Auto Feeder",
   "item.extended_industrialization.canned_food": "Canned Food",
   "item.extended_industrialization.tin_can": "Tin Can",
+  "block.extended_industrialization.honey": "Honey",
+  "item.extended_industrialization.honey_bucket": "Honey Bucket",
   "item.extended_industrialization.tesla_calibrator": "Tesla Calibrator",
   "item.extended_industrialization.tesla_handheld_receiver": "Tesla Handheld Receiver",
   "block.extended_industrialization.lethal_tesla_coil": "Lethal Tesla Coil"

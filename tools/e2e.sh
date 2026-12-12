@@ -44,6 +44,14 @@
 # SELFTEST=canned flips the generated canned-food row's "2 canned food" assertion.
 # SELFTEST=steelcanning flips the steel tier's "one water bottle" assertion.
 #
+# Honey bucket (slice 25): honey is registered as a world fluid here
+# (EIFluids.java:44-47), which brings extended_industrialization:honey_bucket. A
+# wrong-fluid control (1000 mB of distilled water + one empty bucket, no bucket
+# row carried for distilled water) runs nothing; then one empty bucket +
+# 1000 mB of honey fills to the honey bucket (parsed 1000 -> 0, exactly
+# 2000 FE spent) and the honey bucket empties back to the bucket and 1000 mB.
+# SELFTEST=bucket flips the filled-bucket assertion.
+#
 # Generated canned food (slice 23): a third canning machine runs the runtime-generated
 # canned-food row for an apple — 2 tin cans + 1 apple -> 2 canned food for exactly
 # 200 EU — while a glass-bottle wrong-container control spends and takes nothing.
@@ -304,6 +312,8 @@ out_mb() { sed -nE 's/.*out: ([0-9]+) mB of minecraft:water.*/\1/p' <<<"$1"; }
 honey_in_mb() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:honey.*/\1/p' <<<"$1"; }
 # honey_out_mb LINE: the millibuckets of honey in tank 1.
 honey_out_mb() { sed -nE 's/.*out: ([0-9]+) mB of extended_industrialization:honey.*/\1/p' <<<"$1"; }
+# distilled_in_mb LINE: the millibuckets of distilled water in tank 0.
+distilled_in_mb() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:distilled_water.*/\1/p' <<<"$1"; }
 # extractor_honey_of LINE: the millibuckets in an extractor's tank.
 extractor_honey_of() { sed -nE 's/.*honey ([0-9]+)\/[0-9]+ mB of extended_industrialization:honey.*/\1/p' <<<"$1"; }
 # extractor_fe_of LINE: an extractor's buffer FE.
@@ -881,6 +891,112 @@ esac
 [ "$(in_mb "$line")" = "" ] \
     || fail "the steel run did not take its 350 mB of water: $line"
 echo "  one glass bottle + 350 mB of water -> one water bottle, exactly 200 mB of steam spent (parsed 200 -> 0)"
+
+echo "== the EI honey bucket pair: one empty bucket + 1000 mB of honey -> the honey bucket =="
+# Slice 25: honey is registered as a world fluid, which brings
+# extended_industrialization:honey_bucket; the generated honey bucket pair
+# (1000 mB, 2 EU x 100) joins the shared canning table. Wrong-fluid control first,
+# on its own machine: distilled water has no bucket row carried, so an empty
+# bucket over it must run nothing.
+BUCKCTRLX=5
+ctl command "setblock $BUCKCTRLX $Y $Z $MACHINE" >/dev/null
+ctl wait 6
+got=$(ctl block "$BUCKCTRLX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($BUCKCTRLX,$Y,$Z) = $got"
+[ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $BUCKCTRLX,$Y,$Z, got '$got'"
+say "extended_industrialization fluid 1000 $BUCKCTRLX $Y $Z distilled_water"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:distilled_water into tank 0.")
+echo "  fluid distilled water: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:distilled_water into tank 0." ] \
+    || fail "the wrong-fluid control's tank did not take 1000 mB of distilled water: $REPLY"
+put_slot "$BUCKCTRLX" "$Y" "$Z" 0 minecraft:bucket
+say "extended_industrialization energy 2000 $BUCKCTRLX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the wrong-fluid control's buffer did not take 2,000 FE: $REPLY"
+ctl wait 40
+line=$(info "$BUCKCTRLX" "$Y" "$Z")
+echo "  wrong-fluid bucket control after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the wrong-fluid bucket control started a run: $line" ;;
+esac
+[ "$(energy_of "$line")" = 2000 ] \
+    || fail "the wrong-fluid bucket control spent FE: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:bucket x1" ] \
+    || fail "the wrong-fluid bucket control took the bucket: $line"
+[ "$(distilled_in_mb "$line")" = 1000 ] \
+    || fail "the wrong-fluid bucket control took distilled water: $line"
+echo "  the wrong fluid is inert: bucket, 1000 mB of distilled water and 2000 FE unchanged (parsed)"
+
+BUCKETX=4
+ctl command "setblock $BUCKETX $Y $Z $MACHINE" >/dev/null
+ctl wait 6
+got=$(ctl block "$BUCKETX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($BUCKETX,$Y,$Z) = $got"
+[ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $BUCKETX,$Y,$Z, got '$got'"
+say "extended_industrialization fluid 1000 $BUCKETX $Y $Z honey"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:honey into tank 0.")
+echo "  fluid honey: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:honey into tank 0." ] \
+    || fail "the bucket machine's input tank did not take 1000 mB of honey: $REPLY"
+line=$(info "$BUCKETX" "$Y" "$Z")
+echo "  bucket machine after the honey fill: $line"
+[ "$(honey_in_mb "$line")" = 1000 ] \
+    || fail "the bucket machine's input tank does not hold 1000 mB of honey: $line"
+put_slot "$BUCKETX" "$Y" "$Z" 0 minecraft:bucket
+say "extended_industrialization energy 2000 $BUCKETX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the bucket machine's buffer did not take 2,000 FE: $REPLY"
+ctl wait 40
+line=$(info "$BUCKETX" "$Y" "$Z")
+echo "  after the honey bucket filling run: $line"
+BUCKET_FILLED=$(slot_of "$line" 2)
+echo "  produced: $BUCKET_FILLED"
+if [ "$SELFTEST" = bucket ]; then
+    [ "$BUCKET_FILLED" = "extended_industrialization:honey_bucket x0" ] \
+        || fail "SELFTEST: the honey bucket filling run gave $BUCKET_FILLED, so the assertion is alive"
+fi
+case "$BUCKET_FILLED" in
+    "extended_industrialization:honey_bucket x1") ;;
+    *) fail "expected the honey bucket in output slot 2, got '$BUCKET_FILLED' ($line)" ;;
+esac
+[ "$(honey_in_mb "$line")" = "" ] \
+    || fail "the honey bucket run did not spend exactly its 1000 mB (parsed 1000 -> $(honey_in_mb "$line")): $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the empty bucket was not consumed by the filling run: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the honey bucket run did not spend exactly its 200 EU (2,000 FE): $line"
+echo "  one empty bucket + 1000 mB of honey -> the honey bucket, 1000 mB and 2000 FE spent exact (parsed 1000 -> 0)"
+
+echo "== the honey bucket emptying run: the honey bucket -> one empty bucket + 1000 mB =="
+put_slot "$BUCKETX" "$Y" "$Z" 2 minecraft:air
+ctl wait 4
+put_slot "$BUCKETX" "$Y" "$Z" 0 extended_industrialization:honey_bucket
+say "extended_industrialization energy 2000 $BUCKETX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the bucket machine's buffer did not take 2,000 FE for the emptying run: $REPLY"
+ctl wait 40
+line=$(info "$BUCKETX" "$Y" "$Z")
+echo "  after the honey bucket emptying run: $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the honey bucket was not consumed by the emptying run: $line"
+[ "$(honey_out_mb "$line")" = 1000 ] \
+    || fail "the emptying run did not give 1000 mB of honey: $line"
+EMPTIED=$(slot_of "$line" 2)
+echo "  produced: $EMPTIED"
+case "$EMPTIED" in
+    "minecraft:bucket x1") ;;
+    *) fail "expected an empty bucket in output slot 2, got '$EMPTIED' ($line)" ;;
+esac
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the honey bucket emptying run did not spend exactly its 200 EU (2,000 FE): $line"
+echo "  the honey bucket -> one empty bucket + 1000 mB of honey in tank 1 (parsed), 2000 FE spent exact"
 
 # Steel honey extractor (slice 7): the steam twin of the electric one below, run first so the
 # extended SELFTEST=extractor flips on its harvest. A steam-less control facing a level-3 hive

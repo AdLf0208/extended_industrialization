@@ -757,3 +757,25 @@ locked steam input of 4 buckets ahead of the recipe fluid inputs
 (`MachineTier.java`, `SingleBlockCraftingMachines.buildComponent` — see the slice
 8/9 rows above), so the steel machine pays the shared recipe table's EU in mB of
 steam from tank 0. Gate evidence: `steamtier-0.1.23/gate.log`.
+
+## Slice 25 — the EI bucket items gate (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Re-read for this slice (clone deleted after): `EIFluids.java:44-56` — nine
+MIFluidHolders, each `create(...)` registering the fluid, its liquid block and
+its bucket item (`create()` includes `holder.block()` and
+`holder.bucketItem()`, lines 73-74); honey (`:44-47`) additionally carries the
+`c:buckets/honey` item tag, and blazing essence (`:56`) is created with
+`isGas` true. The jar ships the nine `<fluid>_bucket` item models, textures
+and lang keys (and `block.extended_industrialization.honey` for the liquid
+block). MI's jar likewise ships `steam_bucket`, so this package's steam pair
+in deviation 44 names a real upstream bucket. Gate: does the pin register a
+bucket item for a fluid a package declares? Yes — `declare_world_fluid`
+(`WorldFluid.bucket` true) synthesises the liquid block, the flowing form and
+the `<fluid>_bucket` item; the pin's own `world_fluid_tests` prove it in game
+and the campaign's theurgy port uses it for `sal_ammoniac_bucket`. Per fluid
+the verdict is expressible for all nine EI fluids and steam; the gas fluids
+(blazing essence, steam) have no gas form in `WorldFluid`, a recorded
+deviation for when they are carried. Implemented as the minimal subset:
+honey as a world fluid plus its generated canning bucket pair (1000 mB,
+2 EU x 100), proved in game fill and empty with a distilled-water
+wrong-fluid control inert (`buckets-0.1.24/gate.log`; deviation 44).

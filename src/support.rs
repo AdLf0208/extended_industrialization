@@ -21,7 +21,7 @@ use mod_api::{
     LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerBreakSpeedEvent,
     PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar, RegistrationContext,
     RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction, UseItemEvent,
-    UseItemOnEvent, UseOnEvent,
+    UseItemOnEvent, UseOnEvent, WorldFluid,
 };
 
 use crate::runtime::{
@@ -96,10 +96,16 @@ const SLOTS_READY: i32 = 1;
 /// Declare the machine: its block entity type with the Part that answers for it, and the three
 /// capabilities the block exposes (its slots, its two tanks and its buffer).
 pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
-    // The tank-only fluids this package declares in its own namespace (see [`declared_fluids`]):
+    // The fluids this package declares in its own namespace (see [`declared_fluids`]):
     // a declared key is what lets a block entity's tank hold it and `fluid_key` resolve it.
+    // Honey is a world fluid (see [`world_bucket_fluids`]): the pin brings its liquid
+    // block, flowing form and `extended_industrialization:honey_bucket` item with it.
     for fluid in declared_fluids() {
-        let _ = r.declare_fluid(fluid);
+        if world_bucket_fluids().contains(fluid) {
+            let _ = r.declare_world_fluid(fluid, WorldFluid::default());
+        } else {
+            let _ = r.declare_fluid(fluid);
+        }
     }
     let block = r.block_key(MACHINE_ID);
     let kind = r
@@ -225,11 +231,12 @@ pub(crate) fn array_container() -> ModContainer {
     }
 }
 
-/// The tank-only fluids this package declares, as the paths `declare_fluid` takes (the registrar
-/// prefixes its own namespace): the steam a boiler makes, the distilled water a panel and a
-/// boiler accept, and the honey the canning machine fills and empties. Upstream names
+/// The fluids this package declares, as the paths the registrar takes (it prefixes its
+/// own namespace): the steam a boiler makes, the distilled water a panel and a boiler
+/// accept, and the honey the canning machine fills and empties. Upstream names
 /// `MIFluids.STEAM`, `EIFluids.DISTILLED_WATER` and `EIFluids.HONEY`; a package may only
-/// declare a fluid in its own namespace, so all three are EI's own keys.
+/// declare a fluid in its own namespace, so all three are EI's own keys. All but honey
+/// are tank-only here; honey is a world fluid (see [`world_bucket_fluids`]).
 pub(crate) fn declared_fluids() -> &'static [&'static str] {
     &[
         "steam",
@@ -239,6 +246,15 @@ pub(crate) fn declared_fluids() -> &'static [&'static str] {
         "composted_manure",
         "blazing_essence",
     ]
+}
+
+/// The declared fluids that are world fluids: honey upstream exists in the world —
+/// a liquid block with a filled bucket (`EIFluids.java:44-47`; the holder registers
+/// block and bucket item) — so it is declared with `declare_world_fluid` and the pin
+/// brings `extended_industrialization:honey`, its flowing form and
+/// `extended_industrialization:honey_bucket` (the slice-25 bucket pair's item).
+pub(crate) fn world_bucket_fluids() -> &'static [&'static str] {
+    &["honey"]
 }
 
 /// The fluid a `/extended_industrialization fluid … <fluid>` argument names: the two water types
@@ -6943,7 +6959,7 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
 /// package's own declared fluids; where the capability refuses a mod fluid, the same tank is
 /// written through the entity's `fluids` compound (the route `industrialforegoing` proves),
 /// which every tick and the capability all read back. Each machine takes only its own fluids:
-/// the canning machine plain water or honey, a panel distilled water, a boiler either water,
+/// the canning machine plain water, honey or distilled water, a panel distilled water, a boiler either water,
 /// the steel honey extractor steam.
 fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let usage = "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey|steam|manure|composted_manure|blazing_essence>";
@@ -7191,11 +7207,13 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         );
         return;
     }
-    if machine.is_some() && fluid != WATER && fluid != HONEY {
+    // Distilled water is accepted here too: upstream's tank is generic, and it is the
+    // bucket leg's wrong-fluid control fluid (no distilled-water bucket row is carried).
+    if machine.is_some() && fluid != WATER && fluid != HONEY && fluid != DISTILLED_WATER {
         say(
             host,
             format!(
-                "The electric canning machine's input tank holds {WATER} or {HONEY} only; nothing was inserted."
+                "The electric canning machine's input tank holds {WATER}, {HONEY} or {DISTILLED_WATER} only; nothing was inserted."
             ),
         );
         return;
@@ -10294,6 +10312,15 @@ mod tests {
         }
         assert_eq!(fluid_arg_of("steam"), Some(STEAM));
         assert_eq!(fluid_arg_of(STEAM), Some(STEAM));
+    }
+
+    #[test]
+    fn honey_is_the_world_fluid_with_a_bucket() {
+        assert_eq!(world_bucket_fluids(), &["honey"]);
+        assert!(
+            declared_fluids().contains(&"honey"),
+            "the world fluid is also a declared fluid"
+        );
     }
 
     #[test]

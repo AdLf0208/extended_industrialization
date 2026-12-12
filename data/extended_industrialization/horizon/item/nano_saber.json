@@ -1,0 +1,37 @@
+{
+  "template": "minecraft:iron_sword",
+  "max_stack_size": 1,
+  "rarity": "uncommon",
+  "components": {
+    "minecraft:attribute_modifiers": [
+      {
+        "amount": 14.0,
+        "id": "minecraft:base_attack_damage",
+        "operation": "add_value",
+        "slot": "mainhand",
+        "type": "minecraft:attack_damage"
+      },
+      {
+        "amount": -2.4,
+        "id": "minecraft:base_attack_speed",
+        "operation": "add_value",
+        "slot": "mainhand",
+        "type": "minecraft:attack_speed"
+      }
+    ],
+    "minecraft:tool": {
+      "rules": [
+        {
+          "blocks": [
+            "minecraft:cobweb"
+          ],
+          "correct_for_drops": true,
+          "speed": 1.0
+        }
+      ]
+    },
+    "!minecraft:max_damage": {},
+    "!minecraft:enchantable": {},
+    "minecraft:item_model": "extended_industrialization:item/nano_saber"
+  }
+}

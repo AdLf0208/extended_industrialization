@@ -536,3 +536,53 @@ superconductor pairings (`blocked(ModEnergyBuffer capacity i32 overflow)`,
 the SV hatch precedent). A neighbour's cable tier has no Horizon surface
 (no cable blocks are ported); the block's own tier is the proxy, as for
 the tesla receivers (deviation 39's shape).
+
+## Slice 19 — the nano suit and electric tools (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+Read against the tag source (`EIItems.java:71-85`, `item/ElectricToolItem.java`,
+`item/ElectricArmorItem.java`, `item/nanosuit/NanoSuitArmorItem.java`,
+`item/nanosuit/ability/*`, `EIArmorMaterials.java`, `item/ToggleableItem.java`;
+MI's `CableTier.java` eu/max-transfer and `GraviChestPlateItem.ENERGY_CAPACITY`
+in the `modern_industrialization` clone as analysis only) and the jar's item
+models/textures/lang/recipes. Full census:
+`nanosuit-0.1.18/census.log` in the evidence dir.
+
+| What | Upstream | Where |
+|---|---|---|
+| tools | `electric_chainsaw` (CHAINSAW), `electric_mining_drill` (DRILL), `nano_saber` (SABER), `nano_quantum_saber` (SABER quantum, no energy capability), `ultimate_laser_drill` (ULTIMATE), all `simpleEnergyItem` except the quantum saber; stacksTo 1, components mode/speed/energy/tool | `EIItems.java:72-76`; `ElectricToolItem.java:369-381` |
+| tool capacity | `60*20*CableTier.getMaxTransfer()` EU: HV tiers 9,830,400 EU, ULTIMATE (EV) 78,643,200 EU; quantum saber 0 | `ElectricToolItem.java:107-203,833-836` |
+| tool cost | `ENERGY_COST` 2048 EU: single mine/hit/strip/flatten/shear 2048, 3x3 area 6144 once, saber sweep 8192 | `:103,567-610,702-707,898-965,968-989` |
+| tool speed | charged+correct `speedSetting*10` (setting 1..10, default 10), 3x3 quartered, charged-wrong 1, flat 0; correct = supported ability && !netherite-incorrect, or Tool rules when flat | `:728-750,709-725` |
+| tool damage | `Type.damage()-1`: drill 7, chainsaw 9, saber 14, ultimate 19, only while charged (event clears flat); quantum saber takes MI infinite damage instead | `:753-788` |
+| tool modes | sneak+use cycles: drill silk->fortune, chainsaw/ultimate silk->fortune+looting, saber looting->beheading; charged tool's enchantments gain the mode's at max level | `:300-364,898-910,1005-1016` |
+| 3x3 + speed set | `ToggleableItem` activated (default false) toggled by inventory secondary-click; speed by client key packet | `ElectricToolItem.java:449-481`; `ToggleableItem.java`; `network/packet/ModifyElectricToolSpeedPacket` |
+| suit pieces | 9 `NanoSuitArmorItem`s (`EIItems.java:77-85`): nano helmet/chestplate/gravichestplate/leggings/boots + 4 quantum; every piece `simpleEnergyItem` incl. quantum | `EIItems.java:173-224` |
+| suit capacity | default `60*20*MV-max` = 1,228,800 EU; gravichestplate override MI `1<<24` EU; quantum capacity 0 (registered, reads empty) | `NanoSuitArmorItem.java:44,57,102-112` |
+| suit defence | NANO/GRAVICHESTPLATE materials: 6 defence every type, toughness 3, knockback 0.1, enchantability 0, repair supplier throws. NANO_QUANTUM: defence map empty (0), toughness 0, knockback 0.1 | `EIArmorMaterials.java:41-67` |
+| suit energy gate | `hasEnergy` = stored >= 1024 EU (quantum always); flat clears ALL attribute modifiers (no protection at all); `onHurt` pays 1024 EU per hit | `ElectricArmorItem.java:72-102`; `NanoSuitArmorItem.java:137-147` |
+| abilities | helmet night vision (4 EU/t, infinite NV added/removed), leggings speed +0.4 multiplied-base (2 EU/t), boots step +1 multiplied-base (2 EU/t), gravichestplate creative flight (1024 EU/t while flying), quantum chest creative flight (free); default activated true, inventory-click toggle | `ability/*`; `NanoSuitArmorItem.java:162-216` |
+| quantum extras | MI `QUANTUM_ARMOR` attribute +1/piece and saber `INFINITE_DAMAGE` — MI-namespace attributes | `NanoSuitArmorItem.java:122-133`; `ElectricToolItem.java:755-763` |
+| recipes/models | craft/assembler recipes name MI components (not carried); jar item models are `neoforge:item_layers` composites (base + emissive overlay + quantum layer) over the jar textures | jar `recipe/tool/*`, `models/item/nano_*`, `models/item/electric_*` |
+
+Gate at `11cd443` (per part, census log has the full table): the item FE
+store and charge (`ITEM_ENERGY`), energy-gated break speed
+(`player_break_speed` + `is_correct_tool_for_drops`), per-block cost
+(`player_destroyed_block`), flat no-drops (`block_drops`), mode
+enchantments (`get_enchantment_level`, `enchanted_block_loot`), hurt cost
+(`hurt_enemy`), strip/flatten (`use_on` + pure tables), shear
+(`item_interact_mob` + sheep NBT), the sweep's damage (`EntityRef::hurt`),
+flat-clears-modifiers and speed/step modifiers
+(`item_attribute_modifier`), worn ticks and night vision
+(`player_tick_post`, `add_effect`/`remove_effect`), the armor damage drain
+(`armor_hurt`) are all expressible. Blocked/deviation per part: the
+travelling sweep entity (`blocked(no custom sweep entity type registration
+in package)` — instant-arc form ported), 3x3/speed toggles
+(`blocked(no inventory-click hook)`, `blocked(no client-to-server key
+action)` — harness `toolset` instead), creative flight
+(`blocked(no creative-flight attribute)` at 26.3 — driven through
+`PlayerAbilities.may_fly` in the tick instead), quantum invulnerability and
+infinite saber damage (`blocked(MIRegistries attributes are MI's)` —
+quantum defence map 0 and saber-type damage shipped as the jar declares
+them outside those attributes). Adjacent census rows: `steam_chainsaw`
+(steam, separate family) and `robot_auto_feeder` (feeder gadget) are not
+this slice.

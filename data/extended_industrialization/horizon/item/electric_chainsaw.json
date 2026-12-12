@@ -1,0 +1,46 @@
+{
+  "template": "minecraft:iron_axe",
+  "max_stack_size": 1,
+  "rarity": "uncommon",
+  "components": {
+    "minecraft:attribute_modifiers": [
+      {
+        "amount": 9.0,
+        "id": "minecraft:base_attack_damage",
+        "operation": "add_value",
+        "slot": "mainhand",
+        "type": "minecraft:attack_damage"
+      },
+      {
+        "amount": -3.0,
+        "id": "minecraft:base_attack_speed",
+        "operation": "add_value",
+        "slot": "mainhand",
+        "type": "minecraft:attack_speed"
+      }
+    ],
+    "minecraft:tool": {
+      "rules": [
+        {
+          "blocks": "#minecraft:incorrect_for_diamond_tool",
+          "correct_for_drops": false
+        },
+        {
+          "blocks": "#minecraft:mineable/axe",
+          "correct_for_drops": true,
+          "speed": 8.0
+        },
+        {
+          "blocks": [
+            "minecraft:cobweb"
+          ],
+          "correct_for_drops": true,
+          "speed": 1.0
+        }
+      ]
+    },
+    "!minecraft:max_damage": {},
+    "!minecraft:enchantable": {},
+    "minecraft:item_model": "extended_industrialization:item/electric_chainsaw"
+  }
+}

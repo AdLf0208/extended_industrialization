@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–17 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest)
+# Extended Industrialization → Horizon, slices 1–19 (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–17 implemented and verified in game**.
+Status: **slices 1–19 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -107,6 +107,29 @@ Status: **slices 1–17 implemented and verified in game**.
   `SELFTEST=chest` inverts the moved assertion (`EXIT:1`); the tesla, chainer,
   beacon, processing-array, farmer, large-furnace, waste, composter, brewery,
   extractor, honey and distilled legs stay green in the same run.
+
+- **Slice 19 — the nano suit and electric tools** (`0.1.18`, pin `11cd443`): five
+  electric tools (`electric_chainsaw`, `electric_mining_drill`, `nano_saber`,
+  `nano_quantum_saber`, `ultimate_laser_drill` — `EIItems.java:72-76`) and nine
+  nano suit pieces (`nano_{helmet,chestplate,gravichestplate,leggings,boots}` +
+  four quantum — `EIItems.java:77-85`), each with its jar `ITEM_ENERGY` buffer
+  (tools 98,304,000 FE, ultimate 786,432,000 FE; suit 12,288,000 FE, the
+  gravichestplate's 167,772,160 FE, quantum 0) at 2048 EU a use. A charged tool
+  mines at speed-setting x10 (flat tools dig at 0 and drop nothing), pays
+  20,480 FE a block (61,440 FE once for an area mine), a hit and a strip the
+  same; a flat suit piece grants no protection at all, a charged one its 6
+  armor/toughness 3 (quantum defence map empty upstream, so 0) and its ability
+  (night vision proven worn in game). Blocked/deviation: the travelling saber
+  sweep entity, the inventory-click 3x3/speed toggles (harness `toolset`), the
+  creative-flight attribute (abilities driven in the tick instead), and MI's
+  quantum attributes (deviation 42). Proved in game (see the slice 19 ladder):
+  the drill charged through the capability mines diamond ore for exactly
+  20,480 FE spent with the diamond out, the flat drill's break drops nothing,
+  the chainsaw strips for the same cost, one landed hit spends the same, and
+  the worn charged helmet grants `minecraft:night_vision` while draining 40
+  FE a tick (flat it grants nothing and reads protection none). `SELFTEST=nanosuit`
+  inverts the drill assertion (`EXIT:1`); every earlier leg including the
+  transformer stays green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -927,6 +950,16 @@ transaction (the chainer/enderio precedent), and the configuration is saved NBT.
 The per-face modes, the capability extract gate and lock-by-item are the blocked
 parts below, not absent pin surfaces for the ported leg.
 
+## What slice 19 is (the nano suit and electric tools)
+
+`extended_industrialization:{electric_chainsaw,electric_mining_drill,nano_saber,nano_quantum_saber,ultimate_laser_drill}` and the nine nano suit pieces, upstream tag `1.16.5-1.21.1` (`EIItems.java:72-85`, `ElectricToolItem.java`, `ElectricArmorItem.java`, `item/nanosuit/NanoSuitArmorItem.java` + `ability/*`, `EIArmorMaterials.java`; verified against the jar's item models/textures/lang/recipes — see `FINDINGS.md` slice 19 and `nanosuit-0.1.18/census.log`). Mechanically:
+
+- **the tools** (`ElectricToolItem.Type`): one `ITEM_ENERGY` buffer each at the jar capacity (`60*20*CableTier.getMaxTransfer()` EU: drill/chainsaw/saber 9,830,400 EU = 98,304,000 FE, ultimate 78,643,200 EU = 786,432,000 FE; the quantum saber registers no capability upstream, capacity 0), kept in the stack's `minecraft:custom_data horizon_energy` key (the mininggadgets/powah shape). Every use costs 2048 EU = 20,480 FE: a mined block, a landed hit, a strip/flatten/shear; a 3x3 area mine 6144 EU once; a saber sweep 8192 EU. `hasEnergy` needs a full use stored (the quantum saber always); flat, `getDestroySpeed` is 0 and drops are not correct — here `player_break_speed` writes 0 and `block_drops` clears the drops. Charged and correct (the pin's `is_correct_tool_for_drops` over the content tool rules) the speed is the setting (default 10, clamp 1..10) x10, quartered in 3x3; charged and wrong it is 1. Modes cycle on sneak+use (drill silk->fortune, chainsaw/ultimate silk->fortune+looting, saber looting->beheading) and a charged tool's enchantment reads gain the mode's at max level (`get_enchantment_level` + `enchanted_block_loot`).
+- **the suit** (`NanoSuitArmorItem` + `ElectricArmorItem`): capabilities at the jar capacities (default `60*20*MV-max` = 1,228,800 EU = 12,288,000 FE; the gravichestplate's MI override 16,777,216 EU = 167,772,160 FE; quantum pieces declared at 0). Defence is content: NANO/GRAVICHESTPLATE 6 armor / 3 toughness / 0.1 knockback resistance a piece, quantum the jar's empty defence map (0/0/0.1). Below the 1024 EU damage cost a piece is inert — `item_attribute_modifier` clears its modifiers, upstream's flat clear — and at or above it a hit pays 1024 EU (`armor_hurt`). Abilities tick in `player_tick_post` on the worn pieces: night vision 4 EU/t (infinite effect added while providing, removed when not), speed +0.4 and step +1 multiplied-base modifiers through the attribute hook (2 EU/t each), flight through `PlayerAbilities.may_fly` (gravichestplate draining 1024 EU/t while actually flying, quantum flight free) — the creative-flight attribute the jar modifies does not exist in 26.3's registry (deviation 42).
+- **the toggles**: activated (3x3 on tools, ability on/off on pieces; tool default off, suit default on), mode and speed setting ride in the same custom_data compound. Upstream sets them by sneak-use (mode — ported in `use_item`), inventory secondary-click (3x3/ability) and a client key packet (speed) — the last two have no pin surface (`blocked(no inventory-click hook)`, `blocked(no client-to-server key action)`) and ride the `toolset` harness command (the chestslot/transformer precedent).
+
+Every input the ported half names is carryable at `11cd443` (checked before writing code, census log): the buffers are declared `ITEM_ENERGY` handlers over the stack's own data (held writes through the slot write the mininggadgets handler proves), mining is `player_break_speed` + `player_destroyed_block` (+ `PlayerRef::destroy_block` for the 3x3 plane, guarded), drops/modes/modifiers are the listen hooks above, and worn reads are `LivingRef::equipment` in the player tick. The travelling sweep entity, MI quantum attributes, dye/rainbow/decorations and the steam chainsaw/robot feeder are the blocked/deviation parts below (deviation 42).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -987,6 +1020,16 @@ parts below, not absent pin surfaces for the ported leg.
 | `block_entity_container` (16) | `declare_chest` | The chest's 54 slots, every face reaching every slot as input and output (slice 17). No tanks and no energy buffer are declared (upstream registers the item API alone). |
 | `block_entity_tick` (17) | `ChestPart::block_entity_tick` | One chest tick: size the 54 slots once, then, with auto-extract on, push every pipe-extractable slot's stack into the output neighbour through its item capability (slice 17). |
 | `can_place_item` (v1) | `ChestPart::can_place_item` | The per-slot insert gate upstream's `MIStorage` applies: `pipesInsert` off, or a slot already holding its adjusted capacity, refuses the capability/hopper insert (slice 17). |
+| `item_energy` (capability) | `declare_electric` | Each electric tool's and suit piece's `ITEM_ENERGY` buffer at the jar capacity (quantum saber none, quantum pieces 0), kept in the stack's `custom_data horizon_energy` (slice 19). |
+| `use_item` / `use_on` / `hurt_enemy` / `item_interact_mob` (item Part) | `ElectricItem` | Sneak mode cycle and saber sweep, axe strip / shovel flatten for 2048 EU, the hit cost, and sheep shearing by NBT (slice 19). |
+| `player_break_speed` (cancel) | `electric_break_speed` | A held tool's dig speed: 0 flat, setting x10 charged-correct (quartered in 3x3), 1 charged-wrong (slice 19). |
+| `player_destroyed_block` (listen) | `electric_destroyed_block` | The per-block mine cost (area price once in 3x3, the plane broken under a guard) (slice 19). |
+| `block_drops` (cancel) | `electric_block_drops` | A flat tool's break drops nothing and awards no experience (slice 19). |
+| `get_enchantment_level` / `enchanted_block_loot` (listen) | `electric_enchantment_level` / `electric_enchanted_loot` | A charged tool's mode enchantments at max level (slice 19). |
+| `item_attribute_modifier` (listen) | `electric_attribute_modifiers` | Flat tools/pieces grant no modifiers; charged speed/step pieces take their ability modifiers (slice 19). |
+| `armor_hurt` (cancel) | `electric_armor_hurt` | A charged worn piece pays its 1024 EU damage cost per hit (slice 19). |
+| `player_tick_post` (listen) | `worn_suit_tick` | Worn abilities: night vision on/off, speed/step/flight drains, flight granted through abilities (slice 19). |
+| `item_bar` / `tooltip` (item Part, client) | `ElectricItem` | The red charge bar and FE/mode tooltip lines (slice 19). |
 
 **Every hook/registration call above is stamped at `11cd443`; no unstamped hook, no guessed API.** Every capability is a
 real one: the e2e reaches the slots with vanilla's `/item replace block … container.N`, the tank
@@ -1020,6 +1063,13 @@ Chest output set to east, extract yes.
 /extended_industrialization itemput <amount> <x> <y> <z> <face> <item>   (operator level 2, inserts through the ITEMS capability)
 Inserted 5 of minecraft:cobblestone through the west face.
 /extended_industrialization itemtake <amount> <x> <y> <z> <face> <item>   (operator level 2, extracts through the ITEMS capability)
+/extended_industrialization tool   (the held electric tool's readout: FE/capacity, mode, speed, area toggle)
+/extended_industrialization toolcharge <amount>   (operator level 2, sets the held item's FE through its ITEM_ENERGY capability)
+Tool energy set to 40960 FE.
+/extended_industrialization toolset <mode|speed|area|on> <value>   (operator level 2, the held tool's mode/speed/toggles — upstream's sneak-use, key packet and inventory click)
+/extended_industrialization suit   (every worn piece: FE/capacity, ability, toggle, parsed protection, then may_fly)
+/extended_industrialization suitcharge <head|chest|legs|feet> <amount>   (operator level 2, sets a worn piece's FE through its ITEM_ENERGY capability)
+Suit head energy set to 40960 FE.
 Extracted 5 of minecraft:cobblestone through the west face.
 ```
 
@@ -1213,6 +1263,25 @@ craft and packer recipes are **not carried**: they name
 `modern_industrialization:configurable_chest` and `modern_industrialization:conveyor`,
 none of which this campaign's MI port registers; the creative tab is the entry point.
 
+Slice 19 adds the fourteen electric items the same way: tool templates (iron
+pickaxe/axe/sword) with the jar's tool rules as the content `minecraft:tool`
+(pickaxe/shovel/axe mineable sets correct, cobweb for axe/sword types, the
+diamond-incorrect tag refused first), attack damage modifiers at the jar's
+`Type.damage()-1` (7/9/14/19) and `!minecraft:max_damage` +
+`!minecraft:enchantable` removals (upstream tools never wear and cannot be
+enchanted); diamond armour templates with `attribute_modifiers` overridden to
+the jar materials (6/3/0.1, quantum's empty defence map as 0/0/0.1), the
+repair and enchantable components removed (upstream's repair supplier throws,
+enchantability 0), and durability riding the diamond template (deviation 42).
+Item models are plain handheld/generated over the jar's own item textures
+(**9,081 B, byte-identical** — MIT), with the jar's overlay (and quantum
+overlay) as further layers; the emissive layer loader upstream composites is
+not carried. Lang keys for all fourteen names, creative-tab entries. The
+tools' and suit's craft/assembler recipes are **not carried**: they name MI
+components (aluminum cable, stainless drill head, large/advanced motors,
+carbon plates, silicon battery, polyethylene/nylon assembler fluids), none of
+which this campaign's MI port registers; the creative tab is the entry point.
+
 ## Parity coverage (ruling 2026-11-20)
 
 | Family in the jar | Status |
@@ -1307,6 +1376,10 @@ none of which this campaign's MI port registers; the creative tab is the entry p
 | **the universal transformer block** | **tested** (slice 18) — placed, read back (`info` store/tiers/output/routing), configured through the `transformer` command and broken into its own item (26.3 loot); an unmodded game answers `Unknown block type` for it |
 | **the from-tier admission on capability insert; the casing GUI slots/drops; the redstone gate; the item drain/charge use** | **blocked(no energy insert admission hook)** for source-tier admission — `BlockEntityPart` has no energy-side admission hook at `11cd443`, so any FE source fills any face (deviation 41); the casing slots, their hull items and drops, the redstone control and the right-click item exchange are **not ported** (`transformer`/`energypush` are the harness surface) |
 | **superconductor transformer pairings** | **blocked(ModEnergyBuffer capacity i32 overflow)** — `200 * 128,000,000` EU is 2.56e11 FE against an i32 declared capacity, the SV hatch's gate (deviation 41); the tick never auto-feeds a neighbour presenting no tier (foreign blocks), recorded with it |
+| **electric tools: charge, mine, exact cost** (drill/chainsaw/saber/ultimate + quantum saber) | **tested** (slice 19, `0.1.18` at `11cd443`) — e2e: `toolcharge 40960` fills the held drill through its `ITEM_ENERGY` capability (read back `40960/98304000 FE`), one diamond ore mined with the diamond out spends exactly 20,480 FE (40960 -> 20480 parsed), a drained-flat drill's break drops nothing and spends nothing. Unit-tested (`tool_table_carries_the_jars_capacities_and_damage`, `charge_acceptance_clamps_to_the_buffer_room`, `uncharged_tool_refuses_and_pays_exact_costs`, `break_speed_is_zero_flat_and_setting_times_ten_charged`) |
+| **electric tools: strip, hit, modes, 3x3, sweep** | **tested** (slice 19) — in game the charged chainsaw strips `oak_log` -> `stripped_oak_log` for exactly 20,480 FE and one landed hit spends the same; mode enchantments, the 3x3 area price/plane and the saber sweep are unit-tested (`tool_modes_cycle_and_carry_the_jars_enchantments`, `tool_mine_charge` area cases in `uncharged_tool_refuses_and_pays_exact_costs`) with the sweep's travelling entity **blocked(no custom sweep entity type registration in package)** — instant-arc form ported (deviation 42) |
+| **nano suit: equip, protection, abilities** (9 pieces) | **tested** (slice 19) — in game the nano helmet equipped and charged through its capability (`suitcharge head 40960`) grants `minecraft:night_vision` (read through `ctl effects`) while draining 40 FE/t, reads `protection 6 armor`, and flat grants nothing (`protection none flat`, effect gone). Unit-tested (`suit_table_carries_the_jars_capacities_defence_and_abilities`, `suit_thresholds_and_tick_costs_match_the_jar`) |
+| **quantum suit/saber extras** (MI quantum attribute, infinite saber damage, creative-flight attribute) | **blocked(MIRegistries quantum attributes are MI's)** for invulnerability and infinite damage — quantum pieces ship the jar's empty defence map (0) and the saber its type damage (deviation 42); **blocked(no creative-flight attribute)** for the modifier route — flight is driven through `PlayerAbilities.may_fly` in the tick instead |
 | **the tesla tower's shape** (five winding tiers of the 212-block, 17-layer template) | **tested** (slice 16, `0.1.15` at `11cd443`) — the pure rule decodes every registered tier (212 members: 23 S, 16 P, 129 T, 44 winding) and matches a built shape block-for-block; in game the copper shape forms (parsed `formed yes`, shape 0) and missing one silver block reads `formed no`. Unit-tested (`the_tower_shape_is_the_jars_212_blocks_over_17_layers`). The shape's energy-hatch blocks are **not ported** (deviation 39) |
 | **the tower/receiver cycle** (drain 640 FE, then 15,360 FE over the range cube at the same voltage) | **tested** (slice 16) — in game one cycle spends a 16,000 FE fill to 0 with the LV receiver reading back exactly 15,360 FE through `info` and drained through the capability. Unit-tested (`a_linked_in_range_receiver_gains_the_exact_fe`, `tesla_distribution_shares_fairly_after_the_smallest_room`) |
 | **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
@@ -1705,30 +1778,88 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     craft/assembler recipes are not carried (MI components); the creative
     tab is the entry point.
 
+42. **Electric items keep their FE on the stack; flight rides abilities, the
+    sweep has no travelling entity, and MI's quantum attributes are not
+    this package's to grant** (slice 19): upstream's tools and suit pieces
+    hold energy in MI's `ENERGY` component behind GrandPower's
+    `ISimpleEnergyItem`; here each declares the pin's `ITEM_ENERGY`
+    capability over the stack's own `minecraft:custom_data horizon_energy`
+    int (the mininggadgets/powah shape in this campaign), with the mode,
+    speed setting and activated toggle as sibling keys in the same
+    compound. Held writes go through the inventory slot (a hand exchange
+    is a no-op in the pin's transaction, the mininggadgets lesson); worn
+    writes go through `set_equipment`. What the pin cannot say: the
+    gravichestplate and quantum chestplate grant flight by modifying
+    NeoForge's creative-flight attribute, which is not in 26.3's attribute
+    registry (`blocked(no creative-flight attribute)`) — the tick grants
+    `PlayerAbilities.may_fly` while a flight piece provides (and drains
+    the gravichestplate's 1024 EU/t only while actually flying, as
+    upstream's tick does); the saber's sweep travels as a custom
+    `NanoSaberSweepEntity`, for which no entity type can be registered
+    here (`blocked(no custom sweep entity type registration in package)`)
+    — the ported sweep is instantaneous: living targets in the facing cone
+    within 4.5 blocks take the hit at once (the 8192 EU cost and cooldown
+    are upstream's); the 3x3 and ability toggles are inventory
+    secondary-clicks and the speed setting a client key packet upstream
+    (`blocked(no inventory-click hook)`,
+    `blocked(no client-to-server key action)`) — the `toolset` harness
+    command is their surface, as `chestslot` was the chest GUI's; MI's
+    `QUANTUM_ARMOR` and `INFINITE_DAMAGE` attributes belong to MI's
+    namespace (`blocked(MIRegistries attributes are MI's)`), so quantum
+    pieces ship the jar's empty defence map and the quantum saber its
+    type damage of 14, and quantum invulnerability/infinite damage are
+    not ported. Suit durability rides the diamond templates (upstream's
+    `ArmorItem` type durability is not reproduced per piece), dye/rainbow
+    components, wing/meow decorations and their renderers are not ported,
+    and the tools'/suit's craft/assembler recipes are not carried (MI
+    components); the creative tab is the entry point. The steam chainsaw
+    (steam, not FE) and the robot auto feeder are separate families,
+    recorded in the census, not this slice.
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
 
-The nano suit and electric tools (the jar's item/armour family,
-`EINanoSuit*` / electric tool items — the recorded order's next family now
-the transformer has landed), gated: jar inventory first from tag
-`1.16.5-1.21.1` (item registrations, per-item energy capacities and tiers,
-tool behaviours and costs, armour set effects, models/textures), the
-per-part pin gate before coding (`item_energy_buffer` for the item FE
-store, `use_item_on`/`right_click_block` for tool use, equip reads for the
-armour pieces — each checked against `surface.json` at `11cd443` before
-coding). In-game assertion when expressible: charge an electric tool
-through the item energy capability, use it on its target (mine the block /
-hit the entity / till), and assert the parsed item FE before/after drops
-by exactly the jar's EU cost with the effect applied, plus a wrong-tier or
-uncharged control that does nothing; for the suit, equip a piece and assert
-the parsed effect/protection readout. Behind it: the lethal coil and
-calibrator linking when their gates open (deviation 39), the chest's
-per-face/lock parts (deviation 40), and the transformer's casing slots,
-redstone gate and item exchange (deviation 41) when theirs do.
+The steam chainsaw and robot auto feeder (the jar's remaining item
+family — `steam_chainsaw` on tank steam and `robot_auto_feeder` on its
+65,536 EU buffer, census rows in slice 19), gated: jar inventory first
+from tag `1.16.5-1.21.1` (`SteamChainsawItem` steam costs/capacities and
+stripping behaviour, `RobotAutoFeederItem` canned-food extraction and eat
+cost), the per-part pin gate before coding (held-stack steam reads through
+the item capability or a custom_data tank key, inventory-handler reads for
+the feeder's canned food, each checked against `surface.json` at
+`11cd443`). In-game assertion when expressible: fill the chainsaw's steam
+through the fluid capability, strip a log, and assert the parsed tank
+before/after drops by exactly the jar's steam cost with the stripped block
+read back, plus a dry control; for the feeder, charge it, hold canned food,
+and assert the parsed hunger/health readout after a feed. Behind it: the
+lethal coil and calibrator linking when their gates open (deviation 39),
+the chest's per-face/lock parts (deviation 40), the transformer's casing
+slots, redstone gate and item exchange (deviation 41), and the nano
+suite's sweep entity / quantum attributes when theirs do (deviation 42).
 
 ## Changelog
 
+- **0.1.18 (slice 19, pin `11cd443`)**: the nano suit and electric tools — the
+  electric mining drill, electric chainsaw, nano saber, quantum nano saber and
+  ultimate laser drill (item energy buffers of 98,304,000 FE, the ultimate's
+  786,432,000 FE, at 2048 EU a use: a mined block, a landed hit, a strip, with
+  the 3x3 area at 6144 EU once and the saber sweep at 8192 EU; flat tools dig
+  at speed 0 and drop nothing, charged-correct at setting x10) and the nine
+  nano suit pieces (12,288,000 FE, the gravichestplate's 167,772,160 FE,
+  quantum pieces at the jar's empty defence map; a flat piece grants no
+  protection at all, a charged one 6 armor and its ability — night vision,
+  speed, step, flight through abilities). Behind the `tool`/`toolcharge`/
+  `toolset`/`suit`/`suitcharge` harness commands. Blocked/deviation: the
+  travelling sweep entity, the inventory-click and key-packet toggles, the
+  creative-flight attribute route, and MI's quantum attributes (deviation 42);
+  craft/assembler recipes not carried (MI components). Proved in game: the
+  drill charged through the capability mines diamond ore for exactly 20,480 FE
+  spent with the diamond out and the flat drill drops nothing, the chainsaw
+  strips for the same cost, one landed hit spends the same, and the worn
+  charged helmet grants night vision while draining 40 FE a tick (flat: none).
+  `SELFTEST=nanosuit` inverts the drill assertion (`EXIT:1`); every earlier
+  leg stays green in the same run.
 - **0.1.17 (slice 18, pin `11cd443`)**: the universal transformer — one buffer
   of `200 * max(from,to)` EU (64,000 FE LV/LV, 256,000 FE LV/MV; declared at
   the static EV/EV ceiling, deviation 41) whose tiers gate acceptance rather
@@ -1992,6 +2123,55 @@ One red leg, a harness-order defect, kept (the port was green throughout):
 transmissions (30,720 FE) instead of one cycle's 15,360 FE; the harness read was
 fixed and the final run parses exact. The leg is headless; no screenshot exists,
 and every claim is a parsed `ctl`/`info` readout.
+
+### Ladder — 0.1.18 (the nano suit and electric tools, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| the slice's tests (RED) | `cargo test --offline` through the slot with the eight tool/suit runtime tests and no implementation | compile failed, exit 101, 108 errors (`tool_of`/`suit_of`/`stripped_id` not found) (`nanosuit-0.1.18/sdk-test-red.log`) |
+| tests + lints + format | `cargo fmt --check`, `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **208 passed** (was 199), 0 failed, clippy exit 0, fmt-check exit 0 (`nanosuit-0.1.18/sdk-ladder.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
+| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`nanosuit-0.1.18/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **415,769 B**, SHA-256 `4eb30f695150a32e6a50f1a123ea2b42f0bbb4bc573a49e7950c25141c271182`, 500 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`nanosuit-0.1.18/sdk-build.log`) |
+| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.18 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 415,769 B (`nanosuit-0.1.18/sdk-check-fits.log`) |
+| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
+| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **52** recipe/loot files, every one in the 26.3 dialect (`nanosuit-0.1.18/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`nanosuit-0.1.18/sdk-verify-package.log`) |
+| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-689be74ed19d` (`nanosuit-0.1.18/launcher-build.log`; first attempt refused while another native build ran, as slice 16 recorded) |
+| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.17) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`nanosuit-0.1.18/e2e-0.1.18-default.log`); the transformer, chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the transformer |
+| counterfactual | `SELFTEST=nanosuit tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the charged drill mined for exactly 20480 FE spent, so the assertion is alive` + `EXIT:1` (`nanosuit-0.1.18/e2e-0.1.18-selftest-nanosuit.log`) |
+
+The nanosuit lines quoted from `e2e-0.1.18-default.log`:
+
+```
+  drill held charged: …:electric_mining_drill held: 40960/98304000 FE (4096 EU), mode silk_touch, speed 10, area off, t=8449
+  toolset: Tool mode set to fortune.
+  break diamond_ore with the charged drill: {"block":"minecraft:air",…,"drops":{"minecraft:diamond":1},…,"held":{"components":"{\"minecraft:custom_data\":{ei_mode:\"fortune\",horizon_energy:20480}}",…},…}
+  drill held after the mine: … held: 20480/98304000 FE (2048 EU), mode fortune, speed 10, area off, t=8498
+  charged drill mined diamond ore for exactly 20480 FE spent (40960 -> 20480), diamond dropped
+  break diamond_ore with the flat drill (10s): {"block":"minecraft:diamond_ore","error":"timed out before the block broke",…}
+  flat drill mined inert: ore unbroken at speed 0, 0 FE spent
+  chainsaw use on oak_log: block(176,100,20) = minecraft:stripped_oak_log
+  charged chainsaw stripped oak_log for exactly 20480 FE spent
+  attack the cow with the charged drill: {"alive":true,"health":2.0,"health_before":10.0,"hit":true,…}
+  one landed hit spent exactly 20480 FE (61440 -> 40960)
+  player effects (charged nano helmet worn): {"effects":{"active":[{"amplifier":0,"duration":2147483610,"id":"night_vision"}],…},…}
+  suit worn charged: head: …:nano_helmet 39360/12288000 FE, ability night_vision, on yes, protection 6 armor; …
+  worn charged helmet granted night vision and drained (40960 -> 39360 FE)
+  suit worn flat: head: …:nano_helmet 0/12288000 FE, ability night_vision, on yes, protection none flat; …
+  flat worn helmet granted nothing and read protection none flat
+```
+
+Three harness defects the first legs found, all in `tools/e2e.sh` (not the port):
+a creative break drops nothing whatever the tool, so the mine legs run in
+survival (`e2e-0.1.18-default-red-creative.log`: FE spent exactly, drops `{}`);
+the drill's default silk-touch mode drops the ore block itself, so the leg
+sets fortune through `toolset` first (`e2e-0.1.18-default-red-silk.log`); and
+the hurt/flat reads first matched stale chat lines, so they grep unique
+amounts (`61440 -> 40960`, `protection none flat`) — plus the leg clears the
+inventory and restores creative at its end so the loot section's
+empty-hand `select 1` invariant holds (`e2e-0.1.18-default-red-loot.log`).
+The leg is `--headless`; no screenshot oracle exists for this port, and every
+claim is a parsed `ctl` readout.
 
 ### Ladder — 0.1.17 (the universal transformer, pin `11cd443`)
 
@@ -2710,9 +2890,8 @@ port's own counter.
 
 ## Next slice
 
-**The nano suit and electric tools** — see the `## Next slice` section after
-deviation 41 above (the recorded order's next family now the transformer
-has landed, gated the same way: jar inventory from tag `1.16.5-1.21.1`,
-per-part pin gate before coding, one parsed charge/use cycle in game).
-This tail section is kept only as the end-of-file marker; the proposal
-above governs.
+**The steam chainsaw and robot auto feeder** — see the `## Next slice`
+section after deviation 42 above (the jar's remaining item family, gated
+the same way: jar inventory from tag `1.16.5-1.21.1`, per-part pin gate
+before coding, one parsed fill/use cycle in game). This tail section is
+kept only as the end-of-file marker; the proposal above governs.

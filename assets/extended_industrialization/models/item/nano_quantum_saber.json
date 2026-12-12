@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": {
+    "layer0": "extended_industrialization:item/nano_quantum_saber",
+    "layer1": "extended_industrialization:item/nano_quantum_saber_overlay",
+    "layer2": "extended_industrialization:item/nano_quantum_saber_quantum_overlay"
+  }
+}

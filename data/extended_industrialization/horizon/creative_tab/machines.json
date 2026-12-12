@@ -57,6 +57,20 @@
     "extended_industrialization:superconductor_tesla_winding",
     "extended_industrialization:polished_silver_machine_casing",
     "extended_industrialization:large_configurable_chest",
-    "extended_industrialization:universal_transformer"
+    "extended_industrialization:universal_transformer",
+    "extended_industrialization:electric_chainsaw",
+    "extended_industrialization:electric_mining_drill",
+    "extended_industrialization:nano_saber",
+    "extended_industrialization:nano_quantum_saber",
+    "extended_industrialization:ultimate_laser_drill",
+    "extended_industrialization:nano_helmet",
+    "extended_industrialization:nano_chestplate",
+    "extended_industrialization:nano_gravichestplate",
+    "extended_industrialization:nano_leggings",
+    "extended_industrialization:nano_boots",
+    "extended_industrialization:nano_quantum_helmet",
+    "extended_industrialization:nano_quantum_chestplate",
+    "extended_industrialization:nano_quantum_leggings",
+    "extended_industrialization:nano_quantum_boots"
   ]
 }

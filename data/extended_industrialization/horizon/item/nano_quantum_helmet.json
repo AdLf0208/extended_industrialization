@@ -1,0 +1,33 @@
+{
+  "template": "minecraft:diamond_helmet",
+  "max_stack_size": 1,
+  "rarity": "epic",
+  "components": {
+    "minecraft:attribute_modifiers": [
+      {
+        "amount": 0.0,
+        "id": "minecraft:armor.head",
+        "operation": "add_value",
+        "slot": "head",
+        "type": "minecraft:armor"
+      },
+      {
+        "amount": 0.0,
+        "id": "minecraft:armor_toughness.head",
+        "operation": "add_value",
+        "slot": "head",
+        "type": "minecraft:armor_toughness"
+      },
+      {
+        "amount": 0.1,
+        "id": "minecraft:knockback_resistance.head",
+        "operation": "add_value",
+        "slot": "head",
+        "type": "minecraft:knockback_resistance"
+      }
+    ],
+    "!minecraft:repairable": {},
+    "!minecraft:enchantable": {},
+    "minecraft:item_model": "extended_industrialization:item/nano_quantum_helmet"
+  }
+}

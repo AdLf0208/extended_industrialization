@@ -27,8 +27,10 @@ pub mod runtime;
 pub mod support;
 
 use mod_api::{
-    self, ComponentTypesEvent, Flow, Hooks, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost,
+    self, ArmorHurtEvent, BlockDropsEvent, ComponentTypesEvent, EnchantedBlockLootEvent, Flow,
+    GetEnchantmentLevelEvent, Hooks, HostSide, ItemAttributeModifierEvent, LevelHost,
+    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
 };
 
 #[derive(Default)]
@@ -60,5 +62,58 @@ impl Hooks for Mod {
         event: &mut RunModCommandEvent<'_>,
     ) -> Flow {
         support::run_command(host, event)
+    }
+
+    /// `PlayerEvent.BreakSpeed`: a held electric tool's dig speed is energy-gated
+    /// (slice 19), exactly upstream's `getDestroySpeed`.
+    fn player_break_speed(&self, host: HostSide<'_>, event: &mut PlayerBreakSpeedEvent) -> Flow {
+        support::electric_break_speed(&host, event)
+    }
+
+    /// A player's break landed: a charged tool pays its per-block cost (the
+    /// area price once in 3x3, slice 19).
+    fn player_destroyed_block(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerDestroyedBlockEvent,
+    ) {
+        support::electric_destroyed_block(host, event);
+    }
+
+    /// `BlockDropsEvent`: a flat tool is not correct for drops, so its break
+    /// drops nothing (slice 19).
+    fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
+        support::electric_block_drops(level, event)
+    }
+
+    /// `GetEnchantmentLevelEvent`: a charged tool's mode enchantments count
+    /// at max level (slice 19).
+    fn get_enchantment_level(&self, event: &mut GetEnchantmentLevelEvent<'_>) {
+        support::electric_enchantment_level(event);
+    }
+
+    /// `EnchantedBlockLootEvent`: the same mode levels for block loot reads
+    /// (slice 19).
+    fn enchanted_block_loot(&self, level: &dyn LevelHost, event: &mut EnchantedBlockLootEvent<'_>) {
+        support::electric_enchanted_loot(level, event);
+    }
+
+    /// `ItemAttributeModifierEvent`: flat electric items grant nothing; charged
+    /// suit pieces take their speed/step modifiers (slice 19).
+    fn item_attribute_modifier(&self, event: &mut ItemAttributeModifierEvent<'_>) {
+        support::electric_attribute_modifiers(event);
+    }
+
+    /// `ArmorHurtEvent`: a charged suit piece pays its damage cost per hit
+    /// (slice 19).
+    fn armor_hurt(&self, host: &mut dyn ServerHost, event: &mut ArmorHurtEvent<'_>) -> Flow {
+        support::electric_armor_hurt(host, event)
+    }
+
+    /// Each player's tick: worn suit abilities run (slice 19).
+    fn player_tick_post(&self, host: HostSide<'_>, event: &mut PlayerTickPostEvent) {
+        if let HostSide::Server(server) = host {
+            support::worn_suit_tick(server, event.player);
+        }
     }
 }

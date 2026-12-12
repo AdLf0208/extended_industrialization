@@ -108,5 +108,19 @@
   "block.extended_industrialization.large_configurable_chest": "Large Configurable Chest",
   "item.extended_industrialization.large_configurable_chest": "Large Configurable Chest",
   "block.extended_industrialization.universal_transformer": "Universal Transformer",
-  "item.extended_industrialization.universal_transformer": "Universal Transformer"
+  "item.extended_industrialization.universal_transformer": "Universal Transformer",
+  "item.extended_industrialization.electric_chainsaw": "Electric Chainsaw",
+  "item.extended_industrialization.electric_mining_drill": "Electric Mining Drill",
+  "item.extended_industrialization.nano_saber": "Nano Saber",
+  "item.extended_industrialization.nano_quantum_saber": "Quantum Nano Saber",
+  "item.extended_industrialization.ultimate_laser_drill": "Ultimate Laser Drill",
+  "item.extended_industrialization.nano_helmet": "Nano Helmet",
+  "item.extended_industrialization.nano_chestplate": "Nano Chestplate",
+  "item.extended_industrialization.nano_gravichestplate": "Nano Gravichestplate",
+  "item.extended_industrialization.nano_leggings": "Nano Leggings",
+  "item.extended_industrialization.nano_boots": "Nano Boots",
+  "item.extended_industrialization.nano_quantum_helmet": "Quantum Nano Helmet",
+  "item.extended_industrialization.nano_quantum_chestplate": "Quantum Nano Chestplate",
+  "item.extended_industrialization.nano_quantum_leggings": "Quantum Nano Leggings",
+  "item.extended_industrialization.nano_quantum_boots": "Quantum Nano Boots"
 }

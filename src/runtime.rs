@@ -10509,6 +10509,419 @@ pub fn transformer_neighbour_tier(block_id: &str) -> Option<TeslaTier> {
     None
 }
 
+/// One electric tool use (`ElectricToolItem.ENERGY_COST` 2048 EU), in FE.
+pub const TOOL_COST_FE: i64 = 20_480;
+/// A 3x3 area mine (`ENERGY_COST * 3`), in FE.
+pub const TOOL_AREA_COST_FE: i64 = 61_440;
+/// A nano saber sweep (`ENERGY_COST * 4`), in FE.
+pub const TOOL_SWEEP_COST_FE: i64 = 81_920;
+/// One suit piece taking a hit (`ElectricArmorItem` damage cost 1024 EU), in FE.
+pub const SUIT_DAMAGE_FE: i64 = 10_240;
+
+/// The five electric tool kinds upstream registers (`EIItems.java:72-76`), with
+/// the jar's per-type capacity (60*20*CableTier max-transfer EU, at 10 FE/EU),
+/// attack damage (`Type.damage() - 1`), adjustable speed and 3x3 capability.
+/// The quantum saber has no energy store upstream (capacity 0, no capability).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    Drill,
+    Chainsaw,
+    Saber,
+    QuantumSaber,
+    Ultimate,
+}
+
+/// One electric tool's jar numbers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolSpec {
+    pub id: &'static str,
+    pub kind: ToolKind,
+    pub capacity_fe: i64,
+    pub attack_damage: f64,
+    pub adjustable_speed: bool,
+    pub can_do_3by3: bool,
+}
+
+/// The tool table (`ElectricToolItem.Type`, `EIItems.java:72-76`).
+pub const TOOLS: [ToolSpec; 5] = [
+    ToolSpec {
+        id: "extended_industrialization:electric_mining_drill",
+        kind: ToolKind::Drill,
+        capacity_fe: 98_304_000,
+        attack_damage: 7.0,
+        adjustable_speed: true,
+        can_do_3by3: true,
+    },
+    ToolSpec {
+        id: "extended_industrialization:electric_chainsaw",
+        kind: ToolKind::Chainsaw,
+        capacity_fe: 98_304_000,
+        attack_damage: 9.0,
+        adjustable_speed: true,
+        can_do_3by3: false,
+    },
+    ToolSpec {
+        id: "extended_industrialization:nano_saber",
+        kind: ToolKind::Saber,
+        capacity_fe: 98_304_000,
+        attack_damage: 14.0,
+        adjustable_speed: false,
+        can_do_3by3: false,
+    },
+    ToolSpec {
+        id: "extended_industrialization:nano_quantum_saber",
+        kind: ToolKind::QuantumSaber,
+        capacity_fe: 0,
+        attack_damage: 14.0,
+        adjustable_speed: false,
+        can_do_3by3: false,
+    },
+    ToolSpec {
+        id: "extended_industrialization:ultimate_laser_drill",
+        kind: ToolKind::Ultimate,
+        capacity_fe: 786_432_000,
+        attack_damage: 19.0,
+        adjustable_speed: true,
+        can_do_3by3: true,
+    },
+];
+
+/// The tool spec for an item id, if it is one of the five electric tools.
+#[must_use]
+pub fn tool_of(item: &str) -> Option<ToolSpec> {
+    TOOLS.iter().copied().find(|spec| spec.id == item)
+}
+
+/// How much of an `offer` a buffer of `capacity_fe` holding `held_fe` accepts
+/// (upstream's per-call input is the whole capacity; the room decides).
+#[must_use]
+pub fn charge_accepted(capacity_fe: i64, held_fe: i64, offer: i64) -> i64 {
+    capacity_fe.saturating_sub(held_fe).max(0).min(offer.max(0))
+}
+
+/// `ElectricToolItem.hasEnergy`: the quantum saber always; any other tool
+/// holds at least one use's 2048 EU.
+#[must_use]
+pub fn tool_has_energy(kind: ToolKind, energy_fe: i64) -> bool {
+    kind == ToolKind::QuantumSaber || energy_fe >= TOOL_COST_FE
+}
+
+/// What one mined block costs, and whether the 3x3 area runs: the area price
+/// (3 uses) when the toggle is on, the tool can do it and the store pays it;
+/// else the single price when it can pay that; else nothing (the caller then
+/// leaves the tool inert). The quantum saber never pays (it has no store).
+#[must_use]
+pub fn tool_mine_charge(kind: ToolKind, energy_fe: i64, do_3by3: bool) -> (i64, bool) {
+    if kind == ToolKind::QuantumSaber {
+        return (0, false);
+    }
+    let can_area = TOOLS
+        .iter()
+        .find(|spec| spec.kind == kind)
+        .is_some_and(|spec| spec.can_do_3by3);
+    if do_3by3 && can_area && energy_fe >= TOOL_AREA_COST_FE {
+        return (TOOL_AREA_COST_FE, true);
+    }
+    if energy_fe >= TOOL_COST_FE {
+        return (TOOL_COST_FE, false);
+    }
+    (0, false)
+}
+
+/// `ElectricToolItem.getDestroySpeed`: flat tools dig at 0, a charged tool on
+/// a correct block at its speed setting x10 (quartered in 3x3), on any other
+/// block at 1.
+#[must_use]
+pub fn tool_break_speed(
+    kind: ToolKind,
+    energy_fe: i64,
+    correct_for_drops: bool,
+    speed_setting: u32,
+    do_3by3: bool,
+) -> f32 {
+    if !tool_has_energy(kind, energy_fe) {
+        return 0.0;
+    }
+    if !correct_for_drops {
+        return 1.0;
+    }
+    let setting = speed_setting.clamp(1, 10);
+    let speed = setting as f32 * 10.0;
+    if do_3by3 { speed / 4.0 } else { speed }
+}
+
+/// A tool mode (`ElectricToolItem.Mode`): the enchantments the tool pretends
+/// to carry while charged, silence meaning none (beheading is a loot effect,
+/// not an enchantment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolMode {
+    SilkTouch,
+    Fortune,
+    FortuneLooting,
+    Looting,
+    Beheading,
+}
+
+/// The enchantments a mode grants at max level, as (id, level) pairs.
+#[must_use]
+pub fn tool_mode_enchantments(mode: ToolMode) -> &'static [(&'static str, u32)] {
+    match mode {
+        ToolMode::SilkTouch => &[("minecraft:silk_touch", 1)],
+        ToolMode::Fortune => &[("minecraft:fortune", 3)],
+        ToolMode::FortuneLooting => &[("minecraft:fortune", 3), ("minecraft:looting", 3)],
+        ToolMode::Looting => &[("minecraft:looting", 3)],
+        ToolMode::Beheading => &[],
+    }
+}
+
+/// The mode a fresh tool carries (`Type.modes` first).
+#[must_use]
+pub fn tool_default_mode(kind: ToolKind) -> ToolMode {
+    match kind {
+        ToolKind::Drill | ToolKind::Ultimate => ToolMode::SilkTouch,
+        ToolKind::Chainsaw => ToolMode::SilkTouch,
+        ToolKind::Saber | ToolKind::QuantumSaber => ToolMode::Looting,
+    }
+}
+
+/// The next mode in a type's cycle (sneak + use upstream).
+#[must_use]
+pub fn tool_mode_next(kind: ToolKind, mode: ToolMode) -> ToolMode {
+    match kind {
+        ToolKind::Drill => match mode {
+            ToolMode::SilkTouch => ToolMode::Fortune,
+            _ => ToolMode::SilkTouch,
+        },
+        ToolKind::Chainsaw | ToolKind::Ultimate => match mode {
+            ToolMode::SilkTouch => ToolMode::FortuneLooting,
+            _ => ToolMode::SilkTouch,
+        },
+        ToolKind::Saber | ToolKind::QuantumSaber => match mode {
+            ToolMode::Looting => ToolMode::Beheading,
+            _ => ToolMode::Looting,
+        },
+    }
+}
+
+/// A nano suit piece's ability (`NanoSuitAbility`): what wearing it charged
+/// and activated does, beyond its protection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuitAbility {
+    None,
+    NightVision,
+    Speed,
+    Step,
+    GraviFlight,
+    QuantumFlight,
+}
+
+/// One nano suit piece's jar numbers: capacity (60*20*MV-max EU by default,
+/// the gravichestplate's MI override, 0 quantum), defence/toughness/knockback
+/// (EIArmorMaterials: 6/3/0.1, quantum's empty defence map 0/0/0.1), slot word
+/// and ability.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SuitSpec {
+    pub id: &'static str,
+    pub slot: &'static str,
+    pub capacity_fe: i64,
+    pub defense: f64,
+    pub toughness: f64,
+    pub knockback_resistance: f64,
+    pub ability: SuitAbility,
+    pub quantum: bool,
+}
+
+/// The suit table (`EIItems.java:77-85`).
+pub const SUIT: [SuitSpec; 9] = [
+    SuitSpec {
+        id: "extended_industrialization:nano_helmet",
+        slot: "head",
+        capacity_fe: 12_288_000,
+        defense: 6.0,
+        toughness: 3.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::NightVision,
+        quantum: false,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_chestplate",
+        slot: "chest",
+        capacity_fe: 12_288_000,
+        defense: 6.0,
+        toughness: 3.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::None,
+        quantum: false,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_gravichestplate",
+        slot: "chest",
+        capacity_fe: 167_772_160,
+        defense: 6.0,
+        toughness: 3.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::GraviFlight,
+        quantum: false,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_leggings",
+        slot: "legs",
+        capacity_fe: 12_288_000,
+        defense: 6.0,
+        toughness: 3.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::Speed,
+        quantum: false,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_boots",
+        slot: "feet",
+        capacity_fe: 12_288_000,
+        defense: 6.0,
+        toughness: 3.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::Step,
+        quantum: false,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_quantum_helmet",
+        slot: "head",
+        capacity_fe: 0,
+        defense: 0.0,
+        toughness: 0.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::NightVision,
+        quantum: true,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_quantum_chestplate",
+        slot: "chest",
+        capacity_fe: 0,
+        defense: 0.0,
+        toughness: 0.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::QuantumFlight,
+        quantum: true,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_quantum_leggings",
+        slot: "legs",
+        capacity_fe: 0,
+        defense: 0.0,
+        toughness: 0.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::Speed,
+        quantum: true,
+    },
+    SuitSpec {
+        id: "extended_industrialization:nano_quantum_boots",
+        slot: "feet",
+        capacity_fe: 0,
+        defense: 0.0,
+        toughness: 0.0,
+        knockback_resistance: 0.1,
+        ability: SuitAbility::Step,
+        quantum: true,
+    },
+];
+
+/// The suit spec for an item id, if it is one of the nine nano pieces.
+#[must_use]
+pub fn suit_of(item: &str) -> Option<SuitSpec> {
+    SUIT.iter().copied().find(|spec| spec.id == item)
+}
+
+/// `ElectricArmorItem.hasEnergy`: quantum pieces always; any other piece
+/// holds at least the 1024 EU damage cost. Below it the piece grants nothing
+/// (its modifiers are cleared upstream).
+#[must_use]
+pub fn suit_has_energy(spec: &SuitSpec, energy_fe: i64) -> bool {
+    spec.quantum || energy_fe >= SUIT_DAMAGE_FE
+}
+
+/// One tick of an activated, charged piece's ability (`ability/*`): night
+/// vision 4 EU, speed and step 2 EU, the gravichestplate 1024 EU while
+/// actually flying, the quantum flight and the plain chestplate nothing.
+#[must_use]
+pub fn suit_tick_cost_fe(spec: &SuitSpec, flying: bool) -> i64 {
+    match spec.ability {
+        SuitAbility::NightVision => 40,
+        SuitAbility::Speed | SuitAbility::Step => 20,
+        SuitAbility::GraviFlight => {
+            if flying {
+                SUIT_DAMAGE_FE
+            } else {
+                0
+            }
+        }
+        SuitAbility::None | SuitAbility::QuantumFlight => 0,
+    }
+}
+
+/// The block an axe strips a log or stem into (vanilla's strip set), if this
+/// is one.
+#[must_use]
+pub fn stripped_id(block: &str) -> Option<&'static str> {
+    const STRIPPED: &[(&str, &str)] = &[
+        ("minecraft:oak_log", "minecraft:stripped_oak_log"),
+        ("minecraft:oak_wood", "minecraft:stripped_oak_wood"),
+        ("minecraft:spruce_log", "minecraft:stripped_spruce_log"),
+        ("minecraft:spruce_wood", "minecraft:stripped_spruce_wood"),
+        ("minecraft:birch_log", "minecraft:stripped_birch_log"),
+        ("minecraft:birch_wood", "minecraft:stripped_birch_wood"),
+        ("minecraft:jungle_log", "minecraft:stripped_jungle_log"),
+        ("minecraft:jungle_wood", "minecraft:stripped_jungle_wood"),
+        ("minecraft:acacia_log", "minecraft:stripped_acacia_log"),
+        ("minecraft:acacia_wood", "minecraft:stripped_acacia_wood"),
+        ("minecraft:dark_oak_log", "minecraft:stripped_dark_oak_log"),
+        (
+            "minecraft:dark_oak_wood",
+            "minecraft:stripped_dark_oak_wood",
+        ),
+        ("minecraft:mangrove_log", "minecraft:stripped_mangrove_log"),
+        (
+            "minecraft:mangrove_wood",
+            "minecraft:stripped_mangrove_wood",
+        ),
+        ("minecraft:cherry_log", "minecraft:stripped_cherry_log"),
+        ("minecraft:cherry_wood", "minecraft:stripped_cherry_wood"),
+        ("minecraft:pale_oak_log", "minecraft:stripped_pale_oak_log"),
+        (
+            "minecraft:pale_oak_wood",
+            "minecraft:stripped_pale_oak_wood",
+        ),
+        ("minecraft:crimson_stem", "minecraft:stripped_crimson_stem"),
+        (
+            "minecraft:crimson_hyphae",
+            "minecraft:stripped_crimson_hyphae",
+        ),
+        ("minecraft:warped_stem", "minecraft:stripped_warped_stem"),
+        (
+            "minecraft:warped_hyphae",
+            "minecraft:stripped_warped_hyphae",
+        ),
+        ("minecraft:bamboo_block", "minecraft:stripped_bamboo_block"),
+    ];
+    STRIPPED
+        .iter()
+        .find(|(from, _)| *from == block)
+        .map(|(_, to)| *to)
+}
+
+/// The block a shovel flattens soil into (vanilla's flatten set), if this is
+/// one.
+#[must_use]
+pub fn flattened_id(block: &str) -> Option<&'static str> {
+    match block {
+        "minecraft:grass_block"
+        | "minecraft:podzol"
+        | "minecraft:coarse_dirt"
+        | "minecraft:mycelium"
+        | "minecraft:rooted_dirt" => Some("minecraft:dirt_path"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15138,5 +15551,210 @@ mod tests {
         assert_eq!(status.from, TeslaTier::Lv);
         assert_eq!(status.to, TeslaTier::Mv);
         assert!(status.step_up);
+    }
+
+    #[test]
+    fn tool_table_carries_the_jars_capacities_and_damage() {
+        let drill = tool_of("extended_industrialization:electric_mining_drill").unwrap();
+        assert_eq!(drill.capacity_fe, 98_304_000);
+        assert_eq!(drill.attack_damage, 7.0);
+        assert!(drill.adjustable_speed && drill.can_do_3by3);
+        let saw = tool_of("extended_industrialization:electric_chainsaw").unwrap();
+        assert_eq!(saw.capacity_fe, 98_304_000);
+        assert_eq!(saw.attack_damage, 9.0);
+        assert!(saw.adjustable_speed && !saw.can_do_3by3);
+        let saber = tool_of("extended_industrialization:nano_saber").unwrap();
+        assert_eq!(saber.capacity_fe, 98_304_000);
+        assert_eq!(saber.attack_damage, 14.0);
+        assert!(!saber.adjustable_speed && !saber.can_do_3by3);
+        let quantum = tool_of("extended_industrialization:nano_quantum_saber").unwrap();
+        assert_eq!(quantum.capacity_fe, 0);
+        assert_eq!(quantum.attack_damage, 14.0);
+        let ultimate = tool_of("extended_industrialization:ultimate_laser_drill").unwrap();
+        assert_eq!(ultimate.capacity_fe, 786_432_000);
+        assert_eq!(ultimate.attack_damage, 19.0);
+        assert!(ultimate.adjustable_speed && ultimate.can_do_3by3);
+        assert!(tool_of("minecraft:iron_pickaxe").is_none());
+        assert!(tool_of("extended_industrialization:nano_helmet").is_none());
+    }
+
+    #[test]
+    fn charge_acceptance_clamps_to_the_buffer_room() {
+        assert_eq!(charge_accepted(98_304_000, 98_303_990, 20_480), 10);
+        assert_eq!(charge_accepted(98_304_000, 98_304_000, 20_480), 0);
+        assert_eq!(charge_accepted(98_304_000, 0, 20_480), 20_480);
+        assert_eq!(charge_accepted(12_288_000, 12_288_000 - 5, 100), 5);
+    }
+
+    #[test]
+    fn uncharged_tool_refuses_and_pays_exact_costs() {
+        assert_eq!(TOOL_COST_FE, 20_480);
+        assert_eq!(TOOL_AREA_COST_FE, 61_440);
+        assert_eq!(TOOL_SWEEP_COST_FE, 81_920);
+        assert!(!tool_has_energy(ToolKind::Drill, 20_479));
+        assert!(tool_has_energy(ToolKind::Drill, 20_480));
+        assert!(tool_has_energy(ToolKind::QuantumSaber, 0));
+        assert_eq!(tool_mine_charge(ToolKind::Drill, 0, false), (0, false));
+        assert_eq!(
+            tool_mine_charge(ToolKind::Drill, 20_480, false),
+            (20_480, false)
+        );
+        assert_eq!(
+            tool_mine_charge(ToolKind::Ultimate, 61_440, true),
+            (61_440, true)
+        );
+        assert_eq!(
+            tool_mine_charge(ToolKind::Ultimate, 20_480, true),
+            (20_480, false),
+            "a 3x3 tool short of the area price mines single"
+        );
+        assert_eq!(
+            tool_mine_charge(ToolKind::QuantumSaber, 0, false),
+            (0, false)
+        );
+    }
+
+    #[test]
+    fn break_speed_is_zero_flat_and_setting_times_ten_charged() {
+        assert_eq!(tool_break_speed(ToolKind::Drill, 0, true, 10, false), 0.0);
+        assert_eq!(
+            tool_break_speed(ToolKind::Drill, 20_480, true, 10, false),
+            100.0
+        );
+        assert_eq!(
+            tool_break_speed(ToolKind::Drill, 20_480, true, 10, true),
+            25.0
+        );
+        assert_eq!(
+            tool_break_speed(ToolKind::Drill, 20_480, true, 3, false),
+            30.0
+        );
+        assert_eq!(
+            tool_break_speed(ToolKind::Drill, 20_480, false, 10, false),
+            1.0
+        );
+        assert_eq!(
+            tool_break_speed(ToolKind::QuantumSaber, 0, true, 10, false),
+            100.0
+        );
+    }
+
+    #[test]
+    fn tool_modes_cycle_and_carry_the_jars_enchantments() {
+        assert_eq!(tool_default_mode(ToolKind::Drill), ToolMode::SilkTouch);
+        assert_eq!(
+            tool_mode_next(ToolKind::Drill, ToolMode::SilkTouch),
+            ToolMode::Fortune
+        );
+        assert_eq!(
+            tool_mode_next(ToolKind::Drill, ToolMode::Fortune),
+            ToolMode::SilkTouch
+        );
+        assert_eq!(
+            tool_mode_next(ToolKind::Chainsaw, ToolMode::SilkTouch),
+            ToolMode::FortuneLooting
+        );
+        assert_eq!(
+            tool_mode_next(ToolKind::Saber, ToolMode::Looting),
+            ToolMode::Beheading
+        );
+        assert_eq!(
+            tool_mode_next(ToolKind::Saber, ToolMode::Beheading),
+            ToolMode::Looting
+        );
+        assert_eq!(
+            tool_mode_enchantments(ToolMode::FortuneLooting),
+            &[("minecraft:fortune", 3), ("minecraft:looting", 3)]
+        );
+        assert_eq!(
+            tool_mode_enchantments(ToolMode::SilkTouch),
+            &[("minecraft:silk_touch", 1)]
+        );
+        assert!(tool_mode_enchantments(ToolMode::Beheading).is_empty());
+    }
+
+    #[test]
+    fn suit_table_carries_the_jars_capacities_defence_and_abilities() {
+        let helmet = suit_of("extended_industrialization:nano_helmet").unwrap();
+        assert_eq!(helmet.capacity_fe, 12_288_000);
+        assert_eq!(helmet.defense, 6.0);
+        assert_eq!(helmet.toughness, 3.0);
+        assert_eq!(helmet.knockback_resistance, 0.1);
+        assert_eq!(helmet.slot, "head");
+        assert_eq!(helmet.ability, SuitAbility::NightVision);
+        assert!(!helmet.quantum);
+        let gravi = suit_of("extended_industrialization:nano_gravichestplate").unwrap();
+        assert_eq!(gravi.capacity_fe, 167_772_160);
+        assert_eq!(gravi.ability, SuitAbility::GraviFlight);
+        assert_eq!(gravi.slot, "chest");
+        let quantum = suit_of("extended_industrialization:nano_quantum_chestplate").unwrap();
+        assert_eq!(quantum.capacity_fe, 0);
+        assert_eq!(quantum.defense, 0.0);
+        assert_eq!(quantum.ability, SuitAbility::QuantumFlight);
+        assert!(quantum.quantum);
+        let qboots = suit_of("extended_industrialization:nano_quantum_boots").unwrap();
+        assert_eq!(qboots.slot, "feet");
+        assert_eq!(qboots.ability, SuitAbility::Step);
+        assert!(suit_of("extended_industrialization:nano_saber").is_none());
+    }
+
+    #[test]
+    fn suit_thresholds_and_tick_costs_match_the_jar() {
+        let helmet = suit_of("extended_industrialization:nano_helmet").unwrap();
+        assert!(!suit_has_energy(&helmet, 10_239));
+        assert!(suit_has_energy(&helmet, 10_240));
+        let qhelmet = suit_of("extended_industrialization:nano_quantum_helmet").unwrap();
+        assert!(suit_has_energy(&qhelmet, 0));
+        assert_eq!(suit_tick_cost_fe(&helmet, false), 40);
+        let legs = suit_of("extended_industrialization:nano_leggings").unwrap();
+        assert_eq!(suit_tick_cost_fe(&legs, false), 20);
+        let boots = suit_of("extended_industrialization:nano_boots").unwrap();
+        assert_eq!(suit_tick_cost_fe(&boots, false), 20);
+        let gravi = suit_of("extended_industrialization:nano_gravichestplate").unwrap();
+        assert_eq!(suit_tick_cost_fe(&gravi, false), 0);
+        assert_eq!(suit_tick_cost_fe(&gravi, true), 10_240);
+        let qchest = suit_of("extended_industrialization:nano_quantum_chestplate").unwrap();
+        assert_eq!(suit_tick_cost_fe(&qchest, true), 0);
+        let chest = suit_of("extended_industrialization:nano_chestplate").unwrap();
+        assert_eq!(suit_tick_cost_fe(&chest, true), 0);
+        assert_eq!(SUIT_DAMAGE_FE, 10_240);
+    }
+
+    #[test]
+    fn strip_and_flatten_tables_match_vanilla_tool_actions() {
+        assert_eq!(
+            stripped_id("minecraft:oak_log"),
+            Some("minecraft:stripped_oak_log")
+        );
+        assert_eq!(
+            stripped_id("minecraft:crimson_stem"),
+            Some("minecraft:stripped_crimson_stem")
+        );
+        assert_eq!(
+            stripped_id("minecraft:bamboo_block"),
+            Some("minecraft:stripped_bamboo_block")
+        );
+        assert_eq!(stripped_id("minecraft:stone"), None);
+        assert_eq!(
+            flattened_id("minecraft:grass_block"),
+            Some("minecraft:dirt_path")
+        );
+        assert_eq!(
+            flattened_id("minecraft:podzol"),
+            Some("minecraft:dirt_path")
+        );
+        assert_eq!(
+            flattened_id("minecraft:mycelium"),
+            Some("minecraft:dirt_path")
+        );
+        assert_eq!(
+            flattened_id("minecraft:coarse_dirt"),
+            Some("minecraft:dirt_path")
+        );
+        assert_eq!(
+            flattened_id("minecraft:rooted_dirt"),
+            Some("minecraft:dirt_path")
+        );
+        assert_eq!(flattened_id("minecraft:stone"), None);
     }
 }

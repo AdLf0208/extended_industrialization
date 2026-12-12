@@ -9,13 +9,18 @@
 use std::array;
 
 use mod_api::{
-    self, ActiveEffect, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
-    BlockEntityTickReply, BlockEntityTicksEvent, BlockPart, BlockUpdateFlags, CanPlaceItemEvent,
+    self, ActiveEffect, ArmorHurtEvent, AttributeModifier, AttributeOperation, BlockDropsEvent,
+    BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent, BlockEntityTickReply,
+    BlockEntityTicksEvent, BlockFace, BlockPart, BlockUpdateFlags, CanPlaceItemEvent, ClientHost,
     Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction,
-    ENERGY, FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack, Host, HostTransaction, ITEMS,
-    Identifier, InteractionResult, ItemKey, ItemResource, ItemStack, LevelSide, ModContainer,
-    ModEnergyBuffer, ModFluidTanks, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, Tag, Text, UseItemOnEvent,
+    ENERGY, EnchantedBlockLootEvent, EnergyHandler, EquipmentSlot, EquipmentSlotGroup, FLUIDS,
+    Flow, FluidIdentity, FluidResource, FluidStack, GetEnchantmentLevelEvent, Hand, Host,
+    HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEMS, Identifier,
+    InteractionResult, ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey,
+    ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost, LevelSide, ModContainer,
+    ModEnergyBuffer, ModFluidTanks, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
+    Text, TooltipEvent, Transaction, UseItemEvent, UseItemOnEvent, UseOnEvent,
 };
 
 use crate::runtime::{
@@ -30,18 +35,21 @@ use crate::runtime::{
     Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY,
     INPUT_SLOTS, INPUT_TANK, ItemSpec, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS,
     Panel, PanelSpec, PanelTier, Ports, SLOTS, STACK_SIZE, STEAM, STEEL_EXTRACTOR_ID,
-    STEEL_EXTRACTOR_TANK_MB, Saved, Sky, Status, SteamExtractor, SteamExtractorPorts,
-    SteamWasteCollector, SteamWastePorts, Sun, TANK_CAPACITY_MB, TESLA_COIL_ID, TESLA_COIL_RANGE,
-    TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TRANSFORMER_ID,
-    TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, TransformerConfig,
-    TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
-    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
-    beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan, chest_extractable_slots,
-    chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
-    farmer_shape_matches, farmer_tiles, hive_pos, panel, recipe, tesla_check, tesla_coil,
-    tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx,
-    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
-    waste_area,
+    STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status, SteamExtractor,
+    SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, SuitAbility, Sun, TANK_CAPACITY_MB,
+    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
+    TESLA_TOWER_TIERS, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPorts,
+    TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode, ToolSpec,
+    TransformerConfig, TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water,
+    Weather, array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id,
+    beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan,
+    chest_extractable_slots, chest_face_offset, composter_recipe_id, farmer_can_plant,
+    farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles, flattened_id,
+    hive_pos, panel, recipe, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
+    tesla_coil, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx,
+    tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments,
+    tool_mode_next, tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier,
+    transformer_tier_from_word, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -130,6 +138,35 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     }
     declare_chest(r);
     declare_transformer(r);
+    declare_electric(r);
+}
+
+/// Declare the electric tools and nano suit pieces (slice 19): one item Part
+/// per item and, except the quantum saber (upstream registers no energy
+/// capability for it, its capacity being 0), its `ITEM_ENERGY` buffer at the
+/// jar's per-item capacity. The quantum suit pieces declare a zero buffer,
+/// matching upstream's registered-but-empty capability.
+fn declare_electric(r: &mut dyn Registrar) {
+    for spec in TOOLS {
+        let key = r.item_key(spec.id);
+        remember_electric_item(spec.id, key);
+        r.item_part(key, ElectricItem);
+        if spec.kind != ToolKind::QuantumSaber {
+            let capacity = spec.capacity_fe;
+            r.item_capability(&mod_api::ITEM_ENERGY, spec.id, move |_, place| {
+                Some(Box::new(ItemEnergy::new(place.clone(), capacity)))
+            });
+        }
+    }
+    for spec in SUIT {
+        let key = r.item_key(spec.id);
+        remember_electric_item(spec.id, key);
+        r.item_part(key, ElectricItem);
+        let capacity = spec.capacity_fe;
+        r.item_capability(&mod_api::ITEM_ENERGY, spec.id, move |_, place| {
+            Some(Box::new(ItemEnergy::new(place.clone(), capacity)))
+        });
+    }
 }
 
 /// The processing array's extra slot: the machine stack upstream's GUI slot holds (slot 4,
@@ -304,6 +341,24 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         "extended_industrialization energypush <amount:integer> <pos:block_pos> <face:word>",
         2,
     ));
+    event
+        .commands
+        .push(Command::new("extended_industrialization tool"));
+    event.commands.push(Command::op(
+        "extended_industrialization toolcharge <amount:integer>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization toolset <what:word> <value:word>",
+        2,
+    ));
+    event
+        .commands
+        .push(Command::new("extended_industrialization suit"));
+    event.commands.push(Command::op(
+        "extended_industrialization suitcharge <slot:word> <amount:integer>",
+        2,
+    ));
 }
 
 /// The `/extended_industrialization` command bodies (upstream registers no command of its own;
@@ -360,6 +415,26 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("energypush") => {
             push_energy(host, event.command);
+            Flow::Cancel
+        }
+        Some("tool") => {
+            tool_report(host);
+            Flow::Cancel
+        }
+        Some("toolcharge") => {
+            tool_charge_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("toolset") => {
+            tool_set_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("suit") => {
+            suit_report(host);
+            Flow::Cancel
+        }
+        Some("suitcharge") => {
+            suit_charge_command(host, event.command);
             Flow::Cancel
         }
         _ => Flow::Continue,
@@ -6730,6 +6805,1296 @@ fn set_calcification(host: &mut dyn ServerHost, command: &CommandInvocation) {
     say(host, format!("Calcification set to {ticks} ticks."));
 }
 
+// ---------------------------------------------------------------------------
+// Electric tools and the nano suit (slice 19)
+// ---------------------------------------------------------------------------
+
+/// The FE buffer key inside `minecraft:custom_data`, the shape the campaign's
+/// item-energy handlers keep (mininggadgets/powah precedent).
+const ITEM_ENERGY_KEY: &str = "horizon_energy";
+/// The tool mode key (`EIComponents.ELECTRIC_TOOL_MODE` upstream).
+const MODE_KEY: &str = "ei_mode";
+/// The activated key (`EIComponents.ACTIVATED` upstream): 3x3 on tools, the
+/// ability toggle on suit pieces.
+const ON_KEY: &str = "ei_on";
+/// The tool speed setting key (`EIComponents.ELECTRIC_TOOL_SPEED` upstream).
+const SPEED_KEY: &str = "ei_speed";
+/// The component every one of those keys lives in.
+const ITEM_CUSTOM_DATA: &str = "minecraft:custom_data";
+
+/// The `minecraft:custom_data` compound of `stack`, empty when it carries none.
+fn item_data_of(stack: &ItemStack) -> Compound {
+    match stack
+        .components()
+        .and_then(|components| components.as_nbt().get(&ITEM_CUSTOM_DATA.into()).cloned())
+    {
+        Some(Tag::Compound(data)) => data,
+        _ => Compound::new(),
+    }
+}
+
+/// Replace `stack`'s `minecraft:custom_data` with `data`, keeping other components.
+fn write_item_data(stack: &mut ItemStack, data: Compound) {
+    let mut patch = Compound::new();
+    if data.is_empty() {
+        patch.insert(
+            format!("!{ITEM_CUSTOM_DATA}").as_str().into(),
+            Tag::Compound(Compound::new()),
+        );
+    } else {
+        patch.insert(ITEM_CUSTOM_DATA.into(), Tag::Compound(data));
+    }
+    let _ = stack.apply_components(&patch);
+}
+
+/// The FE `stack` holds, clamped to its buffer (0 for an item with none).
+fn item_energy_of(stack: &ItemStack, capacity_fe: i64) -> i64 {
+    match item_data_of(stack).get(&ITEM_ENERGY_KEY.into()) {
+        Some(Tag::Int(energy)) => i64::from(*energy).clamp(0, capacity_fe.max(0)),
+        _ => 0,
+    }
+}
+
+/// Keep `energy_fe` on `stack` beside its other keys; 0 removes the key.
+fn apply_item_energy(stack: &mut ItemStack, energy_fe: i64, capacity_fe: i64) {
+    let mut data = item_data_of(stack);
+    let energy = energy_fe.clamp(0, capacity_fe.max(0));
+    if energy == 0 {
+        data.remove(&ITEM_ENERGY_KEY.into());
+    } else {
+        data.insert(
+            ITEM_ENERGY_KEY.into(),
+            Tag::Int(i32::try_from(energy).unwrap_or(i32::MAX)),
+        );
+    }
+    write_item_data(stack, data);
+}
+
+/// A held tool's mode, speed setting and activated toggle from its own data.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ToolState {
+    mode: ToolMode,
+    speed: u32,
+    on: bool,
+}
+
+fn tool_state_of(stack: &ItemStack, kind: ToolKind) -> ToolState {
+    let data = item_data_of(stack);
+    let mode = match data.get(&MODE_KEY.into()) {
+        Some(Tag::String(word)) => match word.to_string_lossy().as_str() {
+            "fortune" => ToolMode::Fortune,
+            "fortune_looting" => ToolMode::FortuneLooting,
+            "looting" => ToolMode::Looting,
+            "beheading" => ToolMode::Beheading,
+            _ => ToolMode::SilkTouch,
+        },
+        _ => tool_default_mode(kind),
+    };
+    let mode = if matches!(
+        (kind, mode),
+        (ToolKind::Drill, ToolMode::SilkTouch | ToolMode::Fortune)
+            | (
+                ToolKind::Chainsaw | ToolKind::Ultimate,
+                ToolMode::SilkTouch | ToolMode::FortuneLooting
+            )
+            | (
+                ToolKind::Saber | ToolKind::QuantumSaber,
+                ToolMode::Looting | ToolMode::Beheading
+            )
+    ) {
+        mode
+    } else {
+        tool_default_mode(kind)
+    };
+    let speed = match data.get(&SPEED_KEY.into()) {
+        Some(Tag::Int(speed)) => (*speed).clamp(1, 10) as u32,
+        _ => 10,
+    };
+    let on = match data.get(&ON_KEY.into()) {
+        Some(Tag::Byte(byte)) => *byte != 0,
+        _ => false,
+    };
+    ToolState { mode, speed, on }
+}
+
+fn mode_word(mode: ToolMode) -> &'static str {
+    match mode {
+        ToolMode::SilkTouch => "silk_touch",
+        ToolMode::Fortune => "fortune",
+        ToolMode::FortuneLooting => "fortune_looting",
+        ToolMode::Looting => "looting",
+        ToolMode::Beheading => "beheading",
+    }
+}
+
+fn mode_from_word(word: &str) -> Option<ToolMode> {
+    match word {
+        "silk_touch" => Some(ToolMode::SilkTouch),
+        "fortune" => Some(ToolMode::Fortune),
+        "fortune_looting" => Some(ToolMode::FortuneLooting),
+        "looting" => Some(ToolMode::Looting),
+        "beheading" => Some(ToolMode::Beheading),
+        _ => None,
+    }
+}
+
+/// A suit piece's activated toggle (default on upstream), from its own data.
+fn suit_on_of(stack: &ItemStack) -> bool {
+    match item_data_of(stack).get(&ON_KEY.into()) {
+        Some(Tag::Byte(byte)) => *byte != 0,
+        _ => true,
+    }
+}
+
+/// Write one stack's tool/suit keys through its inventory slot (a held stack's
+/// own exchange is a no-op for the hand, the mininggadgets lesson).
+fn set_held_stack(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: ItemStack) {
+    let slot = match hand {
+        Hand::Main => u32::try_from(player.selected_slot(&*host).unwrap_or(0)).unwrap_or(0),
+        _ => 40,
+    };
+    let _ = player.set_inventory_slot(host, slot, Some(stack));
+}
+
+/// An electric item's FE buffer as `Capabilities.Energy.ITEM`: the jar's
+/// per-item capacity, kept in the item's `horizon_energy` key.
+struct ItemEnergy {
+    place: ItemPlace,
+    capacity: i64,
+}
+
+impl ItemEnergy {
+    fn new(place: ItemPlace, capacity: i64) -> Self {
+        Self { place, capacity }
+    }
+
+    fn held(&self, host: &mut dyn ServerHost) -> i64 {
+        self.place
+            .stack(host)
+            .map_or(0, |stack| item_energy_of(&stack, self.capacity))
+    }
+
+    fn move_to(&self, host: &mut dyn ServerHost, tx: &Transaction, target: i64) -> i64 {
+        if let ItemPlace::PlayerHand { player: uuid, hand } = self.place {
+            let Some(owner) = host.player(uuid) else {
+                return 0;
+            };
+            let Some(mut stack) = self.place.stack(host) else {
+                return 0;
+            };
+            let before = item_energy_of(&stack, self.capacity);
+            apply_item_energy(&mut stack, target, self.capacity);
+            let moved = item_energy_of(&stack, self.capacity) - before;
+            if moved == 0 {
+                return 0;
+            }
+            set_held_stack(host, owner, hand, stack);
+            return moved;
+        }
+        let mut moved = 0;
+        let went = self.place.edit(host, tx, |stack| {
+            let before = item_energy_of(stack, self.capacity);
+            apply_item_energy(stack, target, self.capacity);
+            moved = item_energy_of(stack, self.capacity) - before;
+        });
+        if went { moved } else { 0 }
+    }
+}
+
+impl EnergyHandler for ItemEnergy {
+    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+        u32::try_from(self.held(host)).unwrap_or(0)
+    }
+
+    fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+        u32::try_from(self.capacity.max(0)).unwrap_or(u32::MAX)
+    }
+
+    fn insert(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
+        let held = self.held(host);
+        let room = self.capacity.saturating_sub(held);
+        let want = i64::from(amount).min(room);
+        if want <= 0 {
+            return 0;
+        }
+        u32::try_from(self.move_to(host, tx, held + want)).unwrap_or(0)
+    }
+
+    fn extract(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
+        let held = self.held(host);
+        let want = i64::from(amount).min(held);
+        if want <= 0 {
+            return 0;
+        }
+        u32::try_from(-self.move_to(host, tx, held - want)).unwrap_or(0)
+    }
+}
+
+/// Pay `cost_fe` out of the item at `place` through its capability; false when
+/// it cannot pay in full (nothing is spent then). Quantum items have no store
+/// and always "pay" (their upstream tryUseEnergy is a no-op).
+fn spend_at(host: &mut dyn ServerHost, place: &ItemPlace, cost_fe: i64) -> bool {
+    if cost_fe <= 0 {
+        return true;
+    }
+    let Some(energy) = place.capability(host, &mod_api::ITEM_ENERGY) else {
+        return false;
+    };
+    let want = u32::try_from(cost_fe).unwrap_or(u32::MAX);
+    let took = host
+        .transaction(|host, tx| Ok::<u32, std::convert::Infallible>(energy.extract(host, tx, want)))
+        .unwrap_or(0);
+    if i64::from(took) >= cost_fe {
+        return true;
+    }
+    let _ = host
+        .transaction(|host, tx| Ok::<u32, std::convert::Infallible>(energy.insert(host, tx, took)));
+    false
+}
+
+/// Set the item at `place` to `target_fe` through its capability; answers what
+/// it now holds, or `None` when the place has no buffer (the quantum saber).
+fn set_place_energy(host: &mut dyn ServerHost, place: &ItemPlace, target_fe: i64) -> Option<i64> {
+    let energy = place.capability(host, &mod_api::ITEM_ENERGY)?;
+    let held = i64::from(energy.amount(host));
+    let capacity = i64::from(energy.capacity(host));
+    let target = target_fe.clamp(0, capacity);
+    if target > held {
+        let offer = u32::try_from(target - held).unwrap_or(u32::MAX);
+        let _ = host.transaction(|host, tx| {
+            Ok::<u32, std::convert::Infallible>(energy.insert(host, tx, offer))
+        });
+    } else if target < held {
+        let want = u32::try_from(held - target).unwrap_or(u32::MAX);
+        let _ = host.transaction(|host, tx| {
+            Ok::<u32, std::convert::Infallible>(energy.extract(host, tx, want))
+        });
+    }
+    Some(i64::from(energy.amount(host)))
+}
+
+fn hand_place(player: PlayerRef, hand: Hand) -> ItemPlace {
+    ItemPlace::PlayerHand {
+        player: player.uuid(),
+        hand,
+    }
+}
+
+/// The inventory slot index of a worn piece's word (100 feet .. 103 head).
+fn suit_slot_index(slot: &str) -> Option<i32> {
+    match slot {
+        "feet" => Some(100),
+        "legs" => Some(101),
+        "chest" => Some(102),
+        "head" => Some(103),
+        _ => None,
+    }
+}
+
+fn equipment_slot_of(word: &str) -> Option<EquipmentSlot> {
+    match word {
+        "head" => Some(EquipmentSlot::Head),
+        "chest" => Some(EquipmentSlot::Chest),
+        "legs" => Some(EquipmentSlot::Legs),
+        "feet" => Some(EquipmentSlot::Feet),
+        _ => None,
+    }
+}
+
+/// Deduct `cost_fe` from a worn stack clone (the caller writes it back with
+/// `set_equipment`); false when it cannot pay in full.
+fn deduct_worn(stack: &mut ItemStack, capacity_fe: i64, cost_fe: i64) -> bool {
+    let held = item_energy_of(stack, capacity_fe);
+    if held < cost_fe {
+        return false;
+    }
+    apply_item_energy(stack, held - cost_fe, capacity_fe);
+    true
+}
+
+// The 3x3 area break in flight: one centre break's hook must not charge (or
+// re-trigger) for the neighbours it breaks itself.
+thread_local! {
+    static AREA_BREAK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The electric items' keys, resolved once at registration: the host-less
+/// hooks (`block_drops`, `get_enchantment_level`, `item_attribute_modifier`)
+/// cannot name an item, so stacks are matched by the keys remembered here
+/// (powah's `remember_item` pattern).
+static ELECTRIC_KEYS: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashMap<&'static str, ItemKey>>,
+> = std::sync::OnceLock::new();
+
+fn electric_keys() -> &'static std::sync::RwLock<std::collections::HashMap<&'static str, ItemKey>> {
+    ELECTRIC_KEYS.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+fn remember_electric_item(id: &'static str, key: ItemKey) {
+    electric_keys()
+        .write()
+        .expect("the electric item table is written at registration only")
+        .insert(id, key);
+}
+
+/// The tool spec of a stack, matched by its remembered key (host-free).
+fn tool_spec_of_stack(stack: &ItemStack) -> Option<ToolSpec> {
+    let keys = electric_keys().read().expect("the electric item table");
+    TOOLS
+        .iter()
+        .copied()
+        .find(|spec| keys.get(spec.id).is_some_and(|key| stack.item() == *key))
+}
+
+/// The suit spec of a stack, matched by its remembered key (host-free).
+fn suit_spec_of_stack(stack: &ItemStack) -> Option<crate::runtime::SuitSpec> {
+    let keys = electric_keys().read().expect("the electric item table");
+    SUIT.iter()
+        .copied()
+        .find(|spec| keys.get(spec.id).is_some_and(|key| stack.item() == *key))
+}
+
+/// One Part for all fourteen electric items: tools answer their use, mining
+/// wear and hold; suit pieces answer their bar and tooltip (their tick is the
+/// player tick, which reads all worn slots at once).
+struct ElectricItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for ElectricItem {
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let id = match &host {
+            HostSide::Server(server) => event.stack.item().id(&**server),
+            HostSide::Client(client) => event.stack.item().id(&**client),
+        };
+        let HostSide::Server(server) = host else {
+            // The client predicts the swing only (mode write and sweep are server work).
+            return tool_of(&id).map(|_| InteractionResult::Success);
+        };
+        let player = server.player(event.player)?;
+        let spec = tool_of(&id)?;
+        let sneak = player.entity().is_shift_key_down(&*server).unwrap_or(false);
+        if sneak {
+            // Sneak + use cycles the mode (upstream `use`).
+            let place = hand_place(player, event.hand);
+            let mut stack = place.stack(&mut *server)?;
+            let state = tool_state_of(&stack, spec.kind);
+            let next = tool_mode_next(spec.kind, state.mode);
+            let mut data = item_data_of(&stack);
+            data.insert(MODE_KEY.into(), Tag::String(mode_word(next).into()));
+            write_item_data(&mut stack, data);
+            set_held_stack(server, player, event.hand, stack);
+            let _ = server.commands().feedback(Text::literal(format!(
+                "Tool mode set to {}.",
+                mode_word(next)
+            )));
+            return Some(InteractionResult::Success);
+        }
+        if matches!(spec.kind, ToolKind::Saber | ToolKind::QuantumSaber) {
+            let spec_energy = item_energy_of(event.stack, spec.capacity_fe);
+            if !tool_has_energy(spec.kind, spec_energy) {
+                return None;
+            }
+            if spec.kind != ToolKind::QuantumSaber
+                && !spend_at(server, &hand_place(player, event.hand), TOOL_SWEEP_COST_FE)
+            {
+                return None;
+            }
+            saber_sweep(server, player, spec);
+            let group = server.item_cooldown_group(event.stack);
+            let _ = player.set_item_cooldown(server, &group, 20);
+            return Some(InteractionResult::Success);
+        }
+        None
+    }
+
+    fn use_on(&self, host: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        let player = server.player(event.player)?;
+        let id = event.stack.item().id(&*server);
+        let spec = tool_of(&id)?;
+        let energy = item_energy_of(event.stack, spec.capacity_fe);
+        if !tool_has_energy(spec.kind, energy) {
+            return None;
+        }
+        let level = player.level(&*server)?;
+        let base: &dyn Host = server;
+        let block = level.block(base, event.pos)?.id(base);
+        let stripped = matches!(spec.kind, ToolKind::Chainsaw | ToolKind::Ultimate)
+            .then(|| stripped_id(&block))
+            .flatten();
+        let flattened = matches!(spec.kind, ToolKind::Drill | ToolKind::Ultimate)
+            .then(|| flattened_id(&block))
+            .flatten();
+        let new_id = stripped.or(flattened)?;
+        let axis = level.block_property(base, event.pos, "axis");
+        if !spend_at(server, &hand_place(player, event.hand), TOOL_COST_FE) {
+            return None;
+        }
+        let Some(state) = server.block_state_id(new_id) else {
+            return Some(InteractionResult::Success);
+        };
+        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+        let _ = level.set_block(server, event.pos, state, flags);
+        if let Some(axis) = axis {
+            server.set_block_property(event.pos, "axis", &axis);
+        }
+        Some(InteractionResult::Success)
+    }
+
+    fn hurt_enemy(&self, host: &mut dyn ServerHost, event: &mut HurtEnemyEvent<'_>) {
+        let Some(player) = host.players().acting_player() else {
+            return;
+        };
+        let id = event.stack.item().id(&*host);
+        let Some(spec) = tool_of(&id) else {
+            return;
+        };
+        if spec.kind == ToolKind::QuantumSaber {
+            return;
+        }
+        let _ = spend_at(host, &hand_place(player, Hand::Main), TOOL_COST_FE);
+    }
+
+    fn item_interact_mob(
+        &self,
+        host: HostSide<'_>,
+        event: &mut ItemInteractMobEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let HostSide::Server(server) = host else {
+            return None;
+        };
+        if event.kind != "minecraft:sheep" {
+            return None;
+        }
+        let player = server.players().acting_player()?;
+        let id = event.stack.item().id(&*server);
+        let spec = tool_of(&id)?;
+        if !matches!(spec.kind, ToolKind::Chainsaw | ToolKind::Ultimate) {
+            return None;
+        }
+        let energy = item_energy_of(event.stack, spec.capacity_fe);
+        if !tool_has_energy(spec.kind, energy) {
+            return None;
+        }
+        if !spend_at(server, &hand_place(player, event.hand), TOOL_COST_FE) {
+            return None;
+        }
+        let entity_id = u32::try_from(event.entity).ok()?;
+        let sheep = server.entity(entity_id)?;
+        let mut patch = Compound::new();
+        patch.insert("Sheared".into(), Tag::Byte(1));
+        if !sheep.merge_nbt(server, patch) {
+            return None;
+        }
+        let wool = sheep
+            .nbt(server)
+            .and_then(|nbt| match nbt.get(&"Color".into()) {
+                Some(Tag::Int(colour)) => Some(*colour),
+                _ => None,
+            })
+            .and_then(|colour| SHEEP_WOOL.get(usize::try_from(colour).ok()?))
+            .copied()
+            .unwrap_or("minecraft:white_wool");
+        if let Some(key) = server.item_key(&Identifier::parse(wool).ok()?) {
+            let resource = ItemResource::of(&ItemStack::of(key));
+            let uuid = player.uuid();
+            let _ = server.transaction(|host, tx| {
+                for slot in 0..36 {
+                    let place = ItemPlace::PlayerSlot { player: uuid, slot };
+                    if place.insert(host, tx, &resource, 1) == 1 {
+                        break;
+                    }
+                }
+                Ok::<(), std::convert::Infallible>(())
+            });
+        }
+        Some(InteractionResult::Success)
+    }
+
+    fn item_bar(&self, host: &dyn ClientHost, event: &mut ItemBarEvent<'_>) {
+        let id = event.stack.item().id(host);
+        let capacity = tool_of(&id)
+            .map(|spec| (spec.capacity_fe, spec.kind == ToolKind::QuantumSaber))
+            .or_else(|| suit_of(&id).map(|spec| (spec.capacity_fe, spec.quantum)));
+        let Some((capacity, quantum)) = capacity else {
+            return;
+        };
+        if quantum {
+            *event.bar = None;
+            return;
+        }
+        let energy = item_energy_of(event.stack, capacity);
+        let width = ((energy as f64 / capacity.max(1) as f64) * 13.0).round() as i32;
+        *event.bar = Some((width.clamp(0, 13), 0xFF0000));
+    }
+
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
+        let id = event.stack.item().id(host);
+        if let Some(spec) = tool_of(&id) {
+            let energy = item_energy_of(event.stack, spec.capacity_fe);
+            let state = tool_state_of(event.stack, spec.kind);
+            event.lines.push((
+                Text::literal(format!("{energy}/{} FE", spec.capacity_fe)),
+                0xFFFF5555,
+            ));
+            event.lines.push((
+                Text::literal(format!("mode {}", mode_word(state.mode))),
+                0xFFAAAAAA,
+            ));
+        } else if let Some(spec) = suit_of(&id) {
+            let energy = item_energy_of(event.stack, spec.capacity_fe);
+            event.lines.push((
+                Text::literal(format!("{energy}/{} FE", spec.capacity_fe)),
+                0xFFFF5555,
+            ));
+        }
+    }
+}
+
+/// Wool by a sheep's `Color` NBT (0 white .. 15 black).
+const SHEEP_WOOL: [&str; 16] = [
+    "minecraft:white_wool",
+    "minecraft:orange_wool",
+    "minecraft:magenta_wool",
+    "minecraft:light_blue_wool",
+    "minecraft:yellow_wool",
+    "minecraft:lime_wool",
+    "minecraft:pink_wool",
+    "minecraft:gray_wool",
+    "minecraft:light_gray_wool",
+    "minecraft:cyan_wool",
+    "minecraft:purple_wool",
+    "minecraft:blue_wool",
+    "minecraft:brown_wool",
+    "minecraft:green_wool",
+    "minecraft:red_wool",
+    "minecraft:black_wool",
+];
+
+/// The saber's sweep, instant form (deviation: upstream's travelling
+/// `NanoSaberSweepEntity` is not registered here): every living non-player
+/// within 4.5 blocks and the facing 120-degree cone takes the player's
+/// attack damage (1 + the saber's modifier; the quantum saber's infinite
+/// damage is the recorded MI-attribute gap, so it hits with the saber's).
+fn saber_sweep(host: &mut dyn ServerHost, player: PlayerRef, spec: ToolSpec) {
+    let Some(level) = player.level(&*host) else {
+        return;
+    };
+    let body = player.entity();
+    let Some(at) = body.position(&*host) else {
+        return;
+    };
+    let yaw = body.head_yaw(&*host).map_or(0.0, f64::from).to_radians();
+    let facing = [-yaw.sin(), yaw.cos()];
+    let damage = (1.0 + spec.attack_damage) as f32;
+    let min = [at[0] - 5.0, at[1] - 2.5, at[2] - 5.0];
+    let max = [at[0] + 5.0, at[1] + 2.5, at[2] + 5.0];
+    let Some(entities) = level.entities_in(&*host, min, max) else {
+        return;
+    };
+    for entity in entities {
+        if entity.id() == body.id() || host.living(entity).is_none() {
+            continue;
+        }
+        let Some(pos) = entity.position(&*host) else {
+            continue;
+        };
+        let dx = pos[0] - at[0];
+        let dy = pos[1] - at[1];
+        let dz = pos[2] - at[2];
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        if horizontal > 4.5 || dy.abs() > 2.5 {
+            continue;
+        }
+        if horizontal > 1.2 {
+            let dot = (dx * facing[0] + dz * facing[1]) / horizontal;
+            if dot < 0.5 {
+                continue;
+            }
+        }
+        let _ = entity.hurt(host, "minecraft:generic", damage, None, None);
+    }
+}
+
+/// `player_break_speed`: a held electric tool rescales the dig (0 flat, the
+/// setting x10 charged-correct, 1 charged-wrong), exactly upstream's
+/// `getDestroySpeed`.
+pub(crate) fn electric_break_speed(host: &HostSide<'_>, event: &mut PlayerBreakSpeedEvent) -> Flow {
+    if event.cancelled {
+        return Flow::Continue;
+    }
+    let Some((spec, stack)) = held_tool(host, event.player) else {
+        return Flow::Continue;
+    };
+    let correct = match host {
+        HostSide::Server(server) => {
+            let base: &dyn Host = &**server;
+            let players = server.players();
+            let player = players
+                .acting_player()
+                .filter(|player| player.entity().id() == event.player)
+                .or_else(|| {
+                    players
+                        .server_players()
+                        .into_iter()
+                        .find(|player| player.entity().id() == event.player)
+                });
+            let Some(player) = player else {
+                return Flow::Continue;
+            };
+            let Some(level) = player.level(base) else {
+                return Flow::Continue;
+            };
+            let Some(state) = level.block_state(base, event.pos) else {
+                return Flow::Continue;
+            };
+            let states = server.block_states();
+            states
+                .is_correct_tool_for_drops(state, &stack)
+                .unwrap_or(false)
+        }
+        HostSide::Client(client) => {
+            let base: &dyn Host = &**client;
+            let Some(player) = client
+                .local_player()
+                .filter(|player| player.entity().id() == event.player)
+            else {
+                return Flow::Continue;
+            };
+            let Some(level) = player.level(base) else {
+                return Flow::Continue;
+            };
+            let Some(state) = level.block_state(base, event.pos) else {
+                return Flow::Continue;
+            };
+            let states = client.block_states();
+            states
+                .is_correct_tool_for_drops(state, &stack)
+                .unwrap_or(false)
+        }
+    };
+    let energy = item_energy_of(&stack, spec.capacity_fe);
+    let state = tool_state_of(&stack, spec.kind);
+    let do_3by3 = spec.can_do_3by3 && state.on;
+    event.new_speed = tool_break_speed(spec.kind, energy, correct, state.speed, do_3by3);
+    Flow::Continue
+}
+
+/// The held electric tool (and its spec) for the player with entity id
+/// `player_id`, on either side.
+fn held_tool(host: &HostSide<'_>, player_id: u32) -> Option<(crate::runtime::ToolSpec, ItemStack)> {
+    match host {
+        HostSide::Server(server) => {
+            let players = server.players();
+            let player = players
+                .acting_player()
+                .filter(|player| player.entity().id() == player_id)
+                .or_else(|| {
+                    players
+                        .server_players()
+                        .into_iter()
+                        .find(|player| player.entity().id() == player_id)
+                })?;
+            let living = server.living(player.entity())?;
+            let stack = living.equipment(&**server, EquipmentSlot::MainHand)?;
+            let spec = tool_of(&stack.item().id(&**server))?;
+            Some((spec, stack))
+        }
+        HostSide::Client(client) => {
+            let player = client
+                .local_player()
+                .filter(|player| player.entity().id() == player_id)?;
+            let living = client.living(player.entity())?;
+            let stack = living.equipment(&**client, EquipmentSlot::MainHand)?;
+            let spec = tool_of(&stack.item().id(&**client))?;
+            Some((spec, stack))
+        }
+    }
+}
+
+/// `player_destroyed_block`: a charged tool pays its use cost for the mined
+/// block (the area price once when 3x3 runs, breaking the plane itself).
+pub(crate) fn electric_destroyed_block(
+    host: &mut dyn ServerHost,
+    event: &mut PlayerDestroyedBlockEvent,
+) {
+    if AREA_BREAK.with(|flag| flag.get()) {
+        return;
+    }
+    let Some(player) = host.players().acting_player() else {
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(living) = host.living(player.entity()) else {
+        return;
+    };
+    let Some(stack) = living.equipment(base, EquipmentSlot::MainHand) else {
+        return;
+    };
+    let id = stack.item().id(base);
+    let Some(spec) = tool_of(&id) else {
+        return;
+    };
+    if host
+        .block_states()
+        .destroy_speed(event.state)
+        .unwrap_or(0.0)
+        <= 0.0
+    {
+        return;
+    }
+    let energy = item_energy_of(&stack, spec.capacity_fe);
+    let state = tool_state_of(&stack, spec.kind);
+    let do_3by3 = spec.can_do_3by3 && state.on;
+    let (charge, area) = tool_mine_charge(spec.kind, energy, do_3by3);
+    if charge == 0 {
+        return;
+    }
+    if !spend_at(host, &hand_place(player, Hand::Main), charge) {
+        return;
+    }
+    if area {
+        break_plane(host, player, &stack, event.pos);
+    }
+}
+
+/// Break the 3x3 plane around `centre` facing the player's aim (upstream's
+/// area mine): every valid neighbour with no block entity, correct for the
+/// held tool and destroyable, under the area guard so its own hook charges
+/// nothing.
+fn break_plane(host: &mut dyn ServerHost, player: PlayerRef, stack: &ItemStack, centre: [i32; 3]) {
+    let targets: Vec<[i32; 3]> = {
+        let Some(level) = player.level(&*host) else {
+            return;
+        };
+        let face = player
+            .entity()
+            .pick(&*host, 6.0)
+            .filter(|hit| !hit.miss)
+            .map(|hit| face_vector(hit.face))
+            .unwrap_or([0, 1, 0]);
+        let offsets: Vec<[i32; 3]> = if face[0] != 0 {
+            plane_offsets(|dy, dz| [0, dy, dz])
+        } else if face[1] != 0 {
+            plane_offsets(|dx, dz| [dx, 0, dz])
+        } else {
+            plane_offsets(|dx, dy| [dx, dy, 0])
+        };
+        let states = host.block_states();
+        let mut targets = Vec::new();
+        for offset in offsets {
+            let pos = [
+                centre[0] + offset[0],
+                centre[1] + offset[1],
+                centre[2] + offset[2],
+            ];
+            let Some(state) = level.block_state(&*host, pos) else {
+                continue;
+            };
+            if states.destroy_speed(state).unwrap_or(0.0) <= 0.0
+                || states.has_block_entity(state).unwrap_or(true)
+                || !states
+                    .is_correct_tool_for_drops(state, stack)
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            targets.push(pos);
+        }
+        targets
+    };
+    AREA_BREAK.with(|flag| flag.set(true));
+    for pos in targets {
+        let _ = player.destroy_block(host, pos, false);
+    }
+    AREA_BREAK.with(|flag| flag.set(false));
+}
+
+fn plane_offsets(make: impl Fn(i32, i32) -> [i32; 3]) -> Vec<[i32; 3]> {
+    let mut offsets = Vec::new();
+    for a in -1..=1 {
+        for b in -1..=1 {
+            if a != 0 || b != 0 {
+                offsets.push(make(a, b));
+            }
+        }
+    }
+    offsets
+}
+
+fn face_vector(face: BlockFace) -> [i32; 3] {
+    match face {
+        BlockFace::Down => [0, -1, 0],
+        BlockFace::Up => [0, 1, 0],
+        BlockFace::North => [0, 0, -1],
+        BlockFace::South => [0, 0, 1],
+        BlockFace::West => [-1, 0, 0],
+        BlockFace::East => [1, 0, 0],
+        _ => [0, 1, 0],
+    }
+}
+
+/// `block_drops`: a flat tool is not correct for drops upstream, so the break
+/// (creative players still make it) drops nothing and awards no experience.
+pub(crate) fn electric_block_drops(
+    _level: &dyn LevelHost,
+    event: &mut BlockDropsEvent<'_>,
+) -> Flow {
+    let Some(tool) = event.tool else {
+        return Flow::Continue;
+    };
+    let Some(spec) = tool_spec_of_stack(tool) else {
+        return Flow::Continue;
+    };
+    if !tool_has_energy(spec.kind, item_energy_of(tool, spec.capacity_fe)) {
+        event.drops.clear();
+        event.experience = 0;
+    }
+    Flow::Continue
+}
+
+/// `get_enchantment_level`: a charged tool carries its mode's enchantments at
+/// max level, upstream's `getAllEnchantments`.
+pub(crate) fn electric_enchantment_level(event: &mut GetEnchantmentLevelEvent<'_>) {
+    let Some(spec) = tool_spec_of_stack(event.stack) else {
+        return;
+    };
+    if !tool_has_energy(spec.kind, item_energy_of(event.stack, spec.capacity_fe)) {
+        return;
+    }
+    let state = tool_state_of(event.stack, spec.kind);
+    for (enchantment, level) in tool_mode_enchantments(state.mode) {
+        if let Ok(identifier) = Identifier::parse(enchantment) {
+            event.enchantments.upgrade(identifier, *level);
+        }
+    }
+}
+
+/// `enchanted_block_loot`: the same mode levels, for the block loot reads.
+pub(crate) fn electric_enchanted_loot(
+    _level: &dyn LevelHost,
+    event: &mut EnchantedBlockLootEvent<'_>,
+) {
+    let Some(tool) = event.tool else {
+        return;
+    };
+    let Some(spec) = tool_spec_of_stack(tool) else {
+        return;
+    };
+    if !tool_has_energy(spec.kind, item_energy_of(tool, spec.capacity_fe)) {
+        return;
+    }
+    let state = tool_state_of(tool, spec.kind);
+    for (enchantment, level_needed) in tool_mode_enchantments(state.mode) {
+        if event.enchantment
+            == &Identifier::parse(enchantment).unwrap_or_else(|_| event.enchantment.clone())
+        {
+            event.level = event.level.max(*level_needed);
+        }
+    }
+}
+
+/// `item_attribute_modifier`: a flat tool/suit piece grants nothing; a charged
+/// piece takes its ability modifiers (speed, step).
+pub(crate) fn electric_attribute_modifiers(event: &mut ItemAttributeModifierEvent<'_>) {
+    if let Some(spec) = tool_spec_of_stack(event.stack) {
+        if spec.kind != ToolKind::QuantumSaber
+            && !tool_has_energy(spec.kind, item_energy_of(event.stack, spec.capacity_fe))
+        {
+            event.modifiers.clear();
+        }
+        return;
+    }
+    let Some(spec) = suit_spec_of_stack(event.stack) else {
+        return;
+    };
+    if !suit_has_energy(&spec, item_energy_of(event.stack, spec.capacity_fe)) {
+        event.modifiers.clear();
+        return;
+    }
+    if !suit_on_of(event.stack) {
+        return;
+    }
+    match spec.ability {
+        SuitAbility::Speed => {
+            if let (Ok(modifier_id), Ok(attribute)) = (
+                Identifier::parse("extended_industrialization:nano_speed_boost"),
+                Identifier::parse("minecraft:movement_speed"),
+            ) {
+                event.modifiers.add(
+                    attribute,
+                    AttributeModifier::new(modifier_id, 0.4, AttributeOperation::AddMultipliedBase),
+                    EquipmentSlotGroup::Legs,
+                );
+            }
+        }
+        SuitAbility::Step => {
+            if let (Ok(modifier_id), Ok(attribute)) = (
+                Identifier::parse("extended_industrialization:nano_step_boost"),
+                Identifier::parse("minecraft:step_height"),
+            ) {
+                event.modifiers.add(
+                    attribute,
+                    AttributeModifier::new(modifier_id, 1.0, AttributeOperation::AddMultipliedBase),
+                    EquipmentSlotGroup::Feet,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `armor_hurt`: a charged worn piece pays its 1024 EU damage cost per hit
+/// (upstream's `onHurt`), the piece keeping its vanilla wear.
+pub(crate) fn electric_armor_hurt(
+    host: &mut dyn ServerHost,
+    event: &mut ArmorHurtEvent<'_>,
+) -> Flow {
+    let Some(uuid) = event.player else {
+        return Flow::Continue;
+    };
+    let Some(player) = host.player(uuid) else {
+        return Flow::Continue;
+    };
+    let base: &dyn Host = host;
+    let Some(living) = host.living(player.entity()) else {
+        return Flow::Continue;
+    };
+    let mut writes: Vec<(EquipmentSlot, ItemStack)> = Vec::new();
+    for entry in event.entries.iter() {
+        let id = entry.stack.item().id(base);
+        let Some(spec) = suit_of(&id) else {
+            continue;
+        };
+        if spec.quantum {
+            continue;
+        }
+        let mut stack = entry.stack.clone();
+        if deduct_worn(&mut stack, spec.capacity_fe, SUIT_DAMAGE_FE) {
+            writes.push((entry.slot, stack));
+        }
+    }
+    for (slot, stack) in writes {
+        let _ = living.set_equipment(host, slot, Some(stack));
+    }
+    Flow::Continue
+}
+
+/// `player_tick_post` for one player: worn suit abilities tick (night vision
+/// granted/removed, speed and step drains, flight granted through abilities
+/// with the gravichestplate's flying drain).
+pub(crate) fn worn_suit_tick(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(living) = host.living(player.entity()) else {
+        return;
+    };
+    let abilities = player.abilities(&*host);
+    let flying = abilities.as_ref().is_some_and(|abilities| abilities.flying);
+    let mut flight_provided = false;
+    for slot_word in ["head", "chest", "legs", "feet"] {
+        let Some(slot) = equipment_slot_of(slot_word) else {
+            continue;
+        };
+        let Some(mut stack) = living.equipment(&*host, slot) else {
+            continue;
+        };
+        let id = stack.item().id(&*host);
+        let Some(spec) = suit_of(&id) else {
+            continue;
+        };
+        let energy = item_energy_of(&stack, spec.capacity_fe);
+        let providing = suit_has_energy(&spec, energy) && suit_on_of(&stack);
+        match spec.ability {
+            SuitAbility::NightVision => {
+                if providing {
+                    let _ = deduct_worn(
+                        &mut stack,
+                        spec.capacity_fe,
+                        suit_tick_cost_fe(&spec, flying),
+                    );
+                    let _ = living.set_equipment(host, slot, Some(stack));
+                    if let Some(key) = host.effect_key("minecraft:night_vision")
+                        && living.effect(&*host, key).is_none()
+                    {
+                        let effect = ActiveEffect::new(key, i32::MAX, 0, false, false, false);
+                        let _ = living.add_effect(host, &effect);
+                    }
+                } else if let Some(key) = host.effect_key("minecraft:night_vision")
+                    && living.effect(&*host, key).is_some()
+                {
+                    let _ = living.remove_effect(host, key);
+                }
+            }
+            SuitAbility::Speed | SuitAbility::Step => {
+                if providing
+                    && deduct_worn(
+                        &mut stack,
+                        spec.capacity_fe,
+                        suit_tick_cost_fe(&spec, flying),
+                    )
+                {
+                    let _ = living.set_equipment(host, slot, Some(stack));
+                }
+            }
+            SuitAbility::GraviFlight => {
+                if providing {
+                    flight_provided = true;
+                    if flying
+                        && deduct_worn(&mut stack, spec.capacity_fe, suit_tick_cost_fe(&spec, true))
+                    {
+                        let _ = living.set_equipment(host, slot, Some(stack));
+                    }
+                }
+            }
+            SuitAbility::QuantumFlight => {
+                if suit_on_of(&stack) {
+                    flight_provided = true;
+                }
+            }
+            SuitAbility::None => {}
+        }
+    }
+    // Flight is the game's own grant (creative) or a providing piece's; a
+    // suit grant is never left behind when the piece stops providing.
+    if let Some(mut abilities) = abilities {
+        let wanted = flight_provided || abilities.instabuild;
+        if abilities.may_fly != wanted {
+            abilities.may_fly = wanted;
+            let _ = player.set_abilities(host, abilities);
+        }
+    }
+}
+
+/// `/extended_industrialization tool`: the held tool's line.
+fn tool_report(host: &mut dyn ServerHost) {
+    let Some(player) = host.players().acting_player() else {
+        say(host, "No player holding a tool.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(stack) = place.stack(host) else {
+        say(host, "Hold an electric tool first.");
+        return;
+    };
+    let id = stack.item().id(&*host);
+    let Some(spec) = tool_of(&id) else {
+        say(host, "Hold an electric tool first.");
+        return;
+    };
+    let energy = item_energy_of(&stack, spec.capacity_fe);
+    let state = tool_state_of(&stack, spec.kind);
+    let time = player
+        .level(&*host)
+        .and_then(|level| level.game_time(&*host))
+        .unwrap_or(0);
+    say(
+        host,
+        format!(
+            "{id} held: {energy}/{} FE ({} EU), mode {}, speed {}, area {}, t={time}",
+            spec.capacity_fe,
+            energy / 10,
+            mode_word(state.mode),
+            state.speed,
+            if state.on { "on" } else { "off" }
+        ),
+    );
+}
+
+/// `/extended_industrialization toolcharge <amount>`: set the held tool's FE
+/// through its item energy capability.
+fn tool_charge_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(amount) = integer(command, "amount") else {
+        say(
+            host,
+            "Usage: /extended_industrialization toolcharge <amount>",
+        );
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Hold an electric tool first.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(now) = set_place_energy(host, &place, i64::from(amount)) else {
+        say(host, "That tool has no energy buffer; nothing was charged.");
+        return;
+    };
+    say(host, format!("Tool energy set to {now} FE."));
+}
+
+/// `/extended_industrialization toolset <what> <value>`: the harness surface
+/// for the mode cycle's result, the speed setting and the 3x3 / ability
+/// toggles (upstream's sneak-use, key packet and inventory right-click).
+fn tool_set_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(what), Some(value)) = (word(command, "what"), word(command, "value")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization toolset <mode|speed|area|on> <value>",
+        );
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Hold an electric tool first.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(mut stack) = place.stack(host) else {
+        say(host, "Hold an electric tool first.");
+        return;
+    };
+    let base: &dyn Host = host;
+    let id = stack.item().id(base);
+    let Some(_spec) = tool_of(&id) else {
+        say(host, "Hold an electric tool first.");
+        return;
+    };
+    let mut data = item_data_of(&stack);
+    match what {
+        "mode" => {
+            let Some(_mode) = mode_from_word(value) else {
+                say(
+                    host,
+                    format!("Unknown tool mode {value}; nothing was changed."),
+                );
+                return;
+            };
+            data.insert(MODE_KEY.into(), Tag::String(value.into()));
+        }
+        "speed" => {
+            let Ok(speed) = value.parse::<i32>() else {
+                say(host, format!("Unknown speed {value}; nothing was changed."));
+                return;
+            };
+            data.insert(SPEED_KEY.into(), Tag::Int(speed.clamp(1, 10)));
+        }
+        "area" | "on" => {
+            let on = match value {
+                "on" | "true" => 1,
+                "off" | "false" => 0,
+                _ => {
+                    say(
+                        host,
+                        format!("Unknown toggle {value}; nothing was changed."),
+                    );
+                    return;
+                }
+            };
+            data.insert(ON_KEY.into(), Tag::Byte(on));
+        }
+        _ => {
+            say(
+                host,
+                format!("Unknown tool setting {what}; nothing was changed."),
+            );
+            return;
+        }
+    }
+    write_item_data(&mut stack, data);
+    set_held_stack(host, player, Hand::Main, stack);
+    say(host, format!("Tool {what} set to {value}."));
+}
+
+/// `/extended_industrialization suit`: every worn piece's line.
+fn suit_report(host: &mut dyn ServerHost) {
+    let Some(player) = host.players().acting_player() else {
+        say(host, "No player wearing a suit piece.");
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(living) = host.living(player.entity()) else {
+        say(host, "No player wearing a suit piece.");
+        return;
+    };
+    let time = player
+        .level(base)
+        .and_then(|level| level.game_time(base))
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    for slot_word in ["head", "chest", "legs", "feet"] {
+        let Some(slot) = equipment_slot_of(slot_word) else {
+            continue;
+        };
+        match living.equipment(base, slot) {
+            Some(stack) => {
+                let id = stack.item().id(base);
+                match suit_of(&id) {
+                    Some(spec) => {
+                        let energy = item_energy_of(&stack, spec.capacity_fe);
+                        let ability = match spec.ability {
+                            SuitAbility::NightVision => "night_vision",
+                            SuitAbility::Speed => "speed",
+                            SuitAbility::Step => "step",
+                            SuitAbility::GraviFlight => "gravi_flight",
+                            SuitAbility::QuantumFlight => "quantum_flight",
+                            SuitAbility::None => "none",
+                        };
+                        let protection = if spec.quantum {
+                            "quantum".to_owned()
+                        } else if suit_has_energy(&spec, energy) {
+                            format!("{} armor", spec.defense as i32)
+                        } else {
+                            "none flat".to_owned()
+                        };
+                        lines.push(format!(
+                            "{slot_word}: {id} {energy}/{} FE, ability {ability}, on {}, protection {protection}",
+                            spec.capacity_fe,
+                            if suit_on_of(&stack) { "yes" } else { "no" }
+                        ));
+                    }
+                    None => lines.push(format!("{slot_word}: {id} (not a suit piece)")),
+                }
+            }
+            None => lines.push(format!("{slot_word}: empty")),
+        }
+    }
+    let may_fly = player
+        .abilities(base)
+        .is_some_and(|abilities| abilities.may_fly);
+    lines.push(format!(
+        "may_fly {}, t={time}",
+        if may_fly { "yes" } else { "no" }
+    ));
+    say(host, lines.join("; "));
+}
+
+/// `/extended_industrialization suitcharge <slot> <amount>`: set a worn
+/// piece's FE through its item energy capability.
+fn suit_charge_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(slot_word), Some(amount)) = (word(command, "slot"), integer(command, "amount"))
+    else {
+        say(
+            host,
+            "Usage: /extended_industrialization suitcharge <head|chest|legs|feet> <amount>",
+        );
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Unknown suit slot; nothing was charged.");
+        return;
+    };
+    let Some(index) = suit_slot_index(slot_word) else {
+        say(host, "Unknown suit slot; nothing was charged.");
+        return;
+    };
+    let place = ItemPlace::PlayerSlot {
+        player: player.uuid(),
+        slot: index,
+    };
+    let Some(now) = set_place_energy(host, &place, i64::from(amount)) else {
+        say(
+            host,
+            "That piece has no energy buffer; nothing was charged.",
+        );
+        return;
+    };
+    say(host, format!("Suit {slot_word} energy set to {now} FE."));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7512,5 +8877,29 @@ mod tests {
         assert_eq!(transformer_config(&nbt), config);
         let fresh = transformer_config(&Compound::new());
         assert_eq!(fresh, crate::runtime::TransformerConfig::new());
+    }
+
+    #[test]
+    fn suit_slot_indices_and_mode_words_round_trip() {
+        assert_eq!(suit_slot_index("feet"), Some(100));
+        assert_eq!(suit_slot_index("legs"), Some(101));
+        assert_eq!(suit_slot_index("chest"), Some(102));
+        assert_eq!(suit_slot_index("head"), Some(103));
+        assert_eq!(suit_slot_index("mainhand"), None);
+        for mode in [
+            ToolMode::SilkTouch,
+            ToolMode::Fortune,
+            ToolMode::FortuneLooting,
+            ToolMode::Looting,
+            ToolMode::Beheading,
+        ] {
+            assert_eq!(mode_from_word(mode_word(mode)), Some(mode));
+        }
+        assert_eq!(mode_from_word("silk"), None);
+        assert_eq!(SHEEP_WOOL.len(), 16);
+        assert_eq!(SHEEP_WOOL[0], "minecraft:white_wool");
+        assert_eq!(SHEEP_WOOL[15], "minecraft:black_wool");
+        assert_eq!(equipment_slot_of("head"), Some(EquipmentSlot::Head));
+        assert_eq!(equipment_slot_of("saddle"), None);
     }
 }

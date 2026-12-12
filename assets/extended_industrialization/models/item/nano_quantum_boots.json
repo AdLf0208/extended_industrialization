@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "extended_industrialization:item/nano_quantum_boots",
+    "layer1": "extended_industrialization:item/nano_quantum_boots_overlay",
+    "layer2": "extended_industrialization:item/nano_quantum_boots_quantum_overlay"
+  }
+}

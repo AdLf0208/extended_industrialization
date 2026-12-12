@@ -676,3 +676,70 @@ with the readout's fed count including carriers. Proved in game (slice 22 ladder
 cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill
 0 → 15,360 FE, the still-unlinked block receiver 0); a cleared selection and an out-of-range
 carrier stay flat under power (drill 0, tower drain-only).
+
+## Bending/alloy gate (tag `1.16.5-1.21.1`, commit `f028c60c`; no bump)
+
+Jar-first census of the two remaining machine families (full logs in
+`bendingalloy-0.1.22/`: `census-raw.log`, `census-rows.log`, `census-package.log`,
+`census-verdicts.log`; jar sha256 `cd64b296…518e`, 2,254,555 B; upstream clone
+deleted after the census). Registrations: recipe types `bending_machine` and
+`alloy_smelter`, item inputs/outputs only (`EIMachines.java:121-122`); bending
+machine tiers bronze/steel/electric and alloy smelter tiers steel/electric,
+both `SteamMode.BOTH` (`EIMachines.java:230-252` — bending 1 input/1 output,
+alloy smelter 2 inputs/1 output). Rows: bending is generated over MI's whole
+material registry (plate -> curved plate, rod -> ring, 2 EU x
+`200*timeFactor/2`) — 22 rows in the jar; alloy smelter is five hand-listed
+alloys in nugget/ingot/block forms (4 EU x 200/1800) plus Create-conditional
+brass — 15 rows. Gate: a row carries only if its concrete input items and its
+output item are registered by this package (77 ids re-derived from
+`data/horizon/{block,item}`: 53 blocks, 24 standalone items — no plate, rod,
+curved plate, ring, ingot, dust, nugget or storage-block material item) or are
+vanilla. Result: 0 of 37 rows carry. Every bending output is
+`modern_industrialization:<material>_curved_plate`/`_ring` and every alloy
+output `modern_industrialization:<alloy>_ingot` (brass `create:brass_ingot`),
+all `blocked(<output item>)` with `c:`-tag inputs likewise unregistered. The
+one EI-namespace output, silver bending to
+`extended_industrialization:silver_curved_plate` (`EIMaterials.java:31-32,55,62-65`
+puts the curved-plate part on EI for the silver material), is
+`blocked(c:plates/silver)` — MI's silver plate — and that item is not
+registered in this package either. The machine Be/block-entity surfaces are
+expressible on the canning/composter precedents (steam tiers, LV 32,000 FE
+buffer), but with no carryable row the five machine parts stand
+`blocked(no carryable row over registered materials)`; minting EI stand-ins
+for MI material parts was rejected as in deviation 32 (casing stand-ins exist
+for shape building, deviation 27/31/33, not as a material registry). The
+processing array's gate still answers `None` for both electric tiers
+(deviation 34). No code, no version bump: 0.1.21 (453,504 B, sha256
+`5d21bd14…cc49d31`) re-verified unchanged (219 tests, clippy, fmt,
+generators `--check`).
+
+## Slice 23 — the canning machine's generated families (tag `1.16.5-1.21.1`, commit `f028c60c`)
+
+`CanningMachineRecipeType.java:34-151` (behind `EIConfig`'s
+`runtimeGeneratedRecipes.canningMachine`, default true) generates two families
+at 2 EU x 100 on top of the manager rows: canned food — every registry item
+with food properties (nutrition > 0) outside `generated_recipes_blacklist/
+canning_food` (`extended_industrialization:canned_food`,
+`minecraft:ominous_bottle` in the jar's tag) gets `ceil(nutrition/2)` tin cans
++ 1 food -> that many canned food, plus its `usingConvertsTo` item or, failing
+that, its crafting-remainder item; and buckets — every unique fluid source
+outside the (in the jar, absent) `canning_buckets` blacklist gets a fill pair
+(1000 mB + the bucket's crafting-remainder item, falling back to
+`Items.BUCKET`, -> the fluid's bucket item) and its mirror. The machine is
+`EIMachines.java:123` (item+fluid in/out) registered at `:254` as
+`.steel().electric()`; this package registers the electric tier only.
+
+Gate (evidence `canning-0.1.22/`, re-derived from the jar, this package's
+77 registrations and the prepared 26.3 resources): 44 vanilla foods carry
+(nutrition and `minecraft:use_remainder` read from items.json — the remainder
+is a bowl for the four stews/soups and a glass bottle for the honey bottle),
+EI's mulch carries (registered here, nutrition 2 at `EIItems.java:100`), and
+the water/lava bucket pairs carry (fluid registry sources water+lava, bucket
+items vanilla). Blocked: `crystallized_honey`'s canned row (food at
+`EIItems.java:102`, item not registered here), the bucket pairs of the nine
+EIFluids fluids (`EIFluids.java:37-55`, each `create()` registers a bucket
+item upstream; none registered here, four fluids undeclared here) and of this
+package's tank-only steam, each `blocked(<fluid>_bucket)`; other mods' foods
+and fluids as a class (deviations 21/44 shape). The port carries the 49 rows
+in the shared `RECIPES` table (`tools/gen_canning_recipes.py`) and proves the
+apple row in game (2 tin cans + 1 apple -> 2 canned food, exactly 200 EU).

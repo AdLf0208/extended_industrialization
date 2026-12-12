@@ -2470,14 +2470,17 @@ pub fn max_efficiency_ticks(recipe: &CanningRecipe) -> i32 {
 }
 
 /// The canning recipes this slice carries: the jar's two water recipes and its two honey
-/// recipes.
+/// recipes, plus the generated families (slice 23).
 ///
 /// `data/extended_industrialization/recipe/canning_machine/{filling,emptying}/minecraft/{water_bottle,honey_bottle}.json`,
 /// every `eu`, `duration` and amount copied. The honey pair names 250 mB a way (350 mB for
 /// water): the filling row takes the `c:honey` fluid tag (the jar's tag holds only
 /// `extended_industrialization:honey`, declared tank-only by this package) and the emptying
-/// row names that fluid directly. The machine's runtime-generated families (canned food, every
-/// bucket) are not data, so they are not carried.
+/// row names that fluid directly. The generated families upstream builds at runtime
+/// (`CanningMachineRecipeType`) are carried for the rows whose items and fluids this package
+/// or vanilla 26.3 registers — 45 canned-food rows and the water/lava bucket pairs,
+/// regenerated from the prepared resources by `tools/gen_canning_recipes.py`; EI's own
+/// fluids' bucket rows stay blocked (no bucket item is registered here).
 pub const RECIPES: &[CanningRecipe] = &[
     CanningRecipe {
         // canning_machine/filling/minecraft/water_bottle.json
@@ -2555,6 +2558,1055 @@ pub const RECIPES: &[CanningRecipe] = &[
             amount: 250,
         }],
     },
+    // GENERATED_CANNING_BEGIN
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/mulch",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:mulch"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/apple",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:apple"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/baked_potato",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:baked_potato"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/beef",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:beef"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/beetroot",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:beetroot"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/beetroot_soup",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:beetroot_soup"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[
+            ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 3,
+            },
+            ItemOutput {
+                item: ItemSpec::plain("minecraft:bowl"),
+                amount: 1,
+            },
+        ],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/bread",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:bread"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/carrot",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:carrot"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/chicken",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:chicken"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/chorus_fruit",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:chorus_fruit"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cod",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cod"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cod_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cod_bucket"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_beef",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 4,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_beef"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 4,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_chicken",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_chicken"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_cod",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_cod"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_mutton",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_mutton"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_porkchop",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 4,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_porkchop"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 4,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_rabbit",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_rabbit"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_salmon",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cooked_salmon"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cookie",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:cookie"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/dried_kelp",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:dried_kelp"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/enchanted_golden_apple",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:enchanted_golden_apple"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/glow_berries",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:glow_berries"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/golden_apple",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:golden_apple"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/golden_carrot",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:golden_carrot"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 3,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/honey_bottle",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:honey_bottle"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[
+            ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 3,
+            },
+            ItemOutput {
+                item: ItemSpec::plain("minecraft:glass_bottle"),
+                amount: 1,
+            },
+        ],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/melon_slice",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:melon_slice"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/mushroom_stew",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:mushroom_stew"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[
+            ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 3,
+            },
+            ItemOutput {
+                item: ItemSpec::plain("minecraft:bowl"),
+                amount: 1,
+            },
+        ],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/mutton",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:mutton"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/poisonous_potato",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:poisonous_potato"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/porkchop",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:porkchop"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/potato",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:potato"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/pufferfish",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:pufferfish"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/pufferfish_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:pufferfish_bucket"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/pumpkin_pie",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 4,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:pumpkin_pie"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 4,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/rabbit",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:rabbit"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/rabbit_stew",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 5,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:rabbit_stew"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[
+            ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 5,
+            },
+            ItemOutput {
+                item: ItemSpec::plain("minecraft:bowl"),
+                amount: 1,
+            },
+        ],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/rotten_flesh",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:rotten_flesh"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/salmon",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:salmon"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/salmon_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:salmon_bucket"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/spider_eye",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:spider_eye"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/suspicious_stew",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 3,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:suspicious_stew"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[
+            ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 3,
+            },
+            ItemOutput {
+                item: ItemSpec::plain("minecraft:bowl"),
+                amount: 1,
+            },
+        ],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/sweet_berries",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:sweet_berries"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/tropical_fish",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:tropical_fish"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/tropical_fish_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 1,
+            },
+            ItemInput {
+                item: ItemSpec::plain("minecraft:tropical_fish_bucket"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/minecraft/lava_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "minecraft:lava",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:lava_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/minecraft/lava_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:lava_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "minecraft:lava",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/minecraft/water_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: WATER,
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:water_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/minecraft/water_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:water_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: WATER,
+            amount: 1_000,
+        }],
+    },
+    // GENERATED_CANNING_END
 ];
 
 // ---------------------------------------------------------------------------
@@ -11522,8 +12574,8 @@ mod tests {
     fn the_table_holds_the_jars_two_water_recipes() {
         assert_eq!(
             RECIPES.len(),
-            4,
-            "the jar's canning machine has two water recipes and two honey recipes"
+            53,
+            "four manager recipes plus 49 generated rows (slice 23)"
         );
         let fill =
             recipe("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
@@ -11636,6 +12688,208 @@ mod tests {
                 amount: 250
             }
         );
+    }
+
+    #[test]
+    fn the_table_holds_the_generated_canned_food_rows() {
+        let apple = recipe(
+            "extended_industrialization:canning_machine/generated/canned_food/minecraft/apple",
+        )
+        .expect("the generated canned apple row");
+        assert_eq!((apple.eu, apple.duration), (2, 100));
+        assert_eq!(
+            apple.item_inputs,
+            &[
+                ItemInput {
+                    item: ItemSpec::plain("extended_industrialization:tin_can"),
+                    amount: 2
+                },
+                ItemInput {
+                    item: ItemSpec::plain("minecraft:apple"),
+                    amount: 1
+                },
+            ]
+        );
+        assert!(apple.fluid_inputs.is_empty());
+        assert_eq!(
+            apple.item_outputs,
+            &[ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 2
+            }]
+        );
+        assert!(apple.fluid_outputs.is_empty());
+
+        let stew = recipe(
+            "extended_industrialization:canning_machine/generated/canned_food/minecraft/rabbit_stew",
+        )
+        .expect("the generated canned rabbit stew row");
+        assert_eq!(
+            stew.item_outputs,
+            &[
+                ItemOutput {
+                    item: ItemSpec::plain("extended_industrialization:canned_food"),
+                    amount: 5
+                },
+                ItemOutput {
+                    item: ItemSpec::plain("minecraft:bowl"),
+                    amount: 1
+                },
+            ],
+            "the stew's bowl comes back as its usingConvertsTo remainder"
+        );
+
+        let mulch = recipe(
+            "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/mulch",
+        )
+        .expect("the generated canned mulch row");
+        assert_eq!(mulch.item_outputs[0].amount, 1);
+
+        assert!(
+            recipe(
+                "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/canned_food"
+            )
+            .is_none(),
+            "canned food itself is blacklisted upstream"
+        );
+        assert!(
+            recipe(
+                "extended_industrialization:canning_machine/generated/canned_food/minecraft/ominous_bottle"
+            )
+            .is_none(),
+            "the ominous bottle is blacklisted upstream"
+        );
+        assert!(
+            recipe(
+                "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey"
+            )
+            .is_none(),
+            "crystallized honey is not registered by this package"
+        );
+    }
+
+    #[test]
+    fn a_canned_food_run_takes_the_tin_cans_and_the_food() {
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("extended_industrialization:tin_can"), 2)
+            .with_input(ItemSpec::plain("minecraft:apple"), 1);
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
+                "extended_industrialization:canning_machine/generated/canned_food/minecraft/apple"
+            )
+        );
+        assert_eq!(
+            bench.output_count(ItemSpec::plain("extended_industrialization:canned_food")),
+            2
+        );
+        assert_eq!(
+            bench.count(&ItemSpec::plain("extended_industrialization:tin_can")),
+            0
+        );
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:apple")), 0);
+        assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
+
+        // Wrong container: glass bottles instead of tin cans run nothing.
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 2)
+            .with_input(ItemSpec::plain("minecraft:apple"), 1);
+        assert_eq!(run_to_completion(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 2);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:apple")), 1);
+        assert_eq!(machine.energy, CAPACITY_FE, "nothing spent");
+    }
+
+    #[test]
+    fn the_table_holds_the_generated_vanilla_bucket_rows() {
+        let fill = recipe(
+            "extended_industrialization:canning_machine/generated/filling/minecraft/water_bucket",
+        )
+        .expect("the generated water bucket filling row");
+        assert_eq!((fill.eu, fill.duration), (2, 100));
+        assert_eq!(
+            fill.fluid_inputs,
+            &[FluidInput {
+                fluid: WATER,
+                amount: 1_000
+            }]
+        );
+        assert_eq!(
+            fill.item_inputs,
+            &[ItemInput {
+                item: ItemSpec::plain("minecraft:bucket"),
+                amount: 1
+            }]
+        );
+        assert_eq!(
+            fill.item_outputs,
+            &[ItemOutput {
+                item: ItemSpec::plain("minecraft:water_bucket"),
+                amount: 1
+            }]
+        );
+
+        let lava = recipe(
+            "extended_industrialization:canning_machine/generated/emptying/minecraft/lava_bucket",
+        )
+        .expect("the generated lava bucket emptying row");
+        assert_eq!(
+            lava.fluid_outputs,
+            &[FluidOutput {
+                fluid: "minecraft:lava",
+                amount: 1_000
+            }]
+        );
+        assert_eq!(
+            lava.item_outputs,
+            &[ItemOutput {
+                item: ItemSpec::plain("minecraft:bucket"),
+                amount: 1
+            }]
+        );
+        assert!(
+            recipe(
+                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/honey_bucket"
+            )
+            .is_none(),
+            "no bucket item is registered for the EI fluids here"
+        );
+    }
+
+    #[test]
+    fn a_bucket_filling_run_takes_1000_mb_and_the_bucket() {
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:bucket"), 1)
+            .with_fluid(INPUT_TANK, WATER, 1_000);
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
+                "extended_industrialization:canning_machine/generated/filling/minecraft/water_bucket"
+            )
+        );
+        assert_eq!(
+            bench.output_count(ItemSpec::plain("minecraft:water_bucket")),
+            1
+        );
+        assert_eq!(bench.fluid(INPUT_TANK, WATER), 0, "1000 mB spent");
+        assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
+
+        let mut machine = charged();
+        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:water_bucket"), 1);
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
+                "extended_industrialization:canning_machine/generated/emptying/minecraft/water_bucket"
+            )
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+        assert_eq!(bench.fluid(OUTPUT_TANK, WATER), 1_000);
     }
 
     #[test]

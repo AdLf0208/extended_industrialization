@@ -46,19 +46,29 @@
 #
 # Honey bucket (slice 25): honey is registered as a world fluid here
 # (EIFluids.java:44-47), which brings extended_industrialization:honey_bucket. A
-# wrong-fluid control (1000 mB of manure + one empty bucket, no bucket row
-# carried for manure) runs nothing; then one empty bucket + 1000 mB of honey
+# wrong-fluid control (1000 mB of blazing essence + one empty bucket, no bucket
+# row carried for it: blocked(WorldFluid.gas)) runs nothing; then one empty
+# bucket + 1000 mB of honey
 # fills to the honey bucket (parsed 1000 -> 0, exactly 2000 FE spent) and the
 # honey bucket empties back to the bucket and 1000 mB.
 # SELFTEST=bucket flips the filled-bucket assertion.
 #
 # Distilled-water bucket (slice 26): distilled water is registered as a world
 # fluid here (EIFluids.java:55), which brings
-# extended_industrialization:distilled_water_bucket. The manure wrong-fluid
-# control runs nothing; then one empty bucket + 1000 mB of distilled water
+# extended_industrialization:distilled_water_bucket. The blazing-essence
+# wrong-fluid control runs nothing; then one empty bucket + 1000 mB of distilled water
 # fills to the distilled water bucket (parsed 1000 -> 0, exactly 2000 FE
 # spent) and it empties back to the bucket and 1000 mB.
 # SELFTEST=bucketfluids flips the filled distilled-bucket assertion.
+#
+# Manure/acid buckets (slice 27): manure and composted manure switch to world
+# fluids and the four acid/fertilizer fluids are declared as world fluids,
+# bringing their bucket items and generated fill+empty pairs. The manure leg
+# proves one empty bucket + 1000 mB of manure fills to the manure bucket
+# (parsed 1000 -> 0, exactly 2000 FE spent) and empties back, with a 999 mB
+# insufficient-amount control inert parsed. The honey and distilled legs'
+# wrong-fluid controls move from manure (now paired) to blazing essence.
+# SELFTEST=manureacids flips the filled manure-bucket assertion.
 #
 # Generated canned food (slice 23): a third canning machine runs the runtime-generated
 # canned-food row for an apple — 2 tin cans + 1 apple -> 2 canned food for exactly
@@ -356,6 +366,8 @@ cell_left_of() { sed -nE 's/.*cell .* ([0-9]+)\/[0-9]+ left.*/\1/p' <<<"$1"; }
 manure_in_of() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:manure.*/\1/p' <<<"$1"; }
 # composted_out_of LINE: the millibuckets of composted manure in a composter's output tank.
 composted_out_of() { sed -nE 's/.*out: ([0-9]+) mB of extended_industrialization:composted_manure.*/\1/p' <<<"$1"; }
+# manure_out_of LINE: the millibuckets of manure in a canning machine's output tank.
+manure_out_of() { sed -nE 's/.*out: ([0-9]+) mB of extended_industrialization:manure.*/\1/p' <<<"$1"; }
 # essence_in_of LINE: the millibuckets of blazing essence in a brewery's input tank.
 essence_in_of() { sed -nE 's/.*in: ([0-9]+) mB of extended_industrialization:blazing_essence.*/\1/p' <<<"$1"; }
 # panel_distilled_of LINE: the millibuckets of distilled water in a panel's tank.
@@ -906,19 +918,19 @@ echo "== the EI honey bucket pair: one empty bucket + 1000 mB of honey -> the ho
 # Slice 25: honey is registered as a world fluid, which brings
 # extended_industrialization:honey_bucket; the generated honey bucket pair
 # (1000 mB, 2 EU x 100) joins the shared canning table. Wrong-fluid control first,
-# on its own machine: manure has no bucket row carried, so an empty bucket
-# over it must run nothing.
+# on its own machine: blazing essence has no bucket row carried (blocked
+# WorldFluid.gas), so an empty bucket over it must run nothing.
 BUCKCTRLX=5
 ctl command "setblock $BUCKCTRLX $Y $Z $MACHINE" >/dev/null
 ctl wait 6
 got=$(ctl block "$BUCKCTRLX" "$Y" "$Z" | jq -r '.name // .block // empty')
 echo "  block($BUCKCTRLX,$Y,$Z) = $got"
 [ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $BUCKCTRLX,$Y,$Z, got '$got'"
-say "extended_industrialization fluid 1000 $BUCKCTRLX $Y $Z manure"
-REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:manure into tank 0.")
-echo "  fluid manure: $REPLY"
-[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:manure into tank 0." ] \
-    || fail "the wrong-fluid control's tank did not take 1000 mB of manure: $REPLY"
+say "extended_industrialization fluid 1000 $BUCKCTRLX $Y $Z blazing_essence"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:blazing_essence into tank 0.")
+echo "  fluid blazing essence: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:blazing_essence into tank 0." ] \
+    || fail "the wrong-fluid control's tank did not take 1000 mB of blazing essence: $REPLY"
 put_slot "$BUCKCTRLX" "$Y" "$Z" 0 minecraft:bucket
 say "extended_industrialization energy 2000 $BUCKCTRLX $Y $Z"
 REPLY=$(wait_chat "Energy set to 2000 FE.")
@@ -936,9 +948,9 @@ esac
     || fail "the wrong-fluid bucket control spent FE: $line"
 [ "$(slot_of "$line" 0)" = "minecraft:bucket x1" ] \
     || fail "the wrong-fluid bucket control took the bucket: $line"
-[ "$(manure_in_of "$line")" = 1000 ] \
-    || fail "the wrong-fluid bucket control took manure: $line"
-echo "  the wrong fluid is inert: bucket, 1000 mB of manure and 2000 FE unchanged (parsed)"
+[ "$(essence_in_of "$line")" = 1000 ] \
+    || fail "the wrong-fluid bucket control took blazing essence: $line"
+echo "  the wrong fluid is inert: bucket, 1000 mB of blazing essence and 2000 FE unchanged (parsed)"
 
 BUCKETX=4
 ctl command "setblock $BUCKETX $Y $Z $MACHINE" >/dev/null
@@ -1012,19 +1024,20 @@ echo "== the EI distilled water bucket pair: one empty bucket + 1000 mB of disti
 # Slice 26: distilled water is registered as a world fluid, which brings
 # extended_industrialization:distilled_water_bucket; the generated distilled
 # bucket pair (1000 mB, 2 EU x 100) joins the shared canning table.
-# Wrong-fluid control first, on its own machine: manure has no bucket row
-# carried, so an empty bucket over it must run nothing.
+# Wrong-fluid control first, on its own machine: blazing essence has no
+# bucket row carried (blocked WorldFluid.gas), so an empty bucket over it
+# must run nothing.
 DBUCKCTRLX=6
 ctl command "setblock $DBUCKCTRLX $Y $Z $MACHINE" >/dev/null
 ctl wait 6
 got=$(ctl block "$DBUCKCTRLX" "$Y" "$Z" | jq -r '.name // .block // empty')
 echo "  block($DBUCKCTRLX,$Y,$Z) = $got"
 [ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $DBUCKCTRLX,$Y,$Z, got '$got'"
-say "extended_industrialization fluid 1000 $DBUCKCTRLX $Y $Z manure"
-REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:manure into tank 0.")
-echo "  fluid manure: $REPLY"
-[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:manure into tank 0." ] \
-    || fail "the distilled wrong-fluid control's tank did not take 1000 mB of manure: $REPLY"
+say "extended_industrialization fluid 1000 $DBUCKCTRLX $Y $Z blazing_essence"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:blazing_essence into tank 0.")
+echo "  fluid blazing essence: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:blazing_essence into tank 0." ] \
+    || fail "the distilled wrong-fluid control's tank did not take 1000 mB of blazing essence: $REPLY"
 put_slot "$DBUCKCTRLX" "$Y" "$Z" 0 minecraft:bucket
 say "extended_industrialization energy 2000 $DBUCKCTRLX $Y $Z"
 REPLY=$(wait_chat "Energy set to 2000 FE.")
@@ -1042,9 +1055,9 @@ esac
     || fail "the distilled wrong-fluid bucket control spent FE: $line"
 [ "$(slot_of "$line" 0)" = "minecraft:bucket x1" ] \
     || fail "the distilled wrong-fluid bucket control took the bucket: $line"
-[ "$(manure_in_of "$line")" = 1000 ] \
-    || fail "the distilled wrong-fluid bucket control took manure: $line"
-echo "  the wrong fluid is inert: bucket, 1000 mB of manure and 2000 FE unchanged (parsed)"
+[ "$(essence_in_of "$line")" = 1000 ] \
+    || fail "the distilled wrong-fluid bucket control took blazing essence: $line"
+echo "  the wrong fluid is inert: bucket, 1000 mB of blazing essence and 2000 FE unchanged (parsed)"
 
 DBUCKETX=7
 ctl command "setblock $DBUCKETX $Y $Z $MACHINE" >/dev/null
@@ -1113,6 +1126,113 @@ esac
 [ "$(energy_of "$line")" = 0 ] \
     || fail "the distilled emptying run did not spend exactly its 200 EU (2,000 FE): $line"
 echo "  the distilled bucket -> one empty bucket + 1000 mB of distilled water in tank 1 (parsed), 2000 FE spent exact"
+
+echo "== the EI manure bucket pair: one empty bucket + 999 mB of manure runs nothing =="
+# Slice 27: manure is registered as a world fluid, which brings
+# extended_industrialization:manure_bucket; the generated manure bucket pair
+# (1000 mB, 2 EU x 100) joins the shared canning table. Insufficient-amount
+# control first, on its own machine: 999 mB of manure + one empty bucket must
+# run nothing, parsed inert.
+MBUCKCTRLX=8
+ctl command "setblock $MBUCKCTRLX $Y $Z $MACHINE" >/dev/null
+ctl wait 6
+got=$(ctl block "$MBUCKCTRLX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($MBUCKCTRLX,$Y,$Z) = $got"
+[ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $MBUCKCTRLX,$Y,$Z, got '$got'"
+say "extended_industrialization fluid 999 $MBUCKCTRLX $Y $Z manure"
+REPLY=$(wait_chat "Inserted 999 mB of extended_industrialization:manure into tank 0.")
+echo "  fluid manure: $REPLY"
+[ "$REPLY" = "Inserted 999 mB of extended_industrialization:manure into tank 0." ] \
+    || fail "the manure insufficient control's tank did not take 999 mB of manure: $REPLY"
+put_slot "$MBUCKCTRLX" "$Y" "$Z" 0 minecraft:bucket
+say "extended_industrialization energy 2000 $MBUCKCTRLX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the manure insufficient control's buffer did not take 2,000 FE: $REPLY"
+ctl wait 40
+line=$(info "$MBUCKCTRLX" "$Y" "$Z")
+echo "  manure insufficient-amount control after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the manure insufficient-amount control started a run: $line" ;;
+esac
+[ "$(energy_of "$line")" = 2000 ] \
+    || fail "the manure insufficient-amount control spent FE: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:bucket x1" ] \
+    || fail "the manure insufficient-amount control took the bucket: $line"
+[ "$(manure_in_of "$line")" = 999 ] \
+    || fail "the manure insufficient-amount control took manure: $line"
+echo "  999 mB of manure is insufficient and inert: bucket, 999 mB of manure and 2000 FE unchanged (parsed)"
+
+echo "== the EI manure bucket pair: one empty bucket + 1000 mB of manure -> the manure bucket =="
+MBUCKETX=9
+ctl command "setblock $MBUCKETX $Y $Z $MACHINE" >/dev/null
+ctl wait 6
+got=$(ctl block "$MBUCKETX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($MBUCKETX,$Y,$Z) = $got"
+[ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $MBUCKETX,$Y,$Z, got '$got'"
+say "extended_industrialization fluid 1000 $MBUCKETX $Y $Z manure"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:manure into tank 0.")
+echo "  fluid manure: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:manure into tank 0." ] \
+    || fail "the manure bucket machine's input tank did not take 1000 mB of manure: $REPLY"
+line=$(info "$MBUCKETX" "$Y" "$Z")
+echo "  manure bucket machine after the manure fill: $line"
+[ "$(manure_in_of "$line")" = 1000 ] \
+    || fail "the manure bucket machine's input tank does not hold 1000 mB of manure: $line"
+put_slot "$MBUCKETX" "$Y" "$Z" 0 minecraft:bucket
+say "extended_industrialization energy 2000 $MBUCKETX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the manure bucket machine's buffer did not take 2,000 FE: $REPLY"
+ctl wait 40
+line=$(info "$MBUCKETX" "$Y" "$Z")
+echo "  after the manure bucket filling run: $line"
+MBUCKET_FILLED=$(slot_of "$line" 2)
+echo "  produced: $MBUCKET_FILLED"
+if [ "$SELFTEST" = manureacids ]; then
+    [ "$MBUCKET_FILLED" = "extended_industrialization:manure_bucket x0" ] \
+        || fail "SELFTEST: the manure bucket filling run gave $MBUCKET_FILLED, so the assertion is alive"
+fi
+case "$MBUCKET_FILLED" in
+    "extended_industrialization:manure_bucket x1") ;;
+    *) fail "expected the manure bucket in output slot 2, got '$MBUCKET_FILLED' ($line)" ;;
+esac
+[ "$(manure_in_of "$line")" = "" ] \
+    || fail "the manure bucket run did not spend exactly its 1000 mB (parsed 1000 -> $(manure_in_of "$line")): $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the empty bucket was not consumed by the manure filling run: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the manure bucket run did not spend exactly its 200 EU (2,000 FE): $line"
+echo "  one empty bucket + 1000 mB of manure -> the manure bucket, 1000 mB and 2000 FE spent exact (parsed 1000 -> 0)"
+
+echo "== the manure bucket emptying run: the manure bucket -> one empty bucket + 1000 mB =="
+put_slot "$MBUCKETX" "$Y" "$Z" 2 minecraft:air
+ctl wait 4
+put_slot "$MBUCKETX" "$Y" "$Z" 0 extended_industrialization:manure_bucket
+say "extended_industrialization energy 2000 $MBUCKETX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the manure bucket machine's buffer did not take 2,000 FE for the emptying run: $REPLY"
+ctl wait 40
+line=$(info "$MBUCKETX" "$Y" "$Z")
+echo "  after the manure bucket emptying run: $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the manure bucket was not consumed by the emptying run: $line"
+[ "$(manure_out_of "$line")" = 1000 ] \
+    || fail "the manure emptying run did not give 1000 mB of manure: $line"
+MEMPTIED=$(slot_of "$line" 2)
+echo "  produced: $MEMPTIED"
+case "$MEMPTIED" in
+    "minecraft:bucket x1") ;;
+    *) fail "expected an empty bucket in output slot 2, got '$MEMPTIED' ($line)" ;;
+esac
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the manure emptying run did not spend exactly its 200 EU (2,000 FE): $line"
+echo "  the manure bucket -> one empty bucket + 1000 mB of manure in tank 1 (parsed), 2000 FE spent exact"
 
 # Steel honey extractor (slice 7): the steam twin of the electric one below, run first so the
 # extended SELFTEST=extractor flips on its harvest. A steam-less control facing a level-3 hive

@@ -15,8 +15,11 @@ both fluids are registered as world fluids with their bucket items
 (`extended_industrialization:honey_bucket`, slice 25, upstream
 `EIFluids.java:44-47`; `extended_industrialization:distilled_water_bucket`,
 slice 26, upstream `EIFluids.java:55`), so their fill/empty rows generate
-like the vanilla pairs. The other EI fluids' bucket rows stay deferred (see
-notes.md, deviation 44). `--check` verifies the section without writing.
+like the vanilla pairs. Slice 27 adds manure and composted manure
+(`EIFluids.java:49-50`, switched to world fluids) and the four acid/fertilizer
+fluids (`EIFluids.java:51-54`, declared as world fluids) the same way.
+Blazing essence and steam stay blocked (`WorldFluid.gas`, deviation 44).
+`--check` verifies the section without writing.
 """
 from __future__ import annotations
 
@@ -45,6 +48,12 @@ EXTRA_FOODS = [("extended_industrialization:mulch", 2, None)]
 EXTRA_BUCKET_FLUIDS = [
     "extended_industrialization:honey",
     "extended_industrialization:distilled_water",
+    "extended_industrialization:manure",
+    "extended_industrialization:composted_manure",
+    "extended_industrialization:phosphoric_acid",
+    "extended_industrialization:potassium_chloride",
+    "extended_industrialization:potassium_hydroxide",
+    "extended_industrialization:npk_fertilizer",
 ]
 
 

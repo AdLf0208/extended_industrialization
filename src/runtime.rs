@@ -2479,11 +2479,12 @@ pub fn max_efficiency_ticks(recipe: &CanningRecipe) -> i32 {
 /// row names that fluid directly. The generated families upstream builds at runtime
 /// (`CanningMachineRecipeType`) are carried for the rows whose items and fluids this package
 /// or vanilla 26.3 registers — 45 canned-food rows, the water/lava bucket pairs and the
-/// EI honey and distilled-water bucket pairs (slices 25-26: both are registered as
-/// world fluids, which bring `extended_industrialization:honey_bucket` and
-/// `extended_industrialization:distilled_water_bucket`), regenerated from the
-/// prepared resources by `tools/gen_canning_recipes.py`; the other EI fluids'
-/// bucket rows are deferred (notes.md, deviation 44).
+/// EI bucket pairs for honey and distilled water (slices 25-26) and for manure,
+/// composted manure and the four acid/fertilizer fluids (slice 27: all eight are
+/// registered as world fluids, which bring their `<fluid>_bucket` items),
+/// regenerated from the prepared resources by `tools/gen_canning_recipes.py`;
+/// blazing essence and steam stay excluded `blocked(WorldFluid.gas)`
+/// (notes.md, deviation 44).
 pub const RECIPES: &[CanningRecipe] = &[
     CanningRecipe {
         // canning_machine/filling/minecraft/water_bottle.json
@@ -3678,6 +3679,222 @@ pub const RECIPES: &[CanningRecipe] = &[
         }],
         fluid_outputs: &[FluidOutput {
             fluid: "extended_industrialization:distilled_water",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/manure_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:manure",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:manure_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/manure_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:manure_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:manure",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/composted_manure_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:composted_manure",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:composted_manure_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/composted_manure_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:composted_manure_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:composted_manure",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/phosphoric_acid_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:phosphoric_acid",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:phosphoric_acid_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/phosphoric_acid_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:phosphoric_acid_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:phosphoric_acid",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/potassium_chloride_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:potassium_chloride",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:potassium_chloride_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/potassium_chloride_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:potassium_chloride_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:potassium_chloride",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/potassium_hydroxide_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:potassium_hydroxide",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:potassium_hydroxide_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/potassium_hydroxide_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:potassium_hydroxide_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:potassium_hydroxide",
+            amount: 1_000,
+        }],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/npk_fertilizer_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[FluidInput {
+            fluid: "extended_industrialization:npk_fertilizer",
+            amount: 1_000,
+        }],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:npk_fertilizer_bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/npk_fertilizer_bucket",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[ItemInput {
+            item: ItemSpec::plain("extended_industrialization:npk_fertilizer_bucket"),
+            amount: 1,
+        }],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("minecraft:bucket"),
+            amount: 1,
+        }],
+        fluid_outputs: &[FluidOutput {
+            fluid: "extended_industrialization:npk_fertilizer",
             amount: 1_000,
         }],
     },
@@ -12933,8 +13150,8 @@ mod tests {
     fn the_table_holds_the_jars_two_water_recipes() {
         assert_eq!(
             RECIPES.len(),
-            57,
-            "four manager recipes plus 53 generated rows (slices 23, 25 and 26)"
+            69,
+            "four manager recipes plus 65 generated rows (slices 23, 25, 26 and 27)"
         );
         let fill =
             recipe("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
@@ -13261,13 +13478,126 @@ mod tests {
                 amount: 1
             }]
         );
-        assert!(
-            recipe(
+        for (path, fluid, bucket) in [
+            (
+                "manure",
+                "extended_industrialization:manure",
+                "extended_industrialization:manure_bucket",
+            ),
+            (
+                "composted_manure",
+                "extended_industrialization:composted_manure",
+                "extended_industrialization:composted_manure_bucket",
+            ),
+            (
+                "phosphoric_acid",
+                "extended_industrialization:phosphoric_acid",
+                "extended_industrialization:phosphoric_acid_bucket",
+            ),
+            (
+                "potassium_chloride",
+                "extended_industrialization:potassium_chloride",
+                "extended_industrialization:potassium_chloride_bucket",
+            ),
+            (
+                "potassium_hydroxide",
+                "extended_industrialization:potassium_hydroxide",
+                "extended_industrialization:potassium_hydroxide_bucket",
+            ),
+            (
+                "npk_fertilizer",
+                "extended_industrialization:npk_fertilizer",
+                "extended_industrialization:npk_fertilizer_bucket",
+            ),
+        ] {
+            let fill = recipe(&format!(
+                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/{path}_bucket"
+            ))
+            .expect("the generated EI bucket filling row");
+            assert_eq!((fill.eu, fill.duration), (2, 100), "{path} filling");
+            assert_eq!(
+                fill.fluid_inputs,
+                &[FluidInput {
+                    fluid,
+                    amount: 1_000
+                }],
+                "{path} filling takes 1000 mB"
+            );
+            assert_eq!(
+                fill.item_outputs,
+                &[ItemOutput {
+                    item: ItemSpec::plain(bucket),
+                    amount: 1
+                }],
+                "{path} filling gives its bucket"
+            );
+            let empty = recipe(&format!(
+                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/{path}_bucket"
+            ))
+            .expect("the generated EI bucket emptying row");
+            assert_eq!(
+                empty.fluid_outputs,
+                &[FluidOutput {
+                    fluid,
+                    amount: 1_000
+                }],
+                "{path} emptying gives 1000 mB"
+            );
+            assert_eq!(
+                empty.item_inputs,
+                &[ItemInput {
+                    item: ItemSpec::plain(bucket),
+                    amount: 1
+                }],
+                "{path} emptying takes its bucket"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manure_bucket_run_takes_1000_mb_and_the_bucket() {
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:bucket"), 1)
+            .with_fluid(INPUT_TANK, MANURE, 999);
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(crafted, None, "999 mB of manure cannot fill a bucket");
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:bucket")), 1);
+        assert_eq!(bench.fluid(INPUT_TANK, MANURE), 999, "nothing spent");
+        assert_eq!(machine.energy, CAPACITY_FE, "no run started, no FE spent");
+
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:bucket"), 1)
+            .with_fluid(INPUT_TANK, MANURE, 1_000);
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
                 "extended_industrialization:canning_machine/generated/filling/extended_industrialization/manure_bucket"
             )
-            .is_none(),
-            "the manure bucket pair is expressible but deferred in this slice"
         );
+        assert_eq!(
+            bench.output_count(ItemSpec::plain("extended_industrialization:manure_bucket")),
+            1
+        );
+        assert_eq!(bench.fluid(INPUT_TANK, MANURE), 0, "1000 mB spent");
+        assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
+
+        let mut machine = charged();
+        let mut bench = Bench::new().with_input(
+            ItemSpec::plain("extended_industrialization:manure_bucket"),
+            1,
+        );
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
+                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/manure_bucket"
+            )
+        );
+        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+        assert_eq!(bench.fluid(OUTPUT_TANK, MANURE), 1_000);
     }
 
     #[test]

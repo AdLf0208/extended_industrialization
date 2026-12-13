@@ -135,5 +135,17 @@
   "item.extended_industrialization.distilled_water_bucket": "Distilled Water Bucket",
   "item.extended_industrialization.tesla_calibrator": "Tesla Calibrator",
   "item.extended_industrialization.tesla_handheld_receiver": "Tesla Handheld Receiver",
-  "block.extended_industrialization.lethal_tesla_coil": "Lethal Tesla Coil"
+  "block.extended_industrialization.lethal_tesla_coil": "Lethal Tesla Coil",
+  "block.extended_industrialization.manure": "Manure",
+  "item.extended_industrialization.manure_bucket": "Manure Bucket",
+  "block.extended_industrialization.composted_manure": "Composted Manure",
+  "item.extended_industrialization.composted_manure_bucket": "Composted Manure Bucket",
+  "block.extended_industrialization.phosphoric_acid": "Phosphoric Acid",
+  "item.extended_industrialization.phosphoric_acid_bucket": "Phosphoric Acid Bucket",
+  "block.extended_industrialization.potassium_chloride": "Potassium Chloride",
+  "item.extended_industrialization.potassium_chloride_bucket": "Potassium Chloride Bucket",
+  "block.extended_industrialization.potassium_hydroxide": "Potassium Hydroxide",
+  "item.extended_industrialization.potassium_hydroxide_bucket": "Potassium Hydroxide Bucket",
+  "block.extended_industrialization.npk_fertilizer": "NPK Fertilizer",
+  "item.extended_industrialization.npk_fertilizer_bucket": "NPK Fertilizer Bucket"
 }

@@ -85,6 +85,14 @@ const MANURE_FLUID: &str = MANURE;
 const COMPOSTED_MANURE_FLUID: &str = COMPOSTED_MANURE;
 /// The blazing essence fluid the brewery takes (`EIFluids.BLAZING_ESSENCE`), likewise.
 const BLAZING_ESSENCE_FLUID: &str = BLAZING_ESSENCE;
+/// The phosphoric acid fluid (`EIFluids.PHOSPHORIC_ACID`, slice 27): a world fluid here.
+const PHOSPHORIC_ACID_FLUID: &str = "extended_industrialization:phosphoric_acid";
+/// The potassium chloride fluid (`EIFluids.POTASSIUM_CHLORIDE`, slice 27): a world fluid.
+const POTASSIUM_CHLORIDE_FLUID: &str = "extended_industrialization:potassium_chloride";
+/// The potassium hydroxide fluid (`EIFluids.POTASSIUM_HYDROXIDE`, slice 27): a world fluid.
+const POTASSIUM_HYDROXIDE_FLUID: &str = "extended_industrialization:potassium_hydroxide";
+/// The NPK fertilizer fluid (`EIFluids.NPK_FERTILIZER`, slice 27): a world fluid.
+const NPK_FERTILIZER_FLUID: &str = "extended_industrialization:npk_fertilizer";
 /// One panel tank: `32 * FluidType.BUCKET_VOLUME`.
 const PANEL_TANK_MB: i32 = 32_000;
 
@@ -235,9 +243,9 @@ pub(crate) fn array_container() -> ModContainer {
 /// own namespace): the steam a boiler makes, the distilled water a panel and a boiler
 /// accept, and the honey the canning machine fills and empties. Upstream names
 /// `MIFluids.STEAM`, `EIFluids.DISTILLED_WATER` and `EIFluids.HONEY`; a package may only
-/// declare a fluid in its own namespace, so all three are EI's own keys. Steam,
-/// manure, composted manure and blazing essence are tank-only here; honey and
-/// distilled water are world fluids (see [`world_bucket_fluids`]).
+/// declare a fluid in its own namespace, so all three are EI's own keys. Steam and blazing
+/// essence are tank-only here; honey, distilled water, manure, composted manure and the
+/// four acid/fertilizer fluids are world fluids (see [`world_bucket_fluids`]).
 pub(crate) fn declared_fluids() -> &'static [&'static str] {
     &[
         "steam",
@@ -245,20 +253,35 @@ pub(crate) fn declared_fluids() -> &'static [&'static str] {
         "honey",
         "manure",
         "composted_manure",
+        "phosphoric_acid",
+        "potassium_chloride",
+        "potassium_hydroxide",
+        "npk_fertilizer",
         "blazing_essence",
     ]
 }
 
 /// The declared fluids that are world fluids: honey (`EIFluids.java:44-47`,
-/// slice 25) and distilled water (`EIFluids.java:55`, slice 26) upstream exist
-/// in the world — a liquid block with a filled bucket (the holder registers
-/// block and bucket item) — so each is declared with `declare_world_fluid` and
-/// the pin brings `extended_industrialization:<fluid>`, its flowing form and
+/// slice 25), distilled water (`EIFluids.java:55`, slice 26), manure and composted
+/// manure (`EIFluids.java:49-50`) and the four acid/fertilizer fluids
+/// (`EIFluids.java:51-54`, slice 27) upstream exist in the world — a liquid block
+/// with a filled bucket (the holder registers block and bucket item) — so each is
+/// declared with `declare_world_fluid` and the pin brings
+/// `extended_industrialization:<fluid>`, its flowing form and
 /// `extended_industrialization:<fluid>_bucket` (their bucket pairs' items).
 /// Blazing essence and steam stay tank-only: both are gas-like upstream and
 /// `WorldFluid` has no gas form (see the bucketfluids gate log).
 pub(crate) fn world_bucket_fluids() -> &'static [&'static str] {
-    &["distilled_water", "honey"]
+    &[
+        "composted_manure",
+        "distilled_water",
+        "honey",
+        "manure",
+        "npk_fertilizer",
+        "phosphoric_acid",
+        "potassium_chloride",
+        "potassium_hydroxide",
+    ]
 }
 
 /// The fluid a `/extended_industrialization fluid … <fluid>` argument names: the two water types
@@ -273,6 +296,10 @@ fn fluid_arg_of(word: &str) -> Option<&'static str> {
         "steam" | STEAM => Some(STEAM),
         "manure" | MANURE_FLUID => Some(MANURE_FLUID),
         "composted_manure" | COMPOSTED_MANURE_FLUID => Some(COMPOSTED_MANURE_FLUID),
+        "phosphoric_acid" | PHOSPHORIC_ACID_FLUID => Some(PHOSPHORIC_ACID_FLUID),
+        "potassium_chloride" | POTASSIUM_CHLORIDE_FLUID => Some(POTASSIUM_CHLORIDE_FLUID),
+        "potassium_hydroxide" | POTASSIUM_HYDROXIDE_FLUID => Some(POTASSIUM_HYDROXIDE_FLUID),
+        "npk_fertilizer" | NPK_FERTILIZER_FLUID => Some(NPK_FERTILIZER_FLUID),
         "blazing_essence" | BLAZING_ESSENCE_FLUID => Some(BLAZING_ESSENCE_FLUID),
         _ => None,
     }
@@ -6966,7 +6993,7 @@ fn set_energy(host: &mut dyn ServerHost, command: &CommandInvocation) {
 /// the canning machine plain water, honey, distilled water or manure, a panel distilled water, a boiler either water,
 /// the steel honey extractor steam.
 fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
-    let usage = "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey|steam|manure|composted_manure|blazing_essence>";
+    let usage = "Usage: /extended_industrialization fluid <amount> <x> <y> <z> <water|distilled_water|honey|steam|manure|composted_manure|phosphoric_acid|potassium_chloride|potassium_hydroxide|npk_fertilizer|blazing_essence>";
     let (Some(pos), Some(amount), Some(named)) = (
         block_pos(command, "pos"),
         integer(command, "amount"),
@@ -7212,18 +7239,26 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     }
     // Distilled water is accepted here too: upstream's tank is generic, and it is the
-    // distilled bucket pair's fluid (slice 26). Manure is accepted for the same reason:
-    // it is the bucket legs' wrong-fluid control fluid (no manure bucket row is carried).
+    // distilled bucket pair's fluid (slice 26). Manure is accepted for the same reason
+    // (its pair landed in slice 27). Blazing essence and the composted/acid fluids are
+    // accepted for the same generic-tank reason: blazing essence (no bucket row,
+    // blocked WorldFluid.gas) is the bucket legs' wrong-fluid control fluid now.
     if machine.is_some()
         && fluid != WATER
         && fluid != HONEY
         && fluid != DISTILLED_WATER
         && fluid != MANURE_FLUID
+        && fluid != COMPOSTED_MANURE_FLUID
+        && fluid != BLAZING_ESSENCE_FLUID
+        && fluid != PHOSPHORIC_ACID_FLUID
+        && fluid != POTASSIUM_CHLORIDE_FLUID
+        && fluid != POTASSIUM_HYDROXIDE_FLUID
+        && fluid != NPK_FERTILIZER_FLUID
     {
         say(
             host,
             format!(
-                "The electric canning machine's input tank holds {WATER}, {HONEY}, {DISTILLED_WATER} or {MANURE_FLUID} only; nothing was inserted."
+                "The electric canning machine's input tank holds {WATER}, {HONEY}, {DISTILLED_WATER}, {MANURE_FLUID}, {COMPOSTED_MANURE_FLUID}, {BLAZING_ESSENCE_FLUID}, {PHOSPHORIC_ACID_FLUID}, {POTASSIUM_CHLORIDE_FLUID}, {POTASSIUM_HYDROXIDE_FLUID} or {NPK_FERTILIZER_FLUID} only; nothing was inserted."
             ),
         );
         return;
@@ -10326,7 +10361,19 @@ mod tests {
 
     #[test]
     fn honey_and_distilled_water_are_the_world_fluids_with_buckets() {
-        assert_eq!(world_bucket_fluids(), &["distilled_water", "honey"]);
+        assert_eq!(
+            world_bucket_fluids(),
+            &[
+                "composted_manure",
+                "distilled_water",
+                "honey",
+                "manure",
+                "npk_fertilizer",
+                "phosphoric_acid",
+                "potassium_chloride",
+                "potassium_hydroxide",
+            ]
+        );
         assert!(
             declared_fluids().contains(&"honey"),
             "the world fluid is also a declared fluid"
@@ -10355,6 +10402,10 @@ mod tests {
                 "honey",
                 "manure",
                 "composted_manure",
+                "phosphoric_acid",
+                "potassium_chloride",
+                "potassium_hydroxide",
+                "npk_fertilizer",
                 "blazing_essence"
             ],
             "every tank-only fluid this package declares must be declared"

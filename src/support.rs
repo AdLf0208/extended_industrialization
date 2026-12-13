@@ -45,21 +45,21 @@ use crate::runtime::{
     SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw, SteamExtractor, SteamExtractorPorts,
     SteamWasteCollector, SteamWastePorts, SteelCanning, SteelCanningSaved, SuitAbility, Sun,
     TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID, TESLA_COIL_ID, TESLA_COIL_RANGE,
-    TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
-    TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID,
-    TeslaPlayerTarget, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
-    ToolKind, ToolMode, ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector,
-    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape,
-    batch_recipe_id, beacon_formed_shape, beacon_potion, beacon_range, boiler, brewery_recipe_id,
-    chainer_scan, chest_extractable_slots, chest_face_offset, composter_recipe_id,
-    farmer_can_plant, farmer_harvestable, farmer_plantable, farmer_shape_matches, farmer_tiles,
-    feeder_should_feed, flattened_id, hive_pos, panel, recipe, steam_break_speed, stripped_id,
-    suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_network_key,
-    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
-    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tool_break_speed,
-    tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next,
-    tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
-    waste_area,
+    TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS, TESLA_INTERDIMENSIONAL_UPGRADE_ID,
+    TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE,
+    TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget, TeslaPorts, TeslaReceiverState,
+    TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode, ToolSpec, TransformerConfig,
+    TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
+    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
+    beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan, chest_extractable_slots,
+    chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
+    farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id, hive_pos, panel, recipe,
+    steam_break_speed, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
+    tesla_coil, tesla_network_key, tesla_parse_network_key, tesla_player_charge,
+    tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
+    tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode, tool_has_energy,
+    tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of, transformer_capacity_fe_i32,
+    transformer_neighbour_tier, transformer_tier_from_word, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -4194,19 +4194,53 @@ pub(crate) fn tesla_coil_battery() -> ModEnergyBuffer {
     }
 }
 
+/// The tesla tower's upgrade slot index (`TeslaTowerUpgradeComponent`'s one
+/// stack on the controller, slice 29).
+const TESLA_UPGRADE_SLOT: usize = 0;
+
 /// The tesla tower (`EIMachines.java:212`): its own block entity type and
 /// Part. Upstream the tower holds no buffer of its own — its energy inputs
 /// are the matched shape's energy hatches — so the controller here declares
 /// one LV tesla buffer (192,000 FE) its tick drains and transmits from
-/// (deviation 39, the farmers' hatch-surface shape).
+/// (deviation 39, the farmers' hatch-surface shape). Slice 29 adds the
+/// upgrade slot on the same controller surface (one slot, the farmers'/
+/// array's discipline): the held upgrade is consumed into it by right-click
+/// ([`TowerBlock`]) or through the container capability, and while it holds
+/// the upgrade the tower's network is interdimensional.
 fn declare_tesla_tower(r: &mut dyn Registrar) {
     let block = r.block_key(TESLA_TOWER_ID);
     let kind = r
         .block_entity_type("tesla_tower_block_entity")
         .blocks(&["tesla_tower"])
         .build();
+    // Two distinct Part types, as the boiler's: the engine refuses one type
+    // attached to a block twice, so the right-click consumption and the
+    // entity tick are separate structs.
+    r.block_part(block, TowerBlock);
     let _ = r.block_entity_part(&kind, TowerPart);
+    r.block_container(&block, tower_container());
     r.block_energy(&block, tesla_tower_battery());
+}
+
+/// The tower controller's upgrade container: upstream's one GUI upgrade slot
+/// (`TeslaTowerUpgradeComponent`, checker = the upgrade item only — the
+/// item-id admission filter has no pin surface, deviation 39, so any stack
+/// may enter and only the upgrade counts), every face reaching it both
+/// ways, no menu (the container capability is the surface, deviation 4).
+pub(crate) fn tower_container() -> ModContainer {
+    ModContainer {
+        slots: 1,
+        faces: array::from_fn(|_| vec![TESLA_UPGRADE_SLOT]),
+        inputs: vec![TESLA_UPGRADE_SLOT],
+        outputs: vec![TESLA_UPGRADE_SLOT],
+        menu: None,
+    }
+}
+
+/// Whether a stack in the tower's upgrade slot makes the tower
+/// interdimensional (`TeslaTowerUpgradeComponent.isInterdimensional`).
+fn tesla_slot_interdimensional(stack: Option<&ItemStack>, host: &dyn Host) -> bool {
+    stack.is_some_and(|held| held.item().id(host) == TESLA_INTERDIMENSIONAL_UPGRADE_ID)
 }
 
 /// The tower controller's declared buffer: one LV tesla buffer, insert-only.
@@ -4299,10 +4333,43 @@ fn tesla_link_of(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> Op
     be_str(&nbt, "tesla_link")
 }
 
+/// One receiver candidate at `pos`, when the block there is a tesla
+/// receiver: its tier, whether its saved network key names this transmitter
+/// (`network`), and the room in its declared buffer, through the energy
+/// capability (the chainer's target read).
+fn tesla_target_at(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    network: &str,
+) -> Option<TeslaRxTarget> {
+    let found = {
+        let base: &dyn Host = &*host;
+        block_id_at(base, level, pos)
+    }?;
+    let tier = tesla_receiver_tier(&found)?;
+    let room = match level.capability(&mut *host, &ENERGY, pos, None) {
+        Some(battery) => {
+            let amount = battery.amount(&mut *host) as i64;
+            let capacity = battery.capacity(&mut *host) as i64;
+            i32::try_from((capacity - amount).max(0)).unwrap_or(i32::MAX)
+        }
+        None => 0,
+    };
+    let linked = {
+        let base: &dyn Host = &*host;
+        tesla_link_of(base, level, pos).as_deref() == Some(network)
+    };
+    Some(TeslaRxTarget {
+        pos,
+        tier,
+        room_fe: room,
+        linked,
+    })
+}
+
 /// The receivers standing in the cube around `source`, read fresh from the
-/// level's blocks: each receiver block's tier, whether its saved network
-/// key names this transmitter (`network`), and the room in its declared
-/// buffer, through the energy capability (the chainer's target read).
+/// level's blocks (the normal transmitter scan).
 fn tesla_receivers_at(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
@@ -4315,36 +4382,62 @@ fn tesla_receivers_at(
         for dy in -range..=range {
             for dz in -range..=range {
                 let pos = [source[0] + dx, source[1] + dy, source[2] + dz];
-                let found = {
-                    let base: &dyn Host = &*host;
-                    block_id_at(base, level, pos)
-                };
-                let Some(id) = found else {
-                    continue;
-                };
-                let Some(tier) = tesla_receiver_tier(&id) else {
-                    continue;
-                };
-                let room = match level.capability(&mut *host, &ENERGY, pos, None) {
-                    Some(battery) => {
-                        let amount = battery.amount(&mut *host) as i64;
-                        let capacity = battery.capacity(&mut *host) as i64;
-                        i32::try_from((capacity - amount).max(0)).unwrap_or(i32::MAX)
-                    }
-                    None => 0,
-                };
-                let linked = {
-                    let base: &dyn Host = &*host;
-                    tesla_link_of(base, level, pos).as_deref() == Some(network)
-                };
-                targets.push(TeslaRxTarget {
-                    pos,
-                    tier,
-                    room_fe: room,
-                    linked,
-                });
+                if let Some(target) = tesla_target_at(host, level, pos, network) {
+                    targets.push(target);
+                }
             }
         }
+    }
+    targets
+}
+
+/// How far around its source an interdimensional tower looks for receivers
+/// (slice 29): upstream's network cache holds every loaded linked receiver,
+/// so the bound is this scan's, recorded in deviation 39.
+const TESLA_UPGRADE_SCAN_RADIUS: i32 = 512;
+
+/// The receivers an interdimensional tower can see (slice 29): every loaded
+/// block entity within ±[`TESLA_UPGRADE_SCAN_RADIUS`] blocks of `source` on
+/// x and z, over the level's full height, found by enumerating block
+/// entities in chunk-aligned 128x128 tiles (64 chunks a box, the pin's
+/// `block_entities` limit) instead of reading a ±range cube that no longer
+/// bounds anything.
+fn tesla_receivers_enumerated(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    source: [i32; 3],
+    network: &str,
+) -> Vec<TeslaRxTarget> {
+    let (min_y, max_y) = {
+        let base: &dyn Host = &*host;
+        level.height(base).unwrap_or((-64, 320))
+    };
+    const TILE: i32 = 128;
+    let first_x = (source[0] - TESLA_UPGRADE_SCAN_RADIUS).div_euclid(TILE) * TILE;
+    let first_z = (source[2] - TESLA_UPGRADE_SCAN_RADIUS).div_euclid(TILE) * TILE;
+    let mut targets = Vec::new();
+    let mut tile_x = first_x;
+    while tile_x <= source[0] + TESLA_UPGRADE_SCAN_RADIUS {
+        let mut tile_z = first_z;
+        while tile_z <= source[2] + TESLA_UPGRADE_SCAN_RADIUS {
+            let listed = {
+                let base: &dyn Host = &*host;
+                level.block_entities(
+                    base,
+                    [tile_x, min_y, tile_z],
+                    [tile_x + TILE, max_y, tile_z + TILE],
+                )
+            };
+            if let Some(entities) = listed {
+                for entity in entities {
+                    if let Some(target) = tesla_target_at(host, level, entity.pos, network) {
+                        targets.push(target);
+                    }
+                }
+            }
+            tile_z += TILE;
+        }
+        tile_x += TILE;
     }
     targets
 }
@@ -4500,17 +4593,22 @@ struct TeslaView<'a> {
     source: [i32; 3],
     range: i32,
     network: String,
+    interdimensional: bool,
 }
 
 impl TeslaPorts for TeslaView<'_> {
     fn receivers(&mut self) -> Vec<TeslaRxTarget> {
-        tesla_receivers_at(
-            self.host,
-            self.level,
-            self.source,
-            self.range,
-            &self.network,
-        )
+        if self.interdimensional {
+            tesla_receivers_enumerated(self.host, self.level, self.source, &self.network)
+        } else {
+            tesla_receivers_at(
+                self.host,
+                self.level,
+                self.source,
+                self.range,
+                &self.network,
+            )
+        }
     }
 
     fn receive(&mut self, pos: [i32; 3], amount: i32) -> i32 {
@@ -4551,6 +4649,7 @@ fn tesla_tick(
         source: tx.source,
         range: tx.range,
         network: network.to_owned(),
+        interdimensional: tx.interdimensional,
     };
     let _ = tx.tick(&mut view);
     tx.energy_fe
@@ -4622,6 +4721,13 @@ impl BlockEntityPart for TowerPart {
     fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         let pos = event.pos;
         let fields = &mut *event.entity;
+        if fields.items.is_empty() {
+            fields.items.resize(1, None);
+        }
+        let slots_ready = !fields.data.is_empty();
+        if !slots_ready {
+            fields.data = vec![SLOTS_READY];
+        }
         let base: &dyn Host = host;
         let Some(level) = in_place_level(host) else {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -4636,9 +4742,21 @@ impl BlockEntityPart for TowerPart {
             *event.reply = BlockEntityTickReply::Unchanged;
             return;
         };
+        let interdimensional = tesla_slot_interdimensional(
+            fields
+                .items
+                .get(TESLA_UPGRADE_SLOT)
+                .and_then(Option::as_ref),
+            base,
+        );
         let cap = TeslaTier::Lv.buffer_fe_i32();
         let before = be_int(&fields.nbt, "energy").clamp(0, cap);
-        let Some(mut tx) = tesla_tower_tx(tesla_tower_source(pos, &facing), index, before) else {
+        let Some(mut tx) = tesla_tower_tx(
+            tesla_tower_source(pos, &facing),
+            index,
+            before,
+            interdimensional,
+        ) else {
             *event.reply = BlockEntityTickReply::Unchanged;
             return;
         };
@@ -4646,9 +4764,90 @@ impl BlockEntityPart for TowerPart {
         let after = tesla_tick(host, level, &mut tx, &network);
         if after != before {
             set_be_int(&mut fields.nbt, "energy", after);
-        } else {
+        } else if slots_ready {
             *event.reply = BlockEntityTickReply::Unchanged;
         }
+    }
+}
+
+/// The tesla tower's block Part: the right-click that consumes the upgrade
+/// into the slot (`TeslaTowerUpgradeComponent.onUse` — a copy of one leaves
+/// the hand, the slot takes it), separate from [`TowerPart`] because the
+/// engine refuses one Part type attached to a block twice (the boiler
+/// precedent). An occupied slot, or any other held stack, passes.
+struct TowerBlock;
+
+#[mod_api::horizon_part]
+impl BlockPart for TowerBlock {
+    fn use_item_on(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let click = event.click;
+        let held = click.stack?;
+        {
+            let base: &dyn Host = &*host;
+            if held.item().id(base) != TESLA_INTERDIMENSIONAL_UPGRADE_ID {
+                return None;
+            }
+        }
+        let level = host.level(click.dimension.key().id())?;
+        let entity = host.block_entity(level, click.pos)?;
+        let slot_empty = {
+            let base: &dyn Host = &*host;
+            entity
+                .item_slot(base, TESLA_UPGRADE_SLOT as u32)
+                .ok()
+                .flatten()
+                .is_none()
+        };
+        if !tesla_upgrade_accepts(slot_empty, true) {
+            return None;
+        }
+        let player = host.player(click.player)?;
+        let place = hand_place(player, click.hand);
+        let mut hand_stack = place.stack(&mut *host)?;
+        {
+            let base: &dyn Host = &*host;
+            if hand_stack.item().id(base) != TESLA_INTERDIMENSIONAL_UPGRADE_ID {
+                return None;
+            }
+        }
+        let mut stored = hand_stack.clone();
+        let _ = stored.set_count(1);
+        let went = host
+            .transaction(|host, tx| {
+                Ok::<bool, ()>(
+                    entity
+                        .set_item_slot(host, tx, TESLA_UPGRADE_SLOT as u32, Some(stored))
+                        .unwrap_or(false),
+                )
+            })
+            .unwrap_or(false);
+        if !went {
+            return None;
+        }
+        let remaining = hand_stack.count().saturating_sub(1);
+        if remaining == 0 {
+            // A count-0 stack cannot be written (set_count refuses empty);
+            // the slot clears instead.
+            let slot = match click.hand {
+                Hand::Main => {
+                    let base: &dyn Host = &*host;
+                    u32::try_from(player.selected_slot(base).unwrap_or(0)).unwrap_or(0)
+                }
+                _ => 40,
+            };
+            let _ = player.set_inventory_slot(host, slot, None);
+        } else {
+            let _ = hand_stack.set_count(remaining);
+            set_held_stack(host, player, click.hand, hand_stack);
+        }
+        let _ = host.commands().feedback(Text::literal(
+            "Tesla interdimensional upgrade installed in the tower slot.",
+        ));
+        Some(InteractionResult::Success)
     }
 }
 
@@ -5937,14 +6136,34 @@ fn tesla_fed_count(
     tier: TeslaTier,
     range: i32,
     network: &str,
+    interdimensional: bool,
 ) -> usize {
-    let blocks = tesla_receivers_at(host, level, source, range, network)
+    let found = if interdimensional {
+        tesla_receivers_enumerated(host, level, source, network)
+    } else {
+        tesla_receivers_at(host, level, source, range, network)
+    };
+    let blocks = found
         .iter()
-        .filter(|target| target.linked && target.tier == tier)
+        .filter(|target| {
+            tesla_check(
+                target.linked,
+                source,
+                target.pos,
+                range,
+                tier,
+                target.tier,
+                interdimensional,
+            )
+            .is_success()
+        })
         .count();
     let players = tesla_players_at(host, level, network)
         .iter()
-        .filter(|target| tesla_player_check(target.linked, source, target.pos, range).is_success())
+        .filter(|target| {
+            tesla_player_check(target.linked, source, target.pos, range, interdimensional)
+                .is_success()
+        })
         .count();
     blocks + players
 }
@@ -5957,7 +6176,15 @@ fn coil_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) -
     let energy = be_int(&nbt, "energy").clamp(0, TeslaTier::Lv.buffer_fe_i32());
     let tx = tesla_coil(pos, energy);
     let network = tesla_network_key(&level_dimension_id(host, level), pos);
-    let fed = tesla_fed_count(host, level, pos, TeslaTier::Lv, TESLA_COIL_RANGE, &network);
+    let fed = tesla_fed_count(
+        host,
+        level,
+        pos,
+        TeslaTier::Lv,
+        TESLA_COIL_RANGE,
+        &network,
+        false,
+    );
     let now = level.game_time(host).unwrap_or(0);
     Some(format!(
         "{} at {},{},{}: {}/{} FE ({} EU), lv, range {}, drain {} FE/t, transfer {} FE/t, receivers {}, t={now}",
@@ -6033,11 +6260,28 @@ fn tower_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) 
     let info = TESLA_TOWER_TIERS[index];
     let source = tesla_tower_source(pos, &facing);
     let network = tesla_network_key(&level_dimension_id(host, level), pos);
-    let fed = tesla_fed_count(host, level, source, info.tier, info.max_distance, &network);
+    let upgrade = entity
+        .item_slot(base, TESLA_UPGRADE_SLOT as u32)
+        .ok()
+        .flatten();
+    let interdimensional = tesla_slot_interdimensional(upgrade.as_ref(), base);
+    let upgrade_text = match &upgrade {
+        Some(stack) => slot_text(base, stack),
+        None => "none".to_owned(),
+    };
+    let fed = tesla_fed_count(
+        host,
+        level,
+        source,
+        info.tier,
+        info.max_distance,
+        &network,
+        interdimensional,
+    );
     let drain_fe = info.drain_eu * i64::from(FE_PER_EU);
     let transfer_fe = info.max_transfer_eu * i64::from(FE_PER_EU);
     Some(format!(
-        "{} at {},{},{}: {}/{} FE ({} EU), formed yes, shape {}, winding {}, {}, range {}, drain {} FE/t, transfer {} FE/t, receivers {}, t={now}",
+        "{} at {},{},{}: {}/{} FE ({} EU), formed yes, shape {}, winding {}, {}, range {}, drain {} FE/t, transfer {} FE/t, receivers {}, upgrade {}, t={now}",
         TESLA_TOWER_ID,
         pos[0],
         pos[1],
@@ -6052,6 +6296,7 @@ fn tower_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3]) 
         drain_fe,
         transfer_fe,
         fed,
+        upgrade_text,
     ))
 }
 
@@ -6081,7 +6326,15 @@ fn receiver_line(
         match block_id_at(base, level, tx_pos).as_deref() {
             Some(TESLA_COIL_ID) => {
                 best = Some((
-                    tesla_check(true, tx_pos, pos, TESLA_COIL_RANGE, TeslaTier::Lv, tier),
+                    tesla_check(
+                        true,
+                        tx_pos,
+                        pos,
+                        TESLA_COIL_RANGE,
+                        TeslaTier::Lv,
+                        tier,
+                        false,
+                    ),
                     tx_pos,
                 ));
             }
@@ -6093,6 +6346,15 @@ fn receiver_line(
                     tesla_tower_formed_shape(&facing, tx_pos, &|p| block_id_at(base, level, p))
                 {
                     let info = TESLA_TOWER_TIERS[index];
+                    let interdimensional = host
+                        .block_entity(level, tx_pos)
+                        .and_then(|tx_entity| {
+                            tx_entity
+                                .item_slot(base, TESLA_UPGRADE_SLOT as u32)
+                                .ok()
+                                .flatten()
+                        })
+                        .is_some_and(|stack| tesla_slot_interdimensional(Some(&stack), base));
                     best = Some((
                         tesla_check(
                             true,
@@ -6101,6 +6363,7 @@ fn receiver_line(
                             info.max_distance,
                             info.tier,
                             tier,
+                            interdimensional,
                         ),
                         tx_pos,
                     ));
@@ -10683,6 +10946,14 @@ mod tests {
         assert_eq!(mv.max_extract, 0);
         let ev = tesla_hatch_battery(TeslaTier::Ev);
         assert_eq!(ev.capacity, 49_152_000);
+        // The tower's upgrade slot (slice 29): one slot on the controller,
+        // reachable both ways on every face, no menu.
+        let upgrade = tower_container();
+        assert_eq!(upgrade.slots, 1);
+        assert_eq!(upgrade.inputs, vec![TESLA_UPGRADE_SLOT]);
+        assert_eq!(upgrade.outputs, vec![TESLA_UPGRADE_SLOT]);
+        assert!(upgrade.faces.iter().all(|face| face.len() == 1));
+        assert!(upgrade.menu.is_none());
     }
 
     #[test]

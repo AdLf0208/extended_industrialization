@@ -11035,6 +11035,11 @@ pub const TESLA_CALIBRATOR_ID: &str = "extended_industrialization:tesla_calibrat
 /// transmitter to select that network onto the stack; its carrier then is a
 /// mobile player receiver of that network (slice 22).
 pub const TESLA_HANDHELD_RECEIVER_ID: &str = "extended_industrialization:tesla_handheld_receiver";
+/// The tesla interdimensional upgrade item (`EIItems.java:95`, a plain item,
+/// stacksTo 1, EPIC): consumed into a tower's upgrade slot to make the
+/// tower's network interdimensional (slice 29).
+pub const TESLA_INTERDIMENSIONAL_UPGRADE_ID: &str =
+    "extended_industrialization:tesla_interdimensional_upgrade";
 /// The tower's polished-silver casing block (the shape's `T` positions,
 /// `TeslaTowerShapes`).
 pub const POLISHED_SILVER_ID: &str = "extended_industrialization:polished_silver_machine_casing";
@@ -11257,10 +11262,14 @@ pub fn tesla_parse_network_key(key: &str) -> Option<(&str, [i32; 3])> {
 
 /// The state of a receiver at `rx_pos` fed by a transmitter whose source
 /// stands at `tx_source`: the link is checked first (a receiver joins a
-/// network only by the calibrator's saved key), then voltage, then the
-/// per-axis range (`TeslaReceiverComponent.checkReceiveFrom` over
-/// `TeslaReceiver.checkReceiveFrom`). Same-level is the caller's fact (the
-/// scan runs in one level), and the interdimensional upgrade is not ported.
+/// network only by the calibrator's saved key), then voltage, then — unless
+/// the transmitter is interdimensional (`TeslaTowerUpgradeComponent` in its
+/// slot, slice 29) — the per-axis range
+/// (`TeslaReceiverComponent.checkReceiveFrom` over
+/// `TeslaReceiver.checkReceiveFrom`, whose first test is the
+/// interdimensional shortcut). Same-level is the caller's fact (the scan
+/// runs in one level), so the dimension half of the shortcut is the
+/// caller's to have already established.
 #[must_use]
 pub fn tesla_check(
     linked: bool,
@@ -11269,12 +11278,13 @@ pub fn tesla_check(
     tx_range: i32,
     tx_tier: TeslaTier,
     rx_tier: TeslaTier,
+    interdimensional: bool,
 ) -> TeslaReceiverState {
     if !linked {
         TeslaReceiverState::NoLink
     } else if tx_tier != rx_tier {
         TeslaReceiverState::MismatchingVoltage
-    } else if tesla_in_range(tx_source, rx_pos, tx_range) {
+    } else if interdimensional || tesla_in_range(tx_source, rx_pos, tx_range) {
         TeslaReceiverState::Success
     } else {
         TeslaReceiverState::TooFar
@@ -11499,21 +11509,32 @@ pub struct TeslaPlayerTarget {
 
 /// Whether a player receiver may take energy from a transmitter
 /// (`TeslaReceiver.checkReceiveFrom` as `PlayerTeslaReceiver` inherits it:
-/// link first, then the per-axis range — never voltage).
+/// link first, then the interdimensional shortcut or the per-axis range —
+/// never voltage).
 #[must_use]
 pub fn tesla_player_check(
     linked: bool,
     tx_source: [i32; 3],
     rx_pos: [i32; 3],
     tx_range: i32,
+    interdimensional: bool,
 ) -> TeslaReceiverState {
     if !linked {
         TeslaReceiverState::NoLink
-    } else if tesla_in_range(tx_source, rx_pos, tx_range) {
+    } else if interdimensional || tesla_in_range(tx_source, rx_pos, tx_range) {
         TeslaReceiverState::Success
     } else {
         TeslaReceiverState::TooFar
     }
+}
+
+/// Whether a tower's upgrade slot takes the held stack
+/// (`TeslaTowerUpgradeComponent.onUse`): only the interdimensional upgrade,
+/// and only into an empty slot — anything else passes to the default block
+/// interaction.
+#[must_use]
+pub const fn tesla_upgrade_accepts(slot_empty: bool, held_is_upgrade: bool) -> bool {
+    slot_empty && held_is_upgrade
 }
 
 /// How a carrier's inventory takes `amount` FE (`ChargeInventoryHelper.
@@ -11581,6 +11602,10 @@ pub struct TeslaTransmitter {
     pub range: i32,
     /// The source position ranges are measured from.
     pub source: [i32; 3],
+    /// Whether the transmitter is interdimensional (a tower with the
+    /// upgrade in its slot; a coil never is — upstream looks the upgrade
+    /// component up on the machine, and only the tower has one).
+    pub interdimensional: bool,
 }
 
 /// A coil at `source` holding `energy_fe` (LV: `CableTier.LV` by default, the
@@ -11596,18 +11621,21 @@ pub fn tesla_coil(source: [i32; 3], energy_fe: i32) -> TeslaTransmitter {
             .unwrap_or(i32::MAX),
         range: TESLA_COIL_RANGE,
         source,
+        interdimensional: false,
     }
 }
 
 /// A tower transmitter for winding tier `tier_index` (`TeslaTransferLimits.
 /// of(cableTier, towerTier)`), or `None` past the registered tiers. FE rates
 /// saturate at i32 for the superconductor tier (its EU transfer * 10 FE
-/// overflows; see notes.md).
+/// overflows; see notes.md). `interdimensional` is the upgrade slot's state
+/// (`TeslaTowerUpgradeComponent.isInterdimensional`, slice 29).
 #[must_use]
 pub fn tesla_tower_tx(
     source: [i32; 3],
     tier_index: usize,
     energy_fe: i32,
+    interdimensional: bool,
 ) -> Option<TeslaTransmitter> {
     let info = TESLA_TOWER_TIERS.get(tier_index)?;
     Some(TeslaTransmitter {
@@ -11617,6 +11645,7 @@ pub fn tesla_tower_tx(
         transfer_fe: i32::try_from(info.max_transfer_eu * FE_PER_EU as i64).unwrap_or(i32::MAX),
         range: info.max_distance,
         source,
+        interdimensional,
     })
 }
 
@@ -11666,7 +11695,8 @@ impl TeslaTransmitter {
                 target.linked
                     && target.tier == self.tier
                     && target.room_fe > 0
-                    && tesla_in_range(self.source, target.pos, self.range)
+                    && (self.interdimensional
+                        || tesla_in_range(self.source, target.pos, self.range))
             })
             .map(Target::Block)
             .collect();
@@ -11676,8 +11706,14 @@ impl TeslaTransmitter {
                 .into_iter()
                 .filter(|target| {
                     target.room_fe > 0
-                        && tesla_player_check(target.linked, self.source, target.pos, self.range)
-                            .is_success()
+                        && tesla_player_check(
+                            target.linked,
+                            self.source,
+                            target.pos,
+                            self.range,
+                            self.interdimensional,
+                        )
+                        .is_success()
                 })
                 .map(Target::Player),
         );
@@ -17731,7 +17767,8 @@ mod tests {
             }],
             received: Vec::new(),
         };
-        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+        let mut tower =
+            tesla_tower_tx([90, 114, 23], 0, 16_000, false).expect("copper tier exists");
         let tick = tower.tick(&mut bench);
         assert_eq!(tick.drained_fe, 640);
         assert_eq!(tick.transmitted_fe, 15_360);
@@ -17780,7 +17817,8 @@ mod tests {
                 targets: vec![target],
                 received: Vec::new(),
             };
-            let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+            let mut tower =
+                tesla_tower_tx([90, 114, 23], 0, 16_000, false).expect("copper tier exists");
             let tick = tower.tick(&mut bench);
             assert_eq!(
                 tick.drained_fe, 640,
@@ -17801,7 +17839,7 @@ mod tests {
             }],
             received: Vec::new(),
         };
-        let mut tower = tesla_tower_tx([90, 114, 23], 0, 100).expect("copper tier exists");
+        let mut tower = tesla_tower_tx([90, 114, 23], 0, 100, false).expect("copper tier exists");
         let tick = tower.tick(&mut bench);
         assert_eq!(tick.drained_fe, 100);
         assert_eq!(tick.transmitted_fe, 0);
@@ -17820,7 +17858,8 @@ mod tests {
                 [40, 0, 0],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Mv
+                TeslaTier::Mv,
+                false
             ),
             TeslaReceiverState::MismatchingVoltage
         );
@@ -17831,7 +17870,8 @@ mod tests {
                 [33, 0, 0],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Lv
+                TeslaTier::Lv,
+                false
             ),
             TeslaReceiverState::TooFar
         );
@@ -17842,7 +17882,8 @@ mod tests {
                 [32, 32, 32],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Lv
+                TeslaTier::Lv,
+                false
             ),
             TeslaReceiverState::Success,
             "the boundary itself is in range on every axis"
@@ -17850,6 +17891,134 @@ mod tests {
         assert_eq!(TeslaReceiverState::Success.name(), "success");
         assert!(TeslaReceiverState::Success.is_success());
         assert!(!TeslaReceiverState::TooFar.is_success());
+    }
+
+    #[test]
+    fn an_interdimensional_tower_skips_range_but_voltage_still_gates() {
+        // TeslaReceiver.checkReceiveFrom: an interdimensional transmitter
+        // answers SUCCESS before the dimension and per-axis range tests, but
+        // TeslaReceiverComponent still reports a voltage mismatch first. The
+        // upgrade item is EIItems' stacksTo(1) EPIC plain item.
+        assert_eq!(
+            TESLA_INTERDIMENSIONAL_UPGRADE_ID,
+            "extended_industrialization:tesla_interdimensional_upgrade"
+        );
+        assert_eq!(
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [400, 0, -300],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Lv,
+                true
+            ),
+            TeslaReceiverState::Success,
+            "interdimensional skips the range test entirely"
+        );
+        assert_eq!(
+            tesla_check(
+                true,
+                [0, 0, 0],
+                [400, 0, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Mv,
+                true
+            ),
+            TeslaReceiverState::MismatchingVoltage,
+            "voltage is still checked before the interdimensional shortcut"
+        );
+        assert_eq!(
+            tesla_check(
+                false,
+                [0, 0, 0],
+                [400, 0, 0],
+                32,
+                TeslaTier::Lv,
+                TeslaTier::Lv,
+                true
+            ),
+            TeslaReceiverState::NoLink,
+            "an unlinked receiver stays unlinked"
+        );
+        assert_eq!(
+            tesla_player_check(true, [0, 0, 0], [400, 0, 0], 32, true),
+            TeslaReceiverState::Success,
+            "a carrier past the range feeds from an interdimensional tower"
+        );
+        assert_eq!(
+            tesla_player_check(true, [0, 0, 0], [400, 0, 0], 32, false),
+            TeslaReceiverState::TooFar
+        );
+    }
+
+    #[test]
+    fn an_upgraded_tower_transmits_to_an_out_of_range_receiver() {
+        // One copper cycle (drain 640 FE, transfer 15,360 FE) with the
+        // upgrade in the tower slot: the linked LV receiver 37 blocks past
+        // the range cube (source 90,114,23, receiver z=60) and the in-range
+        // receiver split the transfer fairly, 7,680 FE each.
+        let targets = || {
+            vec![
+                TeslaRxTarget {
+                    pos: [90, 100, 34],
+                    tier: TeslaTier::Lv,
+                    room_fe: 192_000,
+                    linked: true,
+                },
+                TeslaRxTarget {
+                    pos: [90, 100, 60],
+                    tier: TeslaTier::Lv,
+                    room_fe: 192_000,
+                    linked: true,
+                },
+            ]
+        };
+        let mut bench = TeslaBench {
+            targets: targets(),
+            received: Vec::new(),
+        };
+        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000, true).expect("copper tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(tick.drained_fe, 640);
+        assert_eq!(tick.transmitted_fe, 15_360);
+        assert_eq!(
+            tower.energy_fe, 0,
+            "640 drain + 15,360 sent spends the fill"
+        );
+        assert_eq!(
+            bench.received,
+            vec![([90, 100, 34], 7_680), ([90, 100, 60], 7_680)],
+            "the far receiver takes its fair share through the upgrade"
+        );
+        // The same tower and receivers without the upgrade: the far receiver
+        // is inert and the near one takes the whole transfer.
+        let mut bench = TeslaBench {
+            targets: targets(),
+            received: Vec::new(),
+        };
+        let mut tower =
+            tesla_tower_tx([90, 114, 23], 0, 16_000, false).expect("copper tier exists");
+        let tick = tower.tick(&mut bench);
+        assert_eq!(tick.transmitted_fe, 15_360);
+        assert_eq!(bench.received, vec![([90, 100, 34], 15_360)]);
+    }
+
+    #[test]
+    fn the_upgrade_slot_takes_the_upgrade_only_into_an_empty_slot() {
+        // TeslaTowerUpgradeComponent.onUse: the held upgrade is consumed
+        // into the slot only while the slot is empty; anything else passes.
+        assert!(tesla_upgrade_accepts(true, true));
+        assert!(
+            !tesla_upgrade_accepts(false, true),
+            "an occupied slot refuses a second upgrade"
+        );
+        assert!(
+            !tesla_upgrade_accepts(true, false),
+            "a non-upgrade stack is never consumed"
+        );
+        assert!(!tesla_upgrade_accepts(false, false));
     }
 
     #[test]
@@ -17927,6 +18096,7 @@ mod tests {
             transfer_fe: 100,
             range: 32,
             source: [0, 100, 0],
+            interdimensional: false,
         };
         let tick = tx.tick(&mut bench);
         assert_eq!(tick.transmitted_fe, 100);
@@ -18005,7 +18175,8 @@ mod tests {
             }],
             received: Vec::new(),
         };
-        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+        let mut tower =
+            tesla_tower_tx([90, 114, 23], 0, 16_000, false).expect("copper tier exists");
         let tick = tower.tick(&mut bench);
         assert_eq!(tick.drained_fe, 640);
         assert_eq!(tick.transmitted_fe, 15_360);
@@ -18031,7 +18202,8 @@ mod tests {
                 players: vec![player],
                 received: Vec::new(),
             };
-            let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+            let mut tower =
+                tesla_tower_tx([90, 114, 23], 0, 16_000, false).expect("copper tier exists");
             let tick = tower.tick(&mut bench);
             assert_eq!(
                 tick.drained_fe, 640,
@@ -18055,22 +18227,23 @@ mod tests {
             }],
             received: Vec::new(),
         };
-        let mut tower = tesla_tower_tx([90, 114, 23], 1, 100_000).expect("electrum tier exists");
+        let mut tower =
+            tesla_tower_tx([90, 114, 23], 1, 100_000, false).expect("electrum tier exists");
         let tick = tower.tick(&mut bench);
         assert_eq!(tick.drained_fe, 2_560);
         assert_eq!(tick.transmitted_fe, 61_440);
         assert_eq!(bench.received, vec![([90, 101, 23], 61_440)]);
         // The player check itself: link first, then per-axis range.
         assert_eq!(
-            tesla_player_check(false, [0, 0, 0], [1, 0, 0], 32),
+            tesla_player_check(false, [0, 0, 0], [1, 0, 0], 32, false),
             TeslaReceiverState::NoLink
         );
         assert_eq!(
-            tesla_player_check(true, [0, 0, 0], [33, 0, 0], 32),
+            tesla_player_check(true, [0, 0, 0], [33, 0, 0], 32, false),
             TeslaReceiverState::TooFar
         );
         assert_eq!(
-            tesla_player_check(true, [0, 0, 0], [32, 32, 32], 32),
+            tesla_player_check(true, [0, 0, 0], [32, 32, 32], 32, false),
             TeslaReceiverState::Success
         );
     }
@@ -18134,7 +18307,8 @@ mod tests {
             }],
             received: Vec::new(),
         };
-        let mut tower = tesla_tower_tx([90, 114, 23], 0, 16_000).expect("copper tier exists");
+        let mut tower =
+            tesla_tower_tx([90, 114, 23], 0, 16_000, false).expect("copper tier exists");
         let tick = tower.tick(&mut bench);
         assert_eq!(
             tick.drained_fe, 640,
@@ -18151,7 +18325,8 @@ mod tests {
                 [1, 100, 0],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Mv
+                TeslaTier::Mv,
+                false
             ),
             TeslaReceiverState::NoLink,
             "an unlinked receiver reports no_link even at the wrong voltage"
@@ -18163,7 +18338,8 @@ mod tests {
                 [40, 0, 0],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Mv
+                TeslaTier::Mv,
+                false
             ),
             TeslaReceiverState::MismatchingVoltage
         );
@@ -18174,7 +18350,8 @@ mod tests {
                 [40, 0, 0],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Lv
+                TeslaTier::Lv,
+                false
             ),
             TeslaReceiverState::TooFar
         );
@@ -18185,7 +18362,8 @@ mod tests {
                 [32, 32, 32],
                 32,
                 TeslaTier::Lv,
-                TeslaTier::Lv
+                TeslaTier::Lv,
+                false
             ),
             TeslaReceiverState::Success
         );

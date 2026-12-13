@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–28 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item)
+# Extended Industrialization → Horizon, slices 1–29 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–28 implemented and verified in game**.
+Status: **slices 1–29 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -324,6 +324,32 @@ Status: **slices 1–28 implemented and verified in game**.
   manure, distilled, honey, steel-tier, canned-food and every earlier leg stay
   green in the same run. `blazing_essence` and `steam` stay
   `blocked(WorldFluid.gas)`.
+
+- **Slice 29 — the tesla interdimensional upgrade** (`0.1.28`, pin `11cd443`):
+  the gate re-derivation overturned deviation 39's
+  `blocked(no tower upgrade-slot surface)` (fresh jar + pin greps in
+  `teslaupgrade-0.1.28/gate.log`): the tower controller declares the upgrade
+  slot as a one-slot container (the farmers/array/beacon controller surface),
+  the held upgrade is consumed into it by right-click
+  (`TeslaTowerUpgradeComponent.onUse`: copy one from the hand, the slot must
+  be empty), and while the slot holds the upgrade the tower's network is
+  interdimensional — a linked receiver still passes voltage first, then
+  skips the range test entirely (`TeslaReceiver.checkReceiveFrom`'s
+  shortcut). An interdimensional tower finds receivers by enumerating loaded
+  block entities in ±512-block tiles instead of the ±range cube. The
+  `tesla_interdimensional_upgrade` item (EIItems.java:95, stacksTo 1, EPIC,
+  jar model/texture) is registered as content. Deviation 39 updated: the
+  slot-admission item filter and cross-dimension reception stay deferred.
+  Proved in game: the linked far receiver (37 blocks past the copper range)
+  reads `too_far` and stays at 0 FE through a powered cycle without the
+  upgrade (near receiver takes the whole 15,360 FE), the right-click consumes
+  the upgrade from the hand into the slot (parsed inventory 1 -> 0, tower
+  readout `upgrade …tesla_interdimensional_upgrade x1`, `receivers 2`), and
+  one powered cycle then splits exactly (tower 16,000 -> 0 paying the 640
+  drain, far and near receivers 0 -> 7,680 FE each parsed).
+  `SELFTEST=teslaupgrade` inverts the far-receiver assertion (`EXIT:1`); the
+  crystallized, manure, distilled, honey, steel-tier, canned-food and every
+  earlier leg stay green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1464,6 +1490,52 @@ sugar) are deferred coverage, not faked: this package carries no MI
 blast-furnace or macerator recipe surface for EI rows, and the creative tab
 is the entry point. Deviation 44's crystallized row is closed.
 
+## What slice 29 is (the tesla interdimensional upgrade)
+
+Gate first (`teslaupgrade-0.1.28/gate.log`), jar-first from `EIItems.java:95`,
+`TeslaTowerUpgradeComponent.java:22-45`, `TeslaTowerBlockEntity.java` (the
+component registration, its `onUse` in `useItemOn`, and `onUpgradeUpdate`),
+`EIModularSlotPanelSlots.TESLA_TOWER_UPGRADE` (the GUI checker's
+upgrade-only predicate), `TeslaTransmitterComponent.isInterdimensional`,
+`TeslaReceiverComponent.checkReceiveFrom` (voltage first) and
+`TeslaReceiver.checkReceiveFrom` (the interdimensional shortcut returns
+SUCCESS before the dimension and range tests), re-read this slice from the
+tag `1.16.5-1.21.1` source and the jar (model, 891 B texture, lang, the MI
+assembler recipe): the upgrade is a plain stacksTo-1 EPIC item; the tower
+holds exactly one stack ("tesla_tower_upgrade_stack") in a GUI slot whose
+checker admits only the upgrade; right-clicking the tower with one in hand
+copies one into the slot and consumes the hand copy while the slot is empty
+(an occupied slot passes the click); while the slot holds the upgrade the
+network is interdimensional. The slice-16/21 verdict
+`blocked(no tower upgrade-slot surface)` mistook this port's then-current
+tower declaration (energy only) for a pin limit: the controller-container
+surface slices 11-14 proved (farmers, processing array, beacon — a static
+`ModContainer` on the multiblock controller, slots read in the BE tick)
+carries the slot, `BlockPart::use_item_on` plus
+`BlockEntityRef::set_item_slot` in a transaction carries the consumption,
+and `LevelRef::block_entities` (loaded chunks, 64-chunk boxes) carries the
+receiver find once range no longer bounds it. Per-part gate verdicts stand
+in the gate log; the two parts that stay gated/deferred are the slot's
+item-id admission filter (`blocked(no item-id resolution in can_place_item)`
+— any stack may enter the slot, only the upgrade counts) and cross-dimension
+reception (the transmitter tick scans its own level; `Levels::list_levels`
+exists upstream of a probe). Implemented (minimal subset): the item
+registered on the stick template (max_stack_size 1, rarity epic, jar
+generated model and byte-identical texture, lang, creative tab); the
+tower's one-slot container on the controller (`declare_tesla_tower`,
+`TowerPart` reads slot 0 fresh); `TowerBlock`'s right-click consumption
+(upstream's onUse: empty slot only, one copy from the hand, the hand slot
+cleared through its inventory slot when the last copy goes); the
+interdimensional flag through `tesla_check` / `tesla_player_check` /
+the transmitter tick (voltage still first for block receivers, no voltage
+for carriers, as upstream); the interdimensional scan by block-entity
+enumeration in chunk-aligned 128x128 tiles over ±512 blocks and the full
+level height (the recorded scan bound, deviation 39). The MI assembler
+recipe for the item is not carried, as every MI-component recipe here.
+Proved in game (see the slice 29 bullet): the far linked receiver inert at
+`too_far` without the upgrade, the consumption parsed from the hand, and one
+upgraded cycle split exactly. `SELFTEST=teslaupgrade` inverts (`EXIT:1`).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -1522,6 +1594,8 @@ is the entry point. Deviation 44's crystallized row is closed.
 | `block_entity_energy` (142) | `declare_tesla_coil` | The coil's 192,000 FE insert-only buffer (600 * LV eu); no container, no tanks (slice 16). |
 | `block_entity_tick` (17) | `CoilPart::block_entity_tick` | One coil tick: pay 20 FE drain, then transmit up to 2,560 FE fairly over the same-tier receivers in the 32-cube (slice 16). |
 | `block_entity_energy` (142) | `declare_tesla_tower` | The tower controller's declared 192,000 FE insert-only buffer in place of the shape's energy hatches (deviation 39) (slice 16). |
+| `block_entity_container` (16) | `declare_tesla_tower` | The tower's one upgrade slot on the controller (slice 29; deviation 39 for the admission filter). |
+| `use_item_on` (block Part) | `TowerBlock` | Right-click with the interdimensional upgrade consumes one copy from the hand into the empty upgrade slot (slice 29). |
 | `block_entity_tick` (17) | `TowerPart::block_entity_tick` | One tower tick: match the 212-block shape fresh, then drain/transmit at the matched winding tier's limits from the top-load source (slice 16). |
 | `block_entity_energy` (142) | `declare_tesla_receiver` / `declare_tesla_hatch` | The receiver's 192,000 FE in/out buffer and each hatch's tier buffer (600 * tier eu FE, insert-only); the superconductor hatch is not declared (i32 capacity overflow, deviation 39) (slice 16). |
 | `block_entity_tick` (17) | `ReceiverPart::block_entity_tick` | A receiver/hatch tick: no state change (the declared capability is the automation path; upstream's active flag and output-face auto-output are not ported) (slice 16). |
@@ -1935,10 +2009,10 @@ creative tab is the entry point.
 | **the coil, tower, receiver (LV) and hatch (LV/MV/HV/EV) blocks, five windings, polished silver casing** | **tested** (slice 16) — placed, read back (`info` buffers/limits/links) and broken into their own items (26.3 loot); an unmodded game answers `Unknown block type` for all thirteen. Hatch buffers read 192,000 / 768,000 / 6,144,000 / 49,152,000 FE (unit-tested `the_tesla_blocks_declare_their_buffers`) |
 | **tesla linking (calibrator selection)** | **tested** (slice 21, `0.1.20` at `11cd443`) — the slice-16 gate read only the read-only use-event field; the inventory slot behind the hand is writable from the use hooks (slices 19-20), so sneak-use selects the tower's key onto the held calibrator, plain use saves it on the receiver, and the parsed `info` link flips `no_link` to `success` with slice 16's exact FE cycle (tower 16,000 to 0, receiver 0 to 15,360) while the unlinked powered control stays inert. Unit-tested (`tesla_network_keys_name_their_transmitter`, `an_unlinked_receiver_gains_nothing`). The offhand placement link is **not ported** (deferred; `on_block_placed_by` exists, deviation 39) |
 | **handheld + player receivers** | **tested** (slice 22, `0.1.21` at `11cd443`) — plain use on the copper tower selects its key onto the handheld stack (tower readout then feeds the carrier, `receivers 1` parsed); one tower cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill 0 → 15,360 FE through its `ITEM_ENERGY` capability, the still-unlinked block receiver 0); a cleared selection and an out-of-range carrier (37 blocks past the source) stayed flat under power (drill 0 FE, tower below its fill by drain alone) with no voltage check (an MV tower feeds a carrier — unit-tested). Unit-tested (`the_handheld_receiver_is_the_jars_item`, `a_carriers_inventory_charges_sequentially_not_fairly`, `a_linked_carrier_takes_its_fair_share_of_one_tower_cycle`, `an_unlinked_or_out_of_range_carrier_gains_nothing`, `a_carrier_has_no_voltage_check`). The modslot-contents part is **blocked(no mod-slot contents surface in this package)** (deviation 39) |
-| **interdimensional upgrade** | **blocked(no tower upgrade-slot surface)** — the tower declares an energy buffer only, no container or upgrade slot for the upgrade item (deviation 39) |
+| **interdimensional upgrade** | **tested** (slice 29, `0.1.28` at `11cd443`) — gated first (`teslaupgrade-0.1.28/gate.log`): the slice-16/21 `blocked(no tower upgrade-slot surface)` verdict is overturned (the controller-container surface carries the slot); the item is registered (stick template, max_stack_size 1, rarity epic, jar model/texture byte-identical 891 B), right-click on a formed copper tower consumes one copy from the hand into the empty slot (parsed inventory 1 -> 0, readout `upgrade extended_industrialization:tesla_interdimensional_upgrade x1`), and the linked far receiver past the copper range reads `too_far` inert through a powered cycle without it (near receiver takes the whole 15,360 FE) then `success` with it, taking its exact 7,680 FE fair share of one upgraded cycle beside the near receiver (tower 16,000 -> 0 paying the 640 drain). `SELFTEST=teslaupgrade` inverts (`EXIT:1`). Unit-tested (`an_interdimensional_tower_skips_range_but_voltage_still_gates`, `an_upgraded_tower_transmits_to_an_out_of_range_receiver`, `the_upgrade_slot_takes_the_upgrade_only_into_an_empty_slot`, `the_tesla_blocks_declare_their_buffers`). The slot's item-id admission filter is `blocked(no item-id resolution in can_place_item)` (any stack may enter; only the upgrade counts) and cross-dimension reception is deferred (own-level scan; deviation 39) |
 | **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
 | **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The fake-player source, placer exclusion, enchantment-module surcharge and kill advancement are **not ported** (deviation 39) |
-| **the tesla particle generator + arc/beam renderer, singing coil, casing hulls, tower upgrade slot, receiver priority GUI** | **not ported** — client-only rendering/sound (the particle generator's whole behaviour) or GUI surfaces with no server state here (deviation 39) |
+| **the tesla particle generator + arc/beam renderer, singing coil, casing hulls, receiver priority GUI** | **not ported** — client-only rendering/sound (the particle generator's whole behaviour) or GUI surfaces with no server state here (deviation 39) |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
 | worldgen | none in this mod |
@@ -2238,9 +2312,10 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
 
 
 39. **The tesla link is the calibrator's saved key; the handheld carrier is
-    a mobile receiver with no voltage check, its modslot contents and the
-    upgrade slot stay gated, and the lethal coil's fake player is not
-    ported** (slice 16, rewritten slices 21-22): upstream a receiver
+    a mobile receiver with no voltage check, its modslot contents stay
+    gated, the tower upgrade slot shipped in slice 29, and the lethal
+    coil's fake player is not ported** (slice 16, rewritten slices 21-22 and
+    29): upstream a receiver
     joins exactly one transmitter's network when the calibrator writes that
     transmitter's key onto it (and the handheld receiver selects a network
     onto itself, making its carrier a mobile receiver; a tower upgrade slot
@@ -2262,9 +2337,18 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     package)` — no Curios slot type is registered here (slice 20's feeder
     precedent), and body/saddle slots are not carrier slots upstream
     either; the offhand placement link is deferred (`on_block_placed_by`
-    exists, unprobed); the interdimensional upgrade is
-    `blocked(no tower upgrade-slot surface)` — the tower declares an energy
-    buffer only. The lethal coil (slice 21)
+    exists, unprobed); the interdimensional upgrade shipped in slice 29
+    (`0.1.28`, gate `teslaupgrade-0.1.28/gate.log`): the tower controller
+    declares the one-slot upgrade container, right-click consumes the held
+    upgrade into an empty slot, and while the slot holds it the network
+    skips the range test after the voltage check. Its remaining gated parts:
+    the slot's item-id admission filter is
+    `blocked(no item-id resolution in can_place_item)` (any stack may enter
+    the slot through the capability; only the upgrade item counts, so a junk
+    stack merely sits inert), and cross-dimension reception is deferred —
+    the transmitter tick scans its own level only (`Levels::list_levels`
+    exists, unprobed), so a receiver or carrier in another dimension is not
+    fed however the slot reads. The lethal coil (slice 21)
     registers its `tesla` damage type from the content datapack file
     (probed in game) and hurts through `EntityRef::hurt` with no causing
     entity: the fake-player source, the placer exclusion (no placed-by
@@ -2285,8 +2369,10 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     output face only — a static declaration cannot key on facing, deviation
     38's shape), and neither receiver nor hatch auto-outputs (the capability
     is the path, as for the panels); (d) the transmitter scan is a fresh
-    ±range block-read cube every tick (there is no block-search surface at
-    the pin; upstream keeps a server-side network cache), the fair share is
+    ±range block-read cube every tick — an interdimensional tower instead
+    enumerates loaded block entities in chunk-aligned tiles over ±512
+    blocks (slice 29; upstream keeps a server-side network cache over every
+    loaded receiver, so the bound is this scan's), the fair share is
     computed in room order without upstream's shuffle, and priority buckets,
     the singing-coil note (1 EU drain, no transmission), the redstone
     control, casing selection, aesthetic colours and the arc/beam renderer
@@ -2506,11 +2592,12 @@ decision, re-grepped in slice 27's gate: `WorldFluid` still has no gas field).
 The crystallized-honey canned row is carried (slice 28, `0.1.27`, deviation
 44's crystallized row closed; gate `crystallizedhoney-0.1.27/gate.log`), so
 every EI generated-canning row over this package's own registrations now
-runs. The first candidate is now a gated part of a shipped family when its
+runs. The interdimensional upgrade is carried (slice 29, `0.1.28`, deviation
+39's slot gate overturned at `11cd443`; gate `teslaupgrade-0.1.28/gate.log`).
+The first candidate is now a gated part of a shipped family when its
 gate opens (below). Behind that, the gated parts
-of shipped families when their gates open: the offhand placement link and the
-interdimensional upgrade (`blocked(no tower upgrade-slot surface)`,
-deviation 39), the chest's per-face modes, capability extract gate and
+of shipped families when their gates open: the offhand placement link and
+cross-dimension tesla reception (deviation 39 as updated), the chest's per-face modes, capability extract gate and
 lock-by-item (deviation 40), the transformer's casing slots, redstone gate,
 item exchange and dynamic capacity/face routing (deviation 41), the nano
 suite's sweep entity, inventory-click/key toggles, creative-flight attribute
@@ -2521,6 +2608,32 @@ enchantment-module surcharge and kill advancement (deviation 39).
 
 ## Changelog
 
+- **0.1.28 (slice 29, pin `11cd443`)**: the tesla interdimensional upgrade.
+  Gate first (`teslaupgrade-0.1.28/gate.log`): the jar's upgrade item
+  (EIItems.java:95, stacksTo 1, EPIC), the tower's one-stack upgrade slot
+  and its right-click consumption (TeslaTowerUpgradeComponent), and the
+  receiver checks (voltage first, then the interdimensional shortcut past
+  dimension and range) — and the pin surfaces per part (content item,
+  controller container, block-part use_item_on with set_item_slot,
+  block-entity enumeration). The slice-16/21 verdict
+  blocked(no tower upgrade-slot surface) is overturned: the tower
+  controller declares the upgrade slot, the held upgrade is consumed into
+  it by right-click, and while it holds the upgrade the network skips the
+  range test (scan by block-entity enumeration over loaded chunks within
+  512 blocks). The item is registered on the stick template (max_stack_size
+  1, rarity epic, jar generated model and byte-identical texture, lang,
+  creative tab); its MI assembler recipe is not carried. Proved in game:
+  the linked far receiver past the copper range reads too_far inert through
+  a powered cycle without the upgrade (near receiver takes all 15,360 FE),
+  the right-click consumes the upgrade from the hand (parsed 1 -> 0, slot
+  readout x1, receivers 2), and one upgraded cycle splits exactly (tower
+  16,000 -> 0 paying the 640 drain, far and near receivers 0 -> 7,680 FE
+  each); SELFTEST=teslaupgrade inverts (EXIT:1). Deviation 39 updated (the
+  slot admission filter stays blocked(no item-id resolution in
+  can_place_item); cross-dimension reception deferred); deviations 40-43
+  unchanged. The lethal coil's unpowered control is now asserted over two
+  windows (counter frozen at 0 FE) after a measured race at ticks 38 with
+  40 FE banked.
 - **0.1.27 (slice 28, pin `11cd443`)**: the crystallized honey food item and
   its generated canned-food row. Gate first (`crystallizedhoney-0.1.27/gate.log`):
   the jar's `EIItems.java:102` (plain item, food nutrition 3, saturation

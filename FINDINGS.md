@@ -798,3 +798,24 @@ minimal subset: distilled water as a world fluid plus its generated canning
 bucket pair (1000 mB, 2 EU x 100), proved in game fill and empty with a
 manure wrong-fluid control inert; manure/composted-manure and the four
 acid/fertilizer pairs are expressible-deferred (deviation 44).
+
+## Slice 29 — the tesla interdimensional upgrade gate (`teslaupgrade-0.1.28/gate.log`)
+
+Gate-first re-derivation of deviation 39's `blocked(no tower upgrade-slot
+surface)` against the jar and pin `11cd443` (fresh greps; jar sha256
+`cd64b296…518e`; tag `1.16.5-1.21.1` source re-read). The verdict is
+overturned — the slice-16/21 reading mistook this port's then-current tower
+declaration (energy buffer only) for a pin limit.
+
+| Part | Upstream (tag `1.16.5-1.21.1`) | Gate at `11cd443` |
+|---|---|---|
+| upgrade item | `tesla_interdimensional_upgrade` (`EIItems.java:95`, plain Item, stacksTo 1, rarity EPIC, generated model) | **expressible** — content item (stick template, max_stack_size 1, rarity epic, jar model + byte-identical 891 B texture), the tesla_calibrator/crystallized precedents |
+| tower slot | `TeslaTowerUpgradeComponent` (`SimpleItemStackComponent "tesla_tower_upgrade_stack"`): one stack on the tower BE; GUI slot `TESLA_TOWER_UPGRADE` (UPGRADES group, limit 64, checker = upgrade only); `onUse` copies 1 from the hand and consumes it while the slot is empty | **expressible** — one-slot `ModContainer` on the tower controller (the farmers/array/beacon controller surface), `TowerPart` reads slot 0 in its tick; consumption by `BlockPart::use_item_on` + `BlockEntityRef::set_item_slot` in a transaction + hand-slot write (`hand_place`/`set_held_stack` route). Item-id admission filter: `blocked(no item-id resolution in can_place_item)` (no host in the event, deviation 40) — any stack may enter, only the upgrade counts |
+| transmit rule | `TeslaTransmitterComponent.isInterdimensional` (component lookup; the coil has none); `TeslaReceiverComponent` checks voltage first, then `TeslaReceiver` returns SUCCESS at once when interdimensional, skipping dimension + range; mobiles inherit the same shortcut, no voltage | **expressible** — the flag through `tesla_check` / `tesla_player_check` / the tick; receiver find past range by `LevelRef::block_entities` in chunk-aligned 128-tile boxes (64-chunk limit) over ±512 blocks, loaded chunks, full height. Cross-dimension reception **deferred** (own-level scan; `Levels::list_levels` unprobed) |
+| recipe | MI assembler row (superconductor windings, MI upgrade/processing unit, PVC fluid) | not carried, as every MI-component recipe here |
+
+Implemented at `11cd443` (`0.1.28`): the item, the controller slot with
+right-click consumption, and the interdimensional transmit rule with the
+enumeration scan, proved in game (far receiver: `too_far` inert without the
+upgrade, exact 7,680 FE fair share with it; `SELFTEST=teslaupgrade`
+inverts). Deviation 39 updated; deviations 40-43 unchanged.

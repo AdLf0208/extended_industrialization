@@ -3805,6 +3805,92 @@ rline=$(info 90 100 34)
 echo "  receiver after the drain: $rline"
 [ "$(energy_of "$rline")" = 0 ] || fail "the receiver's FE did not leave through the capability: $rline"
 echo "  the receiver's FE left through the energy capability"
+# The tesla interdimensional upgrade (slice 29, TeslaTowerUpgradeComponent):
+# link the far receiver (90,100,60) to the tower and prove it inert past the
+# copper range (source 90,114,23, range 32, dz=37) without the upgrade, then
+# consume the upgrade into the tower slot by right-click and prove the same
+# receiver takes its exact fair share of one powered cycle.
+echo "== the tesla interdimensional upgrade: the far receiver feeds only with the upgrade in the slot =="
+ctl select extended_industrialization:tesla_calibrator >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 59.5" >/dev/null
+ctl wait 6
+ctl interact 90 100 60 up >/dev/null 2>&1 || true
+ctl wait 6
+fline=$(info 90 100 60)
+echo "  far receiver linked, no upgrade: $fline"
+[ "$(tesla_link_of "$fline")" = too_far ] || fail "the linked far receiver does not read too_far without the upgrade: $fline"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+fline=$(info 90 100 60)
+echo "  far receiver after the no-upgrade powered cycle: $fline"
+[ "$(energy_of "$fline")" = 0 ] || fail "the far receiver took FE past its range without the upgrade: $fline"
+rline=$(info 90 100 34)
+echo "  near receiver after the no-upgrade powered cycle: $rline"
+[ "$(energy_of "$rline")" = 15360 ] || fail "the near receiver did not take the whole no-upgrade cycle: $rline"
+line=$(info 90 100 20)
+echo "  tower after the no-upgrade cycle: $line"
+[ "$(energy_of "$line")" = 0 ] || fail "the no-upgrade cycle did not spend the tower fill to 0: $line"
+case "$line" in
+    *"upgrade none"*) ;;
+    *) fail "the tower reads an upgrade before one is installed: $line" ;;
+esac
+REPLY=$(say "extended_industrialization drain 15360 90 100 34 down" >/dev/null; wait_chat "Extracted 15360 FE.")
+echo "  drain near receiver: $REPLY"
+ctl command "give @s extended_industrialization:tesla_interdimensional_upgrade" >/dev/null
+ctl wait 6
+UP_N=$(ctl inventory | jq -r '.counts["extended_industrialization:tesla_interdimensional_upgrade"] // 0')
+echo "  interdimensional upgrades in inventory: $UP_N"
+[ "$UP_N" = 1 ] || fail "the interdimensional upgrade did not give: $UP_N"
+ctl select extended_industrialization:tesla_interdimensional_upgrade >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 19.5" >/dev/null
+ctl wait 6
+ctl interact 90 100 20 up >/dev/null 2>&1 || true
+ctl wait 8
+UP_N=$(ctl inventory | jq -r '.counts["extended_industrialization:tesla_interdimensional_upgrade"] // 0')
+echo "  interdimensional upgrades after the right-click: $UP_N"
+[ "$UP_N" = 0 ] || fail "the right-click did not consume the upgrade from the hand: $UP_N"
+line=$(info 90 100 20)
+echo "  tower with the upgrade consumed: $line"
+case "$line" in
+    *"upgrade extended_industrialization:tesla_interdimensional_upgrade"*) ;;
+    *) fail "the tower slot does not hold the upgrade: $line" ;;
+esac
+[ "$(tesla_receivers_of "$line")" = 2 ] || fail "the upgraded tower would not feed both linked LV receivers: $line"
+fline=$(info 90 100 60)
+echo "  far receiver with the upgrade: $fline"
+[ "$(tesla_link_of "$fline")" = success ] || fail "the far receiver does not read success through the upgrade: $fline"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+UPG_DONE=0
+for _ in $(seq 1 30); do
+    fline=$(info 90 100 60)
+    if [ "$(energy_of "$fline")" = 7680 ]; then
+        UPG_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+line=$(info 90 100 20)
+echo "  tower after the upgraded cycle: $line"
+echo "  far receiver after the upgraded cycle: $fline"
+rline=$(info 90 100 34)
+echo "  near receiver after the upgraded cycle: $rline"
+if [ "$SELFTEST" = teslaupgrade ]; then
+    [ "$UPG_DONE" = 0 ] \
+        || fail "SELFTEST: with the upgrade consumed into the slot the far receiver took its exact 7680 FE fair share past the copper range, so the assertion is alive"
+fi
+[ "$UPG_DONE" = 1 ] || fail "the far receiver never took its upgraded fair share: $fline"
+[ "$(energy_of "$rline")" = 7680 ] || fail "the near receiver did not take its exact upgraded fair share: $rline"
+[ "$(energy_of "$line")" = 0 ] || fail "the upgraded cycle did not spend the tower fill to 0: $line"
+echo "  one upgraded cycle parsed exact (tower 16000 -> 0, far and near receivers 0 -> 7680 FE each)"
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
 # The coil leg at its own numbers, with the three remaining hatch tiers read back.
 ctl command "fill 130 99 16 140 99 40 minecraft:stone" >/dev/null
 ctl command "fill 130 100 16 140 103 40 minecraft:air" >/dev/null
@@ -3935,14 +4021,28 @@ echo "  in-box cow after the second hit window: health ${H2:-unread}; coil: $lli
 [ "$LETHAL2" = 1 ] || fail "the second hit (20 paid ticks on) did not land at 40 FE: health ${H2:-unread}, $lline"
 echo "  second hit parsed exact (cow 8.0 -> 6.0, coil 80 -> 40 FE)"
 # Unpowered control: drained, the cow is hurt no more and the counter freezes.
+# The second hit leaves 40 FE banked with the counter near the next multiple
+# of 20, so the banked hit can land in the ticks before the zeroing command
+# executes (measured: read at ticks 38, hit at 40); the control therefore
+# asserts over two windows — at 0 FE the counter and the cow's health stand
+# still, which is upstream's unaffordable-tick freeze.
 say "extended_industrialization energy 0 240 100 20"
 REPLY=$(wait_chat "Energy set to 0 FE.")
 echo "  energy: $REPLY"
 ctl wait 25
 H3=$(cow_health_near)
-echo "  in-box cow after the unpowered wait: health ${H3:-unread}"
-[ "$H3" = "6.0" ] || fail "the unpowered coil hurt its cow: health ${H3:-unread}"
-echo "  unpowered control inert (cow still 6.0)"
+lline=$(info 240 100 20)
+T3=$(sed -nE 's/.*ticks ([0-9]+),.*/\1/p' <<<"$lline")
+echo "  in-box cow after the unpowered wait: health ${H3:-unread}; coil: $lline"
+[ "$(energy_of "$lline")" = 0 ] || fail "the coil did not drain to 0 FE for the unpowered control: $lline"
+ctl wait 25
+H4=$(cow_health_near)
+lline=$(info 240 100 20)
+T4=$(sed -nE 's/.*ticks ([0-9]+),.*/\1/p' <<<"$lline")
+echo "  in-box cow after the second unpowered wait: health ${H4:-unread}; coil: $lline"
+[ "$H4" = "$H3" ] || fail "the unpowered coil hurt its cow between windows: health ${H3:-unread} -> ${H4:-unread}"
+[ "$T4" = "$T3" ] || fail "the unpowered coil's counter advanced: ticks ${T3:-?} -> ${T4:-?}"
+echo "  unpowered control inert (cow still ${H4}, ticks frozen at ${T4}, 0 FE)"
 # Out-of-box control cow untouched throughout.
 ctl command "tp @s 249.5 101 20.5" >/dev/null
 ctl wait 6

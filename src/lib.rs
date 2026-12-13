@@ -28,9 +28,10 @@ pub mod support;
 
 use mod_api::{
     self, ArmorHurtEvent, BlockDropsEvent, ComponentTypesEvent, EnchantedBlockLootEvent, Flow,
-    GetEnchantmentLevelEvent, Hooks, HostSide, ItemAttributeModifierEvent, LevelHost,
-    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
+    GetEnchantmentLevelEvent, Hooks, HostSide, InteractionResult, ItemAttributeModifierEvent,
+    LevelHost, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
+    UseItemOnBlockEvent, UsePhase,
 };
 
 #[derive(Default)]
@@ -42,6 +43,27 @@ impl Hooks for Mod {
     /// the buffer. Keyed by the block, so another mod's machine is another key.
     fn register(&self, registrar: &mut dyn Registrar, context: &RegistrationContext) {
         support::declare(registrar, context);
+    }
+
+    /// The hatch replace-swap (slice 31): at the ItemBeforeBlock phase —
+    /// before the item's and block's parts and before vanilla placement —
+    /// a hatch right-clicked with another tier's hatch item swaps in
+    /// place. Measured at this pin: neither the block part nor the item
+    /// part is reached for a BlockItem click (vanilla placement consumes
+    /// the click first), while this phase precedes placement (the
+    /// laserbridges precedent).
+    fn use_item_on_block(&self, host: HostSide<'_>, event: &mut UseItemOnBlockEvent<'_>) -> Flow {
+        let HostSide::Server(server) = host else {
+            return Flow::Continue;
+        };
+        if event.phase != UsePhase::ItemBeforeBlock {
+            return Flow::Continue;
+        }
+        if support::hatch_swap_click(server, *event.click) {
+            *event.cancellation_result = InteractionResult::Success;
+            return Flow::Cancel;
+        }
+        Flow::Continue
     }
 
     /// `/extended_industrialization info|energy|fluid|drain`: the readout and the harness controls.

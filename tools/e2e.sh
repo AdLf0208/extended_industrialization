@@ -3292,7 +3292,7 @@ ctl command "fill 84 100 32 98 103 66 minecraft:air" >/dev/null
 ctl command "tp @s 90.5 101 24.5" >/dev/null
 ctl wait 8
 ctl command "setblock 90 100 20 extended_industrialization:tesla_tower[facing=north]" >/dev/null
-while read -r bx by bz blk; do ctl command "setblock $bx $by $bz $blk" >/dev/null; done <<'TESLA_TOWER_MEMBERS'
+TESLA_TOWER_MEMBERS=$(cat <<'TESLA_TOWER_MEMBERS'
 92 100 26 extended_industrialization:clean_stainless_steel_machine_casing
 91 100 26 extended_industrialization:clean_stainless_steel_machine_casing
 90 100 26 extended_industrialization:clean_stainless_steel_machine_casing
@@ -3506,6 +3506,8 @@ while read -r bx by bz blk; do ctl command "setblock $bx $by $bz $blk" >/dev/nul
 90 116 22 extended_industrialization:polished_silver_machine_casing
 89 116 22 extended_industrialization:polished_silver_machine_casing
 TESLA_TOWER_MEMBERS
+)
+while read -r bx by bz blk; do ctl command "setblock $bx $by $bz $blk" >/dev/null; done <<<"$TESLA_TOWER_MEMBERS"
 ctl wait 10
 got=$(ctl block 90 100 20 | jq -r '.name // .block // empty')
 echo "  block(90,100,20) = $got"
@@ -3999,6 +4001,151 @@ ctl wait 6
 OFFHAND=$(ctl inventory | jq -r '.offhand.item // empty')
 echo "  offhand after the swap-back: ${OFFHAND:-empty}"
 [ "$OFFHAND" != "extended_industrialization:tesla_calibrator" ] || fail "the calibrator stayed in the offhand after the swap-back: $OFFHAND"
+# The hatch replace-swap (slice 31, TeslaReceiverHatchBlockEntity.tryReplaceHatch):
+# right-clicking a hatch with another tier's hatch item swaps it in place; the new
+# hatch loads the old saved data (buffer clamped to the new capacity, saved key
+# carried), and a main-hand click whose offhand carries a selection overwrites the
+# key. The rig: an electrum (MV) tower at (204,100,20) built from the copper tower's
+# member list shifted east, an LV hatch linked to the copper tower swapped to MV
+# with the electrum-selected calibrator in the offhand (link success on the MV tier,
+# buffer exact), and an unlinked LV hatch swapped with a selection-free offhand
+# (no_link parsed, buffer exact, inert under one powered electrum cycle while the
+# swapped hatch takes its exact share).
+echo "== the tesla hatch replace-swap: an LV hatch swapped to MV by hand =="
+ctl command "fill 198 99 16 210 99 30 minecraft:stone" >/dev/null
+ctl command "fill 198 100 16 210 118 30 minecraft:air" >/dev/null
+ctl command "fill 198 99 32 210 99 40 minecraft:stone" >/dev/null
+ctl command "setblock 204 100 20 extended_industrialization:tesla_tower[facing=north]" >/dev/null
+while read -r bx by bz blk; do ctl command "setblock $((bx + 114)) $by $bz ${blk/copper_tesla_winding/electrum_tesla_winding}" >/dev/null; done <<<"$TESLA_TOWER_MEMBERS"
+ctl wait 10
+eline=$(info 204 100 20)
+echo "  electrum tower info: $eline"
+[ "$(farmer_formed_of "$eline")" = yes ] || fail "the electrum tower shape did not form: $eline"
+[ "$(batch_shape_of "$eline")" = 1 ] || fail "the formed tower is not the electrum winding tier: $eline"
+case "$eline" in
+    *"electrum_tesla_winding"*"range 64"*"drain 2560 FE/t"*"transfer 61440 FE/t"*) ;;
+    *) fail "the electrum tower's limits are not the jar's: $eline" ;;
+esac
+# The swap clicks below aim at the hatch's north face from beside it: a top-face
+# click puts the BlockItem placement cell where the clicker stands, and the pin's
+# client then sends no use packet at all (measured: no hook phase fires); from the
+# side the packet reaches the server and the ItemBeforeBlock hook swaps.
+# Clear the offhand first: it still holds the slice-30 leg's spare receiver, and
+# the copper-select click below on the tower would dispatch an off-hand click
+# placing that receiver on the tower top (measured: it then blocks the final
+# loot sweep's tesla_tower break).
+ctl command "item replace entity @s weapon.offhand with minecraft:air" >/dev/null
+# Leg A setup: an LV hatch at (208,100,34) charged to 12345 FE and linked to the
+# copper tower (the slice-29 upgrade is still in that tower's slot, so the range
+# test is skipped and the readout already reads success — the saved key is the
+# parsed transmitter field).
+ctl command "setblock 208 100 34 extended_industrialization:lv_tesla_receiver_hatch" >/dev/null
+ctl wait 6
+say "extended_industrialization energy 12345 208 100 34"
+REPLY=$(wait_chat "Energy set to 12345 FE.")
+echo "  energy: $REPLY"
+ctl select extended_industrialization:tesla_calibrator >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 90 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+ctl command "tp @s 208.5 101 33.5" >/dev/null
+ctl wait 6
+ctl interact 208 100 34 up >/dev/null 2>&1 || true
+ctl wait 6
+rline=$(info 208 100 34)
+echo "  LV hatch before the swap (copper-linked): $rline"
+[ "$(tesla_link_of "$rline")" = success ] || fail "the LV hatch did not save the copper key: $rline"
+case "$rline" in
+    *"link success, transmitter 90,100,20"*) ;;
+    *) fail "the LV hatch's saved key does not name the copper tower: $rline" ;;
+esac
+[ "$(energy_of "$rline")" = 12345 ] || fail "the LV hatch buffer did not preset to 12345 FE: $rline"
+# Select the electrum tower's network, swap the calibrator into the offhand, then
+# swap the hatch by hand with an MV hatch item in the main hand.
+ctl command "tp @s 204.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 204 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+ctl key f tap >/dev/null 2>&1 || true
+ctl wait 6
+OFFHAND=$(ctl inventory | jq -r '.offhand.item // empty')
+echo "  offhand after the swap: $OFFHAND"
+[ "$OFFHAND" = "extended_industrialization:tesla_calibrator" ] || fail "the selected calibrator did not reach the offhand: $OFFHAND"
+echo "  mainhand reply: $(ctl command "item replace entity @s weapon.mainhand with extended_industrialization:mv_tesla_receiver_hatch")"
+ctl wait 4
+ctl command "tp @s 208.5 101 32.5" >/dev/null
+ctl wait 6
+ctl interact 208 100 34 north >/dev/null 2>&1 || true
+ctl wait 8
+got=$(ctl block 208 100 34 | jq -r '.name // .block // empty')
+echo "  block(208,100,34) after the hand swap: $got"
+[ "$got" = "extended_industrialization:mv_tesla_receiver_hatch" ] || fail "the hand swap put no MV hatch at 208,100,34: $got"
+rline=$(info 208 100 34)
+echo "  MV hatch after the swap: $rline"
+SWAP_DONE=0
+[ "$(tesla_link_of "$rline")" = success ] && [ "$(energy_of "$rline")" = 12345 ] && [ "$(capacity_of "$rline")" = 768000 ] && SWAP_DONE=1
+if [ "$SELFTEST" = hatchswap ]; then
+    [ "$SWAP_DONE" = 0 ] \
+        || fail "SELFTEST: the hatch swapped with the selected calibrator in the offhand read link success on the MV tier at its exact 12345 FE, so the assertion is alive"
+fi
+[ "$SWAP_DONE" = 1 ] || fail "the swapped MV hatch did not read link success at 12345/768000 FE: $rline"
+case "$rline" in
+    *"mv, link success, transmitter 204,100,20"*) ;;
+    *) fail "the swapped hatch's link does not name the electrum tower: $rline" ;;
+esac
+echo "  the hand swap parsed exact (MV tier, link success to the electrum tower, buffer 12345 FE carried)"
+# Leg B: an unlinked LV hatch at (200,100,34), charged to 6789 FE, swapped to MV
+# with a selection-free offhand: no link is taken, the buffer carries exact, and
+# one powered electrum cycle leaves it inert while leg A's hatch takes its share.
+ctl command "item replace entity @s weapon.offhand with minecraft:air" >/dev/null
+ctl command "setblock 200 100 34 extended_industrialization:lv_tesla_receiver_hatch" >/dev/null
+ctl wait 6
+say "extended_industrialization energy 6789 200 100 34"
+REPLY=$(wait_chat "Energy set to 6789 FE.")
+echo "  energy: $REPLY"
+OFFHAND=$(ctl inventory | jq -r '.offhand.item // empty')
+[ -z "$OFFHAND" ] || fail "the offhand is not selection-free for the empty-offhand swap: $OFFHAND"
+echo "  mainhand reply: $(ctl command "item replace entity @s weapon.mainhand with extended_industrialization:mv_tesla_receiver_hatch")"
+ctl wait 4
+ctl command "tp @s 200.5 101 32.5" >/dev/null
+ctl wait 6
+ctl interact 200 100 34 north >/dev/null 2>&1 || true
+ctl wait 8
+got=$(ctl block 200 100 34 | jq -r '.name // .block // empty')
+echo "  block(200,100,34) after the empty-offhand swap: $got"
+[ "$got" = "extended_industrialization:mv_tesla_receiver_hatch" ] || fail "the empty-offhand swap put no MV hatch at 200,100,34: $got"
+rline=$(info 200 100 34)
+echo "  MV hatch after the empty-offhand swap: $rline"
+[ "$(tesla_link_of "$rline")" = no_link ] || fail "the empty-offhand swap took a link: $rline"
+[ "$(energy_of "$rline")" = 6789 ] || fail "the empty-offhand swap did not carry the buffer exactly: $rline"
+say "extended_industrialization energy 64000 204 100 20"
+REPLY=$(wait_chat "Energy set to 64000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+eline=$(info 204 100 20)
+echo "  electrum tower after one powered cycle: $eline"
+[ "$(energy_of "$eline")" = 0 ] || fail "the electrum tower fill did not spend to 0 (2560 drain + 61440 sent): $eline"
+aline=$(info 208 100 34)
+echo "  swapped hatch after the powered cycle: $aline"
+[ "$(energy_of "$aline")" = 73785 ] || fail "the swapped hatch did not take its exact 61440 FE share: $aline"
+rline=$(info 200 100 34)
+echo "  empty-offhand hatch under power: $rline"
+[ "$(tesla_link_of "$rline")" = no_link ] || fail "the empty-offhand hatch linked under power: $rline"
+[ "$(energy_of "$rline")" = 6789 ] || fail "the empty-offhand hatch took FE under power: $rline"
+echo "  the empty-offhand swap stayed no_link at its carried 6789 FE under tower power"
+# Restore the calibrator for the coil leg below (the offhand copy was cleared).
+ctl command "give @s extended_industrialization:tesla_calibrator" >/dev/null
+ctl wait 6
 # The coil leg at its own numbers, with the three remaining hatch tiers read back.
 ctl command "fill 130 99 16 140 99 40 minecraft:stone" >/dev/null
 ctl command "fill 130 100 16 140 103 40 minecraft:air" >/dev/null
@@ -5013,4 +5160,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed, and the hatch replace-swap swapped a copper-linked LV hatch to MV by hand with the electrum-selected calibrator in the offhand (link success to the electrum tower at 12345 FE carried exact on the MV tier) while an unlinked LV hatch swapped empty-offhand to MV at no_link with 6789 FE carried exact and inert under one powered electrum cycle as the swapped hatch took its exact 61440 FE share"

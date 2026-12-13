@@ -9,19 +9,19 @@
 use std::array;
 
 use mod_api::{
-    self, ActiveEffect, ArmorHurtEvent, AttributeModifier, AttributeOperation, BlockDropsEvent,
-    BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent, BlockEntityTickReply,
-    BlockEntityTicksEvent, BlockFace, BlockPart, BlockUpdateFlags, CanPlaceItemEvent, ClientHost,
-    Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent, Compound, Direction,
-    ENERGY, EnchantedBlockLootEvent, EnergyHandler, EquipmentSlot, EquipmentSlotGroup, FLUIDS,
-    Flow, FluidIdentity, FluidResource, FluidStack, GetEnchantmentLevelEvent, Hand, Host,
-    HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier,
-    InteractionResult, InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent,
-    ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost,
-    LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, OnBlockPlacedByEvent,
-    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction,
-    UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
+    self, ActiveEffect, ArmorHurtEvent, AttributeModifier, AttributeOperation, BlockClick,
+    BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
+    BlockEntityTickReply, BlockEntityTicksEvent, BlockFace, BlockPart, BlockUpdateFlags,
+    CanPlaceItemEvent, ClientHost, Command, CommandArgumentValue, CommandInvocation,
+    ComponentTypesEvent, Compound, Direction, ENERGY, EnchantedBlockLootEvent, EnergyHandler,
+    EquipmentSlot, EquipmentSlotGroup, FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack,
+    GetEnchantmentLevelEvent, Hand, Host, HostBlockStates, HostSide, HostTransaction,
+    HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier, InteractionResult, InventoryTickEvent,
+    ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace,
+    ItemResource, ItemStack, LevelHost, LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks,
+    OnBlockPlacedByEvent, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
+    Text, TooltipEvent, Transaction, UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
 };
 
 use crate::runtime::{
@@ -55,12 +55,12 @@ use crate::runtime::{
     chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
     farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id, hive_pos, panel, recipe,
     steam_break_speed, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
-    tesla_coil, tesla_network_key, tesla_offhand_link, tesla_parse_network_key,
-    tesla_player_charge, tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape,
-    tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode,
-    tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of,
-    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
-    waste_area,
+    tesla_coil, tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
+    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
+    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts,
+    tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments,
+    tool_mode_next, tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier,
+    transformer_tier_from_word, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -4860,9 +4860,16 @@ impl BlockPart for TowerBlock {
     }
 }
 
-/// A receiver's (or hatch's) block-entity Part: upstream its tick only sets
-/// the active flag and auto-outputs to the output face; here the declared
-/// energy capability is the automation path and the tick changes nothing.
+/// A receiver's (or hatch's) Part: upstream its tick only sets the active
+/// flag and auto-outputs to the output face; here the declared energy
+/// capability is the automation path and the tick changes nothing. The
+/// hatch replace-swap (slice 31) does NOT live on this block side: at this
+/// pin a held BlockItem's vanilla placement consumes the click before the
+/// block part (and the item part) is asked — measured with diagnostic
+/// probes: the block part entered for a calibrator click but never for a
+/// hatch-item click, and the item part did not fire the swap either — so
+/// the swap runs in the crate's `use_item_on_block` hook at the
+/// ItemBeforeBlock phase ([`hatch_swap_click`]), which precedes placement.
 struct ReceiverPart;
 
 #[mod_api::horizon_part]
@@ -4885,6 +4892,121 @@ impl BlockEntityPart for ReceiverPart {
     fn block_entity_tick(&self, _host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         *event.reply = BlockEntityTickReply::Unchanged;
     }
+}
+
+/// The hatch replace-swap's click body (the crate's `use_item_on_block`
+/// hook at the ItemBeforeBlock phase, `Mod::use_item_on_block`):
+/// above): right-clicking a hatch while holding another tier's hatch item
+/// swaps the block in place — the old item drops at the clicked-face
+/// neighbour (survival only), and the fresh block entity takes the old
+/// buffer charge clamped to the new capacity and the old saved key,
+/// overwritten when a main-hand click's offhand stack carries a selected
+/// network. The pure rule ([`tesla_hatch_swap`]) says the rest; a
+/// non-hatch clicked block or held item passes untouched (the receiver
+/// machine item included — upstream's receiver machine has no swap).
+pub(crate) fn hatch_swap_click(host: &mut dyn ServerHost, click: BlockClick) -> bool {
+    let Some(held) = click.stack else {
+        return false;
+    };
+    let Some(level) = host.level(click.dimension.key().id()) else {
+        return false;
+    };
+    let Some(current_state) = level.block(&*host, click.pos) else {
+        return false;
+    };
+    let base: &dyn Host = &*host;
+    let current_id = current_state.id(base);
+    let held_id = held.item().id(base);
+    if tesla_hatch_tier(&current_id).is_none() || tesla_hatch_tier(&held_id).is_none() {
+        return false;
+    }
+    let Some(entity) = host.block_entity(level, click.pos) else {
+        return false;
+    };
+    let Some(old) = entity.data(&*host) else {
+        return false;
+    };
+    let old_energy = be_int(&old, "energy");
+    let old_link = be_str(&old, "tesla_link");
+    let Some(player) = host.player(click.player) else {
+        return false;
+    };
+    let main_hand = click.hand == Hand::Main;
+    let offhand_selected = if main_hand {
+        let offhand = hand_place(player, Hand::Off).stack(&mut *host);
+        offhand.as_ref().and_then(tesla_selected_of)
+    } else {
+        None
+    };
+    let Some(swap) = tesla_hatch_swap(
+        &current_id,
+        &held_id,
+        main_hand,
+        offhand_selected.as_deref(),
+        old_link.as_deref(),
+        old_energy,
+    ) else {
+        return false;
+    };
+    let Some(state) = host.block_state_id(swap.new_block_id) else {
+        return false;
+    };
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+    if !matches!(
+        level.set_block(&mut *host, click.pos, state, flags),
+        Ok(true)
+    ) {
+        return false;
+    }
+    if let Some(fresh) = host.block_entity(level, click.pos) {
+        let mut patch = Compound::new();
+        set_be_int(&mut patch, "energy", swap.carry_energy_fe);
+        if let Some(link) = &swap.link {
+            patch.insert("tesla_link".into(), Tag::String(link.as_str().into()));
+        }
+        let _ = fresh.merge_data(&mut *host, patch);
+    }
+    let infinite = player
+        .abilities(&*host)
+        .is_some_and(|abilities| abilities.instabuild);
+    if !infinite {
+        let face = click.hit.face;
+        let drop_pos = [
+            click.pos[0] + face[0],
+            click.pos[1] + face[1],
+            click.pos[2] + face[2],
+        ];
+        if let Some(key) = item_key(&*host, &current_id)
+            && let Some(stack) = ItemStack::new(key, 1)
+        {
+            let _ = level.spawn_item_with_motion(
+                &mut *host,
+                f64::from(drop_pos[0]) + 0.5,
+                f64::from(drop_pos[1]) + 0.5,
+                f64::from(drop_pos[2]) + 0.5,
+                stack,
+                [0.0, 0.0, 0.0],
+                0,
+            );
+        }
+        if let Some(mut hand_stack) = hand_place(player, click.hand).stack(&mut *host) {
+            let remaining = hand_stack.count().saturating_sub(1);
+            if remaining == 0 {
+                let slot = match click.hand {
+                    Hand::Main => {
+                        let base: &dyn Host = &*host;
+                        u32::try_from(player.selected_slot(base).unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 40,
+                };
+                let _ = player.set_inventory_slot(host, slot, None);
+            } else {
+                let _ = hand_stack.set_count(remaining);
+                set_held_stack(host, player, click.hand, hand_stack);
+            }
+        }
+    }
+    true
 }
 
 /// The receiver items' placed-by Part (`TeslaCalibratorItem`'s

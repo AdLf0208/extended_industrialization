@@ -833,7 +833,23 @@ written).
 | placement link | `TeslaCalibratorItem.java:36-57`: global `EntityPlaceEvent` handler (LOWEST) — entity is a player, offhand stack `has(SELECTED_TESLA_NETWORK)` (component presence only, no item-id check), placed block entity `instanceof TeslaReceiver` (`TeslaReceiverMachineBlockEntity` and `TeslaReceiverHatchBlockEntity`, both `TeslaReceiver.Delegate`) -> `setNetwork(key)` + sync + link-success message | **expressible** — `ItemPart::on_block_placed_by` (server, listen, item scope; SDK dispatch keys Parts by the placed stack's item id; event carries stack/placer/pos/state; hook doc: placed-by writes are not overwritten by stack-data application). One placed-by Part on the receiver item + each declared hatch item |
 | offhand read | `player.getItemInHand(OFF_HAND)`; writers of the component: calibrator sneak-select (`TeslaCalibratorItem.java:74`), handheld plain use (`TeslaHandheldReceiverItem.java:43`) | **expressible** — `hand_place(player, Hand::Off).stack(host)` (slices 19-21 route); condition is `tesla_selected_of` presence, upstream-faithful (no item-id check) |
 | link write | `receiver.setNetwork(key)`, `machine.setChanged()` + `sync()` | **expressible** — `block_entity(level,pos).merge_data` patch `tesla_link`, the calibrator use's exact route (slice 21) |
-| hatch replace-swap | `TeslaReceiverHatchBlockEntity.tryReplaceHatch:248` reads the offhand selection when a hatch item replaces an existing hatch in main hand (:287-295) | deferred — a use-on swap interaction, not a fresh placement; deviation 39 |
+| hatch replace-swap | `TeslaReceiverHatchBlockEntity.tryReplaceHatch:248` reads the offhand selection when a hatch item replaces an existing hatch in main hand (:287-295) | carried in slice 31 (`0.1.30`) — see the slice-31 gate table below; deviation 39 |
+
+Slice 31 gate (`hatchswap-0.1.30/gate.log`, jar-first from
+`TeslaReceiverHatchBlockEntity.tryReplaceHatch:248-307`, tag
+`1.16.5-1.21.1` at `f028c60c`): a held hatch item of a different tier swaps
+the block in place; the new block entity loads the old saved data (MI
+`EnergyComponent` EU clamped to the new capacity, `TeslaReceiverComponent`
+saved key always restored), the old item drops at the clicked-face neighbour
+in survival, and a main-hand click's offhand selection overwrites the key.
+Every part expressible at `11cd443` over the declared tiers (`BlockPart::
+use_item_on`, `block_state_id` + `set_block`, the `merge_data` carry write,
+slice 21's offhand hand-slot read); swapping into the superconductor hatch
+stays `blocked(ModEnergyBuffer capacity i32 overflow)`. Implemented at
+`11cd443` (`0.1.30`): the `use_item_on_block` hook (ItemBeforeBlock phase) on hatch clicks and the
+pure `tesla_hatch_swap` rule, proved in game (electrum overwrite to `link
+success` at the exact carried buffer; empty-offhand unlinked swap `no_link`
+inert under power; `SELFTEST=hatchswap` inverts).
 
 Implemented at `11cd443` (`0.1.29`): the placed-by Part, the pure
 `tesla_offhand_link` rule, proved in game (empty-offhand placement

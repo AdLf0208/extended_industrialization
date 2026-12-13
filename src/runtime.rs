@@ -11326,6 +11326,76 @@ pub fn tesla_offhand_link(placed_block_id: &str, offhand_selected: Option<&str>)
     is_tesla_receiver(placed_block_id).then(|| key.to_owned())
 }
 
+/// The cable tier of a receiver hatch block (never the single-block
+/// receiver, whose block entity has no replace interaction upstream).
+#[must_use]
+pub fn tesla_hatch_tier(block_id: &str) -> Option<TeslaTier> {
+    TESLA_HATCH_IDS
+        .iter()
+        .zip(TeslaTier::ALL)
+        .find(|(id, _)| **id == block_id)
+        .map(|(_, tier)| tier)
+}
+
+/// One hatch replace-swap's carried state: the new hatch block and tier,
+/// the buffer charge carried onto it (the old saved charge clamped to the
+/// new capacity, MI `EnergyComponent.readNbt`'s rule), and the network key
+/// the new hatch ends linked to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeslaHatchSwap {
+    /// The block the hatch becomes (`TESLA_HATCH_IDS` at `new_tier`).
+    pub new_block_id: &'static str,
+    /// The new hatch's cable tier.
+    pub new_tier: TeslaTier,
+    /// The FE carried from the old hatch's buffer, clamped to the new one.
+    pub carry_energy_fe: i32,
+    /// The saved key after the swap: the offhand selection when a main-hand
+    /// click carried one, else the old hatch's saved key.
+    pub link: Option<String>,
+}
+
+/// The hatch replace-swap rule (`TeslaReceiverHatchBlockEntity.
+/// tryReplaceHatch:248-307`): holding a hatch item of a different tier
+/// against a hatch replaces it in place; the new block entity loads the
+/// old saved data (buffer clamped, saved network carried), and only a
+/// **main-hand** click whose offhand stack carries a selection overwrites
+/// the key. `None` keeps the click untouched — a non-hatch on either side,
+/// the same tier, or the superconductor tier, whose hatch block entity
+/// this package does not declare (`blocked(ModEnergyBuffer capacity i32
+/// overflow)`, deviation 39).
+#[must_use]
+pub fn tesla_hatch_swap(
+    current_id: &str,
+    held_id: &str,
+    main_hand: bool,
+    offhand_selected: Option<&str>,
+    old_link: Option<&str>,
+    old_energy_fe: i32,
+) -> Option<TeslaHatchSwap> {
+    let current = tesla_hatch_tier(current_id)?;
+    let new_tier = tesla_hatch_tier(held_id)?;
+    if current == new_tier || current == TeslaTier::Sv || new_tier == TeslaTier::Sv {
+        return None;
+    }
+    let link = if main_hand {
+        offhand_selected
+            .filter(|key| !key.is_empty())
+            .map(|key| key.to_owned())
+            .or_else(|| old_link.map(|key| key.to_owned()))
+    } else {
+        old_link.map(|key| key.to_owned())
+    };
+    Some(TeslaHatchSwap {
+        new_block_id: TESLA_HATCH_IDS[TeslaTier::ALL
+            .iter()
+            .position(|tier| *tier == new_tier)
+            .unwrap_or(0)],
+        new_tier,
+        carry_energy_fe: old_energy_fe.clamp(0, new_tier.buffer_fe_i32()),
+        link,
+    })
+}
+
 /// What a tower shape member block is: the clean-stainless casing `S` (the
 /// energy-hatch positions upstream), the stainless pipe `P`, the polished
 /// silver casing `T`, or the tier's winding block `W`/`w`.
@@ -18301,6 +18371,86 @@ mod tests {
         assert_eq!(tesla_offhand_link(TESLA_COIL_ID, Some(&key)), None);
         assert_eq!(tesla_offhand_link(TESLA_TOWER_ID, Some(&key)), None);
         assert_eq!(tesla_offhand_link("minecraft:stone", Some(&key)), None);
+    }
+
+    #[test]
+    fn a_hatch_swap_carries_buffer_and_link_and_takes_the_offhand_key() {
+        // Upstream's tryReplaceHatch (TeslaReceiverHatchBlockEntity:248-307):
+        // the new hatch loads the old saved data (buffer clamped to the new
+        // capacity, saved network carried), and a main-hand click whose
+        // offhand stack carries a selection overwrites the key.
+        let copper = tesla_network_key("minecraft:overworld", [90, 100, 20]);
+        let mv_tx = tesla_network_key("minecraft:overworld", [204, 100, 20]);
+        let lv_hatch = TESLA_HATCH_IDS[0];
+        let mv_hatch = TESLA_HATCH_IDS[1];
+        // LV->MV by main hand with the MV tower selected in the offhand: the
+        // offhand key overwrites the carried copper key, buffer carries exact.
+        let swap = tesla_hatch_swap(lv_hatch, mv_hatch, true, Some(&mv_tx), Some(&copper), 12345)
+            .expect("an LV hatch swaps to an MV hatch item");
+        assert_eq!(swap.new_block_id, mv_hatch);
+        assert_eq!(swap.new_tier, TeslaTier::Mv);
+        assert_eq!(swap.carry_energy_fe, 12345);
+        assert_eq!(swap.link.as_deref(), Some(mv_tx.as_str()));
+        // LV->MV with no offhand selection: the old saved key carries (the
+        // jar loads the old data onto the new hatch), buffer exact.
+        let carried = tesla_hatch_swap(lv_hatch, mv_hatch, true, None, Some(&copper), 12345)
+            .expect("an LV hatch swaps to an MV hatch item empty-offhand");
+        assert_eq!(carried.link.as_deref(), Some(copper.as_str()));
+        assert_eq!(carried.carry_energy_fe, 12345);
+        // An offhand-hand click never overwrites, selection or not.
+        let offhand_click = tesla_hatch_swap(
+            lv_hatch,
+            mv_hatch,
+            false,
+            Some(&mv_tx),
+            Some(&copper),
+            12345,
+        )
+        .expect("an LV hatch swaps to an MV hatch item from the offhand");
+        assert_eq!(offhand_click.link.as_deref(), Some(copper.as_str()));
+        // An unlinked hatch with no selection takes no link; buffer exact.
+        let unlinked = tesla_hatch_swap(lv_hatch, mv_hatch, true, None, None, 6789)
+            .expect("an unlinked LV hatch swaps to an MV hatch item");
+        assert_eq!(unlinked.link, None);
+        assert_eq!(unlinked.carry_energy_fe, 6789);
+        // An empty selection string is no selection.
+        let empty = tesla_hatch_swap(lv_hatch, mv_hatch, true, Some(""), Some(&copper), 1)
+            .expect("an LV hatch swaps to an MV hatch item");
+        assert_eq!(empty.link.as_deref(), Some(copper.as_str()));
+        // Same tier, the receiver machine on either side, and the
+        // undeclared superconductor tier never swap.
+        assert_eq!(
+            tesla_hatch_swap(lv_hatch, lv_hatch, true, Some(&mv_tx), Some(&copper), 1),
+            None
+        );
+        assert_eq!(
+            tesla_hatch_swap(TESLA_RECEIVER_ID, mv_hatch, true, None, Some(&copper), 1),
+            None
+        );
+        assert_eq!(
+            tesla_hatch_swap(lv_hatch, TESLA_RECEIVER_ID, true, None, Some(&copper), 1),
+            None
+        );
+        assert_eq!(
+            tesla_hatch_swap(lv_hatch, TESLA_HATCH_IDS[4], true, None, Some(&copper), 1),
+            None
+        );
+        assert_eq!(
+            tesla_hatch_swap(TESLA_HATCH_IDS[4], lv_hatch, true, None, Some(&copper), 1),
+            None
+        );
+        // MV->LV clamps the carried buffer to the LV capacity; a negative
+        // saved charge reads as empty.
+        let clamped = tesla_hatch_swap(mv_hatch, lv_hatch, true, None, None, 700_000)
+            .expect("an MV hatch swaps to an LV hatch item");
+        assert_eq!(clamped.carry_energy_fe, TeslaTier::Lv.buffer_fe_i32());
+        let negative = tesla_hatch_swap(lv_hatch, mv_hatch, true, None, None, -5)
+            .expect("an LV hatch swaps to an MV hatch item");
+        assert_eq!(negative.carry_energy_fe, 0);
+        // The hatch-only tier reading excludes the receiver machine and coil.
+        assert_eq!(tesla_hatch_tier(mv_hatch), Some(TeslaTier::Mv));
+        assert_eq!(tesla_hatch_tier(TESLA_RECEIVER_ID), None);
+        assert_eq!(tesla_hatch_tier(TESLA_COIL_ID), None);
     }
 
     #[test]

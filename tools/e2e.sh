@@ -3891,6 +3891,114 @@ echo "  one upgraded cycle parsed exact (tower 16000 -> 0, far and near receiver
 say "extended_industrialization energy 0 90 100 20"
 REPLY=$(wait_chat "Energy set to 0 FE.")
 echo "  energy: $REPLY"
+# The offhand placement link (slice 30, TeslaCalibratorItem's EntityPlaceEvent
+# handler): a receiver placed by hand while the offhand calibrator carries a
+# selection takes the key at placement, so its first readout already reads
+# linked; one placed with an empty offhand stays no_link under tower power.
+echo "== the tesla offhand placement link: a hand-placed receiver links at placement =="
+ctl command "clear @s extended_industrialization:tesla_calibrator" >/dev/null
+ctl command "item replace entity @s weapon.offhand with minecraft:air" >/dev/null
+ctl command "give @s extended_industrialization:tesla_receiver" >/dev/null
+ctl wait 6
+ctl command "tp @s 94.5 101 33.5" >/dev/null
+ctl wait 6
+ctl command "setblock 94 100 34 minecraft:air" >/dev/null
+ctl wait 4
+echo "  place control reply: $(ctl place 94 100 34 --item extended_industrialization:tesla_receiver)"
+ctl wait 8
+got=$(ctl block 94 100 34 | jq -r '.name // .block // empty')
+echo "  block(94,100,34) after the hand placement: $got"
+[ "$got" = "extended_industrialization:tesla_receiver" ] || fail "the hand placement put no receiver at 94,100,34: $got"
+rline=$(info 94 100 34)
+echo "  control receiver first readout: $rline"
+[ "$(tesla_link_of "$rline")" = no_link ] || fail "the receiver placed with an empty offhand reads linked: $rline"
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+ctl wait 20
+rline=$(info 94 100 34)
+echo "  control receiver under power: $rline"
+[ "$(tesla_link_of "$rline")" = no_link ] || fail "the control receiver linked under power without the offhand calibrator: $rline"
+[ "$(energy_of "$rline")" = 0 ] || fail "the control receiver took FE under power: $rline"
+echo "  the hand-placed control stayed no_link at 0 FE under power"
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+# The linked placement: sneak-select the tower's network onto a calibrator
+# (slice 21's route), swap it into the offhand, then hand-place a receiver.
+ctl command "give @s extended_industrialization:tesla_calibrator" >/dev/null
+ctl wait 6
+ctl select extended_industrialization:tesla_calibrator >/dev/null
+ctl wait 4
+ctl command "tp @s 90.5 101 19.5" >/dev/null
+ctl wait 6
+ctl key shift down >/dev/null 2>&1 || true
+ctl wait 2
+ctl interact 90 100 20 up --sneak >/dev/null 2>&1 || true
+ctl wait 6
+ctl key shift up >/dev/null 2>&1 || true
+ctl wait 2
+echo "  calibrator messages after selecting on the tower: $(ctl messages 10 | jq -r '.chat[]' | grep -F 'Tesla calibrator' | head -2)"
+ctl key f tap >/dev/null 2>&1 || true
+ctl wait 6
+OFFHAND=$(ctl inventory | jq -r '.offhand.item // empty')
+echo "  offhand after the swap: $OFFHAND"
+[ "$OFFHAND" = "extended_industrialization:tesla_calibrator" ] || fail "the selected calibrator did not reach the offhand: $OFFHAND"
+ctl command "tp @s 92.5 101 33.5" >/dev/null
+ctl wait 6
+ctl command "setblock 92 100 34 minecraft:air" >/dev/null
+ctl wait 4
+echo "  place linked reply: $(ctl place 92 100 34 --item extended_industrialization:tesla_receiver)"
+ctl wait 8
+got=$(ctl block 92 100 34 | jq -r '.name // .block // empty')
+echo "  block(92,100,34) after the hand placement: $got"
+[ "$got" = "extended_industrialization:tesla_receiver" ] || fail "the hand placement put no receiver at 92,100,34: $got"
+rline=$(info 92 100 34)
+echo "  linked receiver first readout: $rline"
+OFFLINK_DONE=0
+[ "$(tesla_link_of "$rline")" = success ] && OFFLINK_DONE=1
+if [ "$SELFTEST" = teslaoffhand ]; then
+    [ "$OFFLINK_DONE" = 0 ] \
+        || fail "SELFTEST: the receiver placed with the selected calibrator in the offhand read link success on its first readout, so the assertion is alive"
+fi
+[ "$OFFLINK_DONE" = 1 ] || fail "the receiver placed with the offhand calibrator did not read link success at placement: $rline"
+line=$(info 90 100 20)
+echo "  tower with the placement-linked receiver: $line"
+[ "$(tesla_receivers_of "$line")" = 3 ] || fail "the tower would not feed exactly three linked receivers (near, far through the upgrade, placement-linked): $line"
+# One powered cycle splits the 15,360 FE transfer three ways (the upgrade is
+# still in the slot): the placement-linked receiver takes its exact share.
+say "extended_industrialization energy 16000 90 100 20"
+REPLY=$(wait_chat "Energy set to 16000 FE.")
+echo "  energy: $REPLY"
+OFFCYCLE_DONE=0
+for _ in $(seq 1 30); do
+    rline=$(info 92 100 34)
+    if [ "$(energy_of "$rline")" = 5120 ]; then
+        OFFCYCLE_DONE=1
+        break
+    fi
+    ctl wait 4
+done
+line=$(info 90 100 20)
+echo "  tower after the placement-linked cycle: $line"
+echo "  placement-linked receiver after the cycle: $rline"
+if [ "$SELFTEST" = teslaoffhand ]; then
+    [ "$OFFCYCLE_DONE" = 0 ] \
+        || fail "SELFTEST: the placement-linked receiver took its exact 5120 FE third of one tower cycle, so the assertion is alive"
+fi
+[ "$OFFCYCLE_DONE" = 1 ] || fail "the placement-linked receiver never took its 5120 FE third of a tower cycle: $rline"
+[ "$(energy_of "$line")" = 0 ] || fail "the tower fill did not spend to 0 behind the placement-linked cycle: $line"
+echo "  one placement-linked cycle parsed exact (receiver 0 -> 5120 FE, its third of 15360)"
+say "extended_industrialization energy 0 90 100 20"
+REPLY=$(wait_chat "Energy set to 0 FE.")
+echo "  energy: $REPLY"
+# Swap the calibrator back to the main hand: the coil and lethal legs below
+# select it from the hotbar, and the offhand copy is not selectable.
+ctl key f tap >/dev/null 2>&1 || true
+ctl wait 6
+OFFHAND=$(ctl inventory | jq -r '.offhand.item // empty')
+echo "  offhand after the swap-back: ${OFFHAND:-empty}"
+[ "$OFFHAND" != "extended_industrialization:tesla_calibrator" ] || fail "the calibrator stayed in the offhand after the swap-back: $OFFHAND"
 # The coil leg at its own numbers, with the three remaining hatch tiers read back.
 ctl command "fill 130 99 16 140 99 40 minecraft:stone" >/dev/null
 ctl command "fill 130 100 16 140 103 40 minecraft:air" >/dev/null

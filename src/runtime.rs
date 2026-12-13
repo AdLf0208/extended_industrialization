@@ -11313,6 +11313,19 @@ pub fn is_tesla_receiver(block_id: &str) -> bool {
     tesla_receiver_tier(block_id).is_some()
 }
 
+/// The network key an offhand placement link writes onto a freshly placed
+/// receiver: upstream's `EntityPlaceEvent` handler in
+/// `TeslaCalibratorItem` links the placed receiver when the placer's
+/// offhand stack carries a selected network — the selection's presence is
+/// the condition (no item-id check upstream; the calibrator and the
+/// handheld receiver both write it). `None` when the placed block is no
+/// receiver or the offhand carries no (or an empty) selection.
+#[must_use]
+pub fn tesla_offhand_link(placed_block_id: &str, offhand_selected: Option<&str>) -> Option<String> {
+    let key = offhand_selected.filter(|key| !key.is_empty())?;
+    is_tesla_receiver(placed_block_id).then(|| key.to_owned())
+}
+
 /// What a tower shape member block is: the clean-stainless casing `S` (the
 /// energy-hatch positions upstream), the stainless pipe `P`, the polished
 /// silver casing `T`, or the tier's winding block `W`/`w`.
@@ -18263,6 +18276,31 @@ mod tests {
         assert_eq!(tesla_receiver_tier("minecraft:stone"), None);
         assert!(is_tesla_receiver(TESLA_RECEIVER_ID));
         assert!(!is_tesla_receiver(TESLA_TOWER_ID));
+    }
+
+    #[test]
+    fn an_offhand_selection_links_a_placed_receiver_only() {
+        // Upstream's placement link (TeslaCalibratorItem's EntityPlaceEvent):
+        // a receiver-family block placed by a player whose offhand stack
+        // carries a selected network takes that key at placement; anything
+        // else placed, or a receiver placed without a selection, is inert.
+        let key = tesla_network_key("minecraft:overworld", [90, 100, 20]);
+        assert_eq!(
+            tesla_offhand_link(TESLA_RECEIVER_ID, Some(&key)),
+            Some(key.clone())
+        );
+        assert_eq!(
+            tesla_offhand_link(
+                "extended_industrialization:hv_tesla_receiver_hatch",
+                Some(&key)
+            ),
+            Some(key.clone())
+        );
+        assert_eq!(tesla_offhand_link(TESLA_RECEIVER_ID, None), None);
+        assert_eq!(tesla_offhand_link(TESLA_RECEIVER_ID, Some("")), None);
+        assert_eq!(tesla_offhand_link(TESLA_COIL_ID, Some(&key)), None);
+        assert_eq!(tesla_offhand_link(TESLA_TOWER_ID, Some(&key)), None);
+        assert_eq!(tesla_offhand_link("minecraft:stone", Some(&key)), None);
     }
 
     #[test]

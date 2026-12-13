@@ -18,10 +18,10 @@ use mod_api::{
     HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier,
     InteractionResult, InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent,
     ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost,
-    LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerBreakSpeedEvent,
-    PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction, UseItemEvent,
-    UseItemOnEvent, UseOnEvent, WorldFluid,
+    LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, OnBlockPlacedByEvent,
+    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction,
+    UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
 };
 
 use crate::runtime::{
@@ -55,11 +55,12 @@ use crate::runtime::{
     chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
     farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id, hive_pos, panel, recipe,
     steam_break_speed, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
-    tesla_coil, tesla_network_key, tesla_parse_network_key, tesla_player_charge,
-    tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
-    tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode, tool_has_energy,
-    tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of, transformer_capacity_fe_i32,
-    transformer_neighbour_tier, transformer_tier_from_word, waste_area,
+    tesla_coil, tesla_network_key, tesla_offhand_link, tesla_parse_network_key,
+    tesla_player_charge, tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape,
+    tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode,
+    tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of,
+    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
+    waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -4268,6 +4269,10 @@ fn declare_tesla_receiver(r: &mut dyn Registrar) {
         .build();
     let _ = r.block_entity_part(&kind, ReceiverPart);
     r.block_energy(&block, tesla_receiver_battery());
+    // The offhand placement link (slice 30): placed by a player whose
+    // offhand carries a selected network, the fresh receiver takes that key.
+    let receiver_key = r.item_key(TESLA_RECEIVER_ID);
+    r.item_part(receiver_key, ReceiverPlacedItem);
 }
 
 /// One receiver hatch (`EIMachines.java:409-415`): its own block entity type
@@ -4291,6 +4296,10 @@ fn declare_tesla_hatch(r: &mut dyn Registrar, tier: TeslaTier) {
         .build();
     let _ = r.block_entity_part(&kind, ReceiverPart);
     r.block_energy(&block, tesla_hatch_battery(tier));
+    // The offhand placement link (slice 30), as on the receiver itself.
+    let hatch_id = TESLA_HATCH_IDS[TeslaTier::ALL.iter().position(|t| *t == tier).unwrap_or(0)];
+    let hatch_key = r.item_key(hatch_id);
+    r.item_part(hatch_key, ReceiverPlacedItem);
 }
 
 /// A receiver's buffer: the tier's 600 * eu EU, in and out on every face (see
@@ -4878,6 +4887,45 @@ impl BlockEntityPart for ReceiverPart {
     }
 }
 
+/// The receiver items' placed-by Part (`TeslaCalibratorItem`'s
+/// `EntityPlaceEvent` handler, slice 30): a receiver or hatch placed by a
+/// player whose offhand stack carries a selected network takes that key
+/// onto its fresh block entity at placement — the first readout already
+/// reads linked. Upstream checks no offhand item id, only the selection
+/// component's presence, so the calibrator and the handheld receiver both
+/// qualify; the runtime rule ([`tesla_offhand_link`]) says the rest.
+struct ReceiverPlacedItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for ReceiverPlacedItem {
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(placer) = event.placer else {
+            return;
+        };
+        let placed_id = {
+            let base: &dyn Host = &*host;
+            event.stack.item().id(base)
+        };
+        let offhand = hand_place(placer, Hand::Off).stack(&mut *host);
+        let selected = offhand.as_ref().and_then(tesla_selected_of);
+        let Some(key) = tesla_offhand_link(&placed_id, selected.as_deref()) else {
+            return;
+        };
+        let Some(level) = placer.level(&*host) else {
+            return;
+        };
+        let Some(entity) = host.block_entity(level, event.pos) else {
+            return;
+        };
+        let mut patch = Compound::new();
+        patch.insert("tesla_link".into(), Tag::String(key.as_str().into()));
+        let _ = entity.merge_data(&mut *host, patch);
+        let _ = host.commands().feedback(Text::literal(format!(
+            "Tesla calibrator linked the receiver to {key}."
+        )));
+    }
+}
+
 /// The lethal tesla coil (`EIMachines.java:417`): its own block entity type
 /// and Part and the LV insert-only buffer (192,000 FE, the coil's battery —
 /// upstream `buildInsertable(casing::canInsertEu)` at the fixed LV tier).
@@ -5055,7 +5103,8 @@ fn tesla_selected_at_of(stack: &ItemStack) -> i32 {
 /// receiver's block entity), sneak-use air to clear the selection. The
 /// held stack is read and written through its inventory slot (the
 /// slice-20 route), since `UseOnEvent.stack` itself is read-only. The
-/// offhand placement link is not ported (deviation 39).
+/// offhand placement link lives on the receiver items' placed-by Part
+/// ([`ReceiverPlacedItem`]).
 struct CalibratorItem;
 
 #[mod_api::horizon_part]

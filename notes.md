@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–29 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade)
+# Extended Industrialization → Horizon, slices 1–30 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–29 implemented and verified in game**.
+Status: **slices 1–30 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -350,6 +350,33 @@ Status: **slices 1–29 implemented and verified in game**.
   `SELFTEST=teslaupgrade` inverts the far-receiver assertion (`EXIT:1`); the
   crystallized, manure, distilled, honey, steel-tier, canned-food and every
   earlier leg stay green in the same run.
+
+- **Slice 30 — the tesla offhand placement link** (`0.1.29`, pin `11cd443`):
+  deviation 39's deferred part, gated first (`offhandlink-0.1.29/gate.log`):
+  upstream's link is the global `EntityPlaceEvent` handler in
+  `TeslaCalibratorItem.java:36-57` — a player places a receiver-family block
+  while the offhand stack carries a selected network (component presence,
+  no offhand item-id check; the calibrator and the handheld receiver both
+  write that component), and the placed receiver takes the key at once.
+  At this pin the notice is `ItemPart::on_block_placed_by` (server, keyed
+  by the placed stack's item), so one new placed-by Part rides the receiver
+  item and each declared hatch item, reads the placer's offhand stack
+  through slice 21's slot route, applies the pure `tesla_offhand_link`
+  rule, and writes `tesla_link` onto the fresh block entity — the exact
+  `merge_data` route the calibrator's use writes (the hook doc records
+  that placed-by writes are not overwritten by stack-data application).
+  Proved in game: a receiver hand-placed with an empty offhand reads
+  `no_link` on its first readout and stays `no_link` at 0 FE under tower
+  power, while one hand-placed with the selected calibrator swapped into
+  the offhand reads `link success` on its first readout, counts in the
+  tower's fed set (parsed `receivers 3`), and takes its exact 5,120 FE
+  third of one powered cycle (the upgrade still in the tower slot).
+  `SELFTEST=teslaoffhand` inverts (`EXIT:1`); the upgrade, crystallized,
+  manure, distilled, honey, steel-tier, canned-food and every earlier leg
+  stay green in the same run. Deviation 39 updated: the offhand placement
+  link is carried; the hatch replace-swap offhand read, the slot-admission
+  filter and cross-dimension reception stay deferred. Deviations 40-43
+  unchanged.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1536,6 +1563,42 @@ Proved in game (see the slice 29 bullet): the far linked receiver inert at
 `too_far` without the upgrade, the consumption parsed from the hand, and one
 upgraded cycle split exactly. `SELFTEST=teslaupgrade` inverts (`EXIT:1`).
 
+## What slice 30 is (the tesla offhand placement link)
+
+Gate first (`offhandlink-0.1.29/gate.log`), jar-first from
+`TeslaCalibratorItem.java:36-57` (tag `1.16.5-1.21.1`, commit `f028c60c`,
+re-read this slice; jar sha256 `cd64b296…518e`, 2,254,555 B): upstream's
+link at placement is a global `BlockEvent.EntityPlaceEvent` handler at
+LOWEST priority — the placing entity is a player, the player's offhand
+stack carries the `selected_tesla_network` component (no check of which
+item carries it: `TeslaCalibratorItem` writes it on sneak-select at :74
+and `TeslaHandheldReceiverItem` at :43), and the placed block entity is a
+`TeslaReceiver` (the receiver machine BE and the receiver hatch BE both
+implement it as delegates), so the receiver takes the offhand key
+(`setNetwork` + sync) with the link-success message. Per-part pin
+verdicts (fresh greps in the gate log): the placement notice is
+`ItemPart::on_block_placed_by` (server, listen, item scope, keyed by the
+placed stack's item id in the SDK dispatch; the event carries the
+pre-shrink stack, the placer, the primary position and the final state,
+and its doc records that writes made there are not overwritten by the
+placement's stack-data application); the offhand read is slice 21's
+hand-slot route (`hand_place(player, Hand::Off)` over `ItemPlace`,
+proven by the calibrator select/link legs); the receiver test is the
+runtime's `tesla_receiver_tier` (receiver LV and the LV/MV/HV/EV hatches
+here — the superconductor hatch's block entity is not declared in this
+package, deviation 39); the link write is the calibrator use's exact
+`merge_data` patch of `tesla_link`. Implemented (minimal subset): one
+new placed-by Part (`ReceiverPlacedItem`) attached to the receiver item
+and each declared hatch item; the pure rule `tesla_offhand_link` (unit
+test `an_offhand_selection_links_a_placed_receiver_only`); no content
+change. The hatch replace-swap interaction's own offhand read
+(`TeslaReceiverHatchBlockEntity.tryReplaceHatch:248,287-295`) is a
+use-on swap of an existing hatch, not a fresh placement, and stays
+deferred with deviation 39. Proved in game (see the slice 30 bullet):
+the empty-offhand placement control and the offhand-calibrator placement
+by hand, parsed readouts in both directions. `SELFTEST=teslaoffhand`
+inverts (`EXIT:1`).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -1595,6 +1658,7 @@ upgraded cycle split exactly. `SELFTEST=teslaupgrade` inverts (`EXIT:1`).
 | `block_entity_tick` (17) | `CoilPart::block_entity_tick` | One coil tick: pay 20 FE drain, then transmit up to 2,560 FE fairly over the same-tier receivers in the 32-cube (slice 16). |
 | `block_entity_energy` (142) | `declare_tesla_tower` | The tower controller's declared 192,000 FE insert-only buffer in place of the shape's energy hatches (deviation 39) (slice 16). |
 | `block_entity_container` (16) | `declare_tesla_tower` | The tower's one upgrade slot on the controller (slice 29; deviation 39 for the admission filter). |
+| `on_block_placed_by` (item Part) | `ReceiverPlacedItem` on the receiver and hatch items | A hand placement with a selected network in the placer's offhand writes that key onto the fresh receiver block entity (slice 30). |
 | `use_item_on` (block Part) | `TowerBlock` | Right-click with the interdimensional upgrade consumes one copy from the hand into the empty upgrade slot (slice 29). |
 | `block_entity_tick` (17) | `TowerPart::block_entity_tick` | One tower tick: match the 212-block shape fresh, then drain/transmit at the matched winding tier's limits from the top-load source (slice 16). |
 | `block_entity_energy` (142) | `declare_tesla_receiver` / `declare_tesla_hatch` | The receiver's 192,000 FE in/out buffer and each hatch's tier buffer (600 * tier eu FE, insert-only); the superconductor hatch is not declared (i32 capacity overflow, deviation 39) (slice 16). |
@@ -2007,7 +2071,7 @@ creative tab is the entry point.
 | **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
 | **the tesla controls** (unpowered, mis-shaped, wrong voltage, out of range) | **tested** (slice 16) — in game: an unpowered tower fed nothing over 20 ticks; a tower missing one silver block held its 16,000 FE whole; the MV hatch beside the LV tower read `link mismatching_voltage` and took 0 FE across the powered cycle; the LV receiver 37 blocks past the range read `link no_link` and took 0 FE. Unit-tested (`out_of_range_wrong_tier_and_unpowered_receivers_gain_nothing`, `tesla_check_reads_voltage_first_then_range`) |
 | **the coil, tower, receiver (LV) and hatch (LV/MV/HV/EV) blocks, five windings, polished silver casing** | **tested** (slice 16) — placed, read back (`info` buffers/limits/links) and broken into their own items (26.3 loot); an unmodded game answers `Unknown block type` for all thirteen. Hatch buffers read 192,000 / 768,000 / 6,144,000 / 49,152,000 FE (unit-tested `the_tesla_blocks_declare_their_buffers`) |
-| **tesla linking (calibrator selection)** | **tested** (slice 21, `0.1.20` at `11cd443`) — the slice-16 gate read only the read-only use-event field; the inventory slot behind the hand is writable from the use hooks (slices 19-20), so sneak-use selects the tower's key onto the held calibrator, plain use saves it on the receiver, and the parsed `info` link flips `no_link` to `success` with slice 16's exact FE cycle (tower 16,000 to 0, receiver 0 to 15,360) while the unlinked powered control stays inert. Unit-tested (`tesla_network_keys_name_their_transmitter`, `an_unlinked_receiver_gains_nothing`). The offhand placement link is **not ported** (deferred; `on_block_placed_by` exists, deviation 39) |
+| **tesla linking (calibrator selection)** | **tested** (slice 21, `0.1.20` at `11cd443`) — the slice-16 gate read only the read-only use-event field; the inventory slot behind the hand is writable from the use hooks (slices 19-20), so sneak-use selects the tower's key onto the held calibrator, plain use saves it on the receiver, and the parsed `info` link flips `no_link` to `success` with slice 16's exact FE cycle (tower 16,000 to 0, receiver 0 to 15,360) while the unlinked powered control stays inert. Unit-tested (`tesla_network_keys_name_their_transmitter`, `an_unlinked_receiver_gains_nothing`). The offhand placement link is **tested** (slice 30, `0.1.29` at `11cd443`): a receiver hand-placed with the selected calibrator in the offhand reads `link success` on its first readout and takes its exact FE share of a powered cycle, while the empty-offhand control stays `no_link` at 0 FE under power (gate `offhandlink-0.1.29/gate.log`; unit-tested `an_offhand_selection_links_a_placed_receiver_only`) |
 | **handheld + player receivers** | **tested** (slice 22, `0.1.21` at `11cd443`) — plain use on the copper tower selects its key onto the handheld stack (tower readout then feeds the carrier, `receivers 1` parsed); one tower cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill 0 → 15,360 FE through its `ITEM_ENERGY` capability, the still-unlinked block receiver 0); a cleared selection and an out-of-range carrier (37 blocks past the source) stayed flat under power (drill 0 FE, tower below its fill by drain alone) with no voltage check (an MV tower feeds a carrier — unit-tested). Unit-tested (`the_handheld_receiver_is_the_jars_item`, `a_carriers_inventory_charges_sequentially_not_fairly`, `a_linked_carrier_takes_its_fair_share_of_one_tower_cycle`, `an_unlinked_or_out_of_range_carrier_gains_nothing`, `a_carrier_has_no_voltage_check`). The modslot-contents part is **blocked(no mod-slot contents surface in this package)** (deviation 39) |
 | **interdimensional upgrade** | **tested** (slice 29, `0.1.28` at `11cd443`) — gated first (`teslaupgrade-0.1.28/gate.log`): the slice-16/21 `blocked(no tower upgrade-slot surface)` verdict is overturned (the controller-container surface carries the slot); the item is registered (stick template, max_stack_size 1, rarity epic, jar model/texture byte-identical 891 B), right-click on a formed copper tower consumes one copy from the hand into the empty slot (parsed inventory 1 -> 0, readout `upgrade extended_industrialization:tesla_interdimensional_upgrade x1`), and the linked far receiver past the copper range reads `too_far` inert through a powered cycle without it (near receiver takes the whole 15,360 FE) then `success` with it, taking its exact 7,680 FE fair share of one upgraded cycle beside the near receiver (tower 16,000 -> 0 paying the 640 drain). `SELFTEST=teslaupgrade` inverts (`EXIT:1`). Unit-tested (`an_interdimensional_tower_skips_range_but_voltage_still_gates`, `an_upgraded_tower_transmits_to_an_out_of_range_receiver`, `the_upgrade_slot_takes_the_upgrade_only_into_an_empty_slot`, `the_tesla_blocks_declare_their_buffers`). The slot's item-id admission filter is `blocked(no item-id resolution in can_place_item)` (any stack may enter; only the upgrade counts) and cross-dimension reception is deferred (own-level scan; deviation 39) |
 | **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
@@ -2336,8 +2400,16 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     modslot contents is `blocked(no mod-slot contents surface in this
     package)` — no Curios slot type is registered here (slice 20's feeder
     precedent), and body/saddle slots are not carrier slots upstream
-    either; the offhand placement link is deferred (`on_block_placed_by`
-    exists, unprobed); the interdimensional upgrade shipped in slice 29
+    either; the offhand placement link shipped in slice 30 (`0.1.29`, gate
+    `offhandlink-0.1.29/gate.log`): the receiver and hatch items carry a
+    placed-by Part (`ItemPart::on_block_placed_by`, server, keyed by the
+    placed stack's item) that writes the offhand selection's key onto the
+    fresh block entity at placement — upstream's condition is the
+    selection component's presence on the offhand stack (no item-id
+    check), so a handheld receiver in the offhand links too; the hatch
+    replace-swap interaction's separate offhand read
+    (`TeslaReceiverHatchBlockEntity.tryReplaceHatch`) is not a fresh
+    placement and stays deferred; the interdimensional upgrade shipped in slice 29
     (`0.1.28`, gate `teslaupgrade-0.1.28/gate.log`): the tower controller
     declares the one-slot upgrade container, right-click consumes the held
     upgrade into an empty slot, and while the slot holds it the network
@@ -2594,10 +2666,18 @@ The crystallized-honey canned row is carried (slice 28, `0.1.27`, deviation
 every EI generated-canning row over this package's own registrations now
 runs. The interdimensional upgrade is carried (slice 29, `0.1.28`, deviation
 39's slot gate overturned at `11cd443`; gate `teslaupgrade-0.1.28/gate.log`).
-The first candidate is now a gated part of a shipped family when its
-gate opens (below). Behind that, the gated parts
-of shipped families when their gates open: the offhand placement link and
-cross-dimension tesla reception (deviation 39 as updated), the chest's per-face modes, capability extract gate and
+The offhand placement link is carried (slice 30, `0.1.29`, deviation 39's
+deferred part closed at `11cd443`; gate `offhandlink-0.1.29/gate.log`).
+The first candidate is now cross-dimension tesla reception (deviation 39
+as updated): gate the transmitter tick's cross-level scan first
+(`Levels::list_levels` exists, unprobed — does a tower tick in the
+Overworld reach a linked receiver block entity in another loaded level,
+and can the energy insert cross levels?). In-game assertion: a receiver
+linked to the tower and placed in another dimension reads `link success`
+and takes its exact FE share of a powered cycle, while the same receiver
+unlinked stays inert. Behind that, the gated parts
+of shipped families when their gates open: the hatch replace-swap offhand
+read (deviation 39), the chest's per-face modes, capability extract gate and
 lock-by-item (deviation 40), the transformer's casing slots, redstone gate,
 item exchange and dynamic capacity/face routing (deviation 41), the nano
 suite's sweep entity, inventory-click/key toggles, creative-flight attribute
@@ -2608,6 +2688,26 @@ enchantment-module surcharge and kill advancement (deviation 39).
 
 ## Changelog
 
+- **0.1.29 (slice 30, pin `11cd443`)**: the tesla offhand placement link.
+  Gate first (`offhandlink-0.1.29/gate.log`): the jar's global
+  EntityPlaceEvent handler (TeslaCalibratorItem.java:36-57 — player
+  placement, offhand selection component present, placed block entity a
+  tesla receiver, key written at once; the receiver machine and the
+  hatch BEs both implement it) and the pin's per-part surfaces
+  (`ItemPart::on_block_placed_by` keyed by the placed stack's item, the
+  offhand slot read through slice 21's route, the merge_data link write)
+  — every part expressible. One placed-by Part now rides the receiver
+  item and each declared hatch item: a hand placement with a selected
+  calibrator (or handheld receiver) in the offhand writes that key onto
+  the fresh block entity, so the first readout already reads linked.
+  Proved in game: the empty-offhand control placement reads no_link on
+  its first readout and stays no_link at 0 FE under tower power; the
+  offhand-calibrator placement reads link success on its first readout,
+  counts in the tower fed set (receivers 3 parsed) and takes its exact
+  5120 FE third of one powered cycle; SELFTEST=teslaoffhand inverts
+  (EXIT:1). Deviation 39 updated (the placement link carries; the hatch
+  replace-swap offhand read, the slot admission filter and
+  cross-dimension reception stay deferred); deviations 40-43 unchanged.
 - **0.1.28 (slice 29, pin `11cd443`)**: the tesla interdimensional upgrade.
   Gate first (`teslaupgrade-0.1.28/gate.log`): the jar's upgrade item
   (EIItems.java:95, stacksTo 1, EPIC), the tower's one-stack upgrade slot

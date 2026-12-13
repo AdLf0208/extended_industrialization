@@ -1,0 +1,14 @@
+{
+  "template": "minecraft:apple",
+  "components": {
+    "!minecraft:compostable": {},
+    "minecraft:consumable": {
+      "consume_seconds": 0.4
+    },
+    "minecraft:food": {
+      "nutrition": 3,
+      "saturation": 1.8
+    },
+    "minecraft:item_model": "extended_industrialization:item/crystallized_honey"
+  }
+}

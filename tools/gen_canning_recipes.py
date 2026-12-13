@@ -18,7 +18,9 @@ slice 26, upstream `EIFluids.java:55`), so their fill/empty rows generate
 like the vanilla pairs. Slice 27 adds manure and composted manure
 (`EIFluids.java:49-50`, switched to world fluids) and the four acid/fertilizer
 fluids (`EIFluids.java:51-54`, declared as world fluids) the same way.
-Blazing essence and steam stay blocked (`WorldFluid.gas`, deviation 44).
+Slice 28 adds EI's own crystallized honey food row (EIItems.java:102,
+nutrition 3, no remainder) beside mulch. Blazing essence and steam stay
+blocked (`WorldFluid.gas`, deviation 44).
 `--check` verifies the section without writing.
 """
 from __future__ import annotations
@@ -38,8 +40,13 @@ END = "    // GENERATED_CANNING_END"
 # canning_food.json): neither item generates a row upstream.
 BLACKLIST = {"extended_industrialization:canned_food", "minecraft:ominous_bottle"}
 
-# EI's own food this package registers (EIItems.java:100: nutrition 2, no remainder).
-EXTRA_FOODS = [("extended_industrialization:mulch", 2, None)]
+# EI's own foods this package registers (EIItems.java:100: mulch nutrition 2,
+# no remainder; EIItems.java:102: crystallized honey nutrition 3, no remainder,
+# slice 28 - the item is registered in horizon/item/crystallized_honey.json).
+EXTRA_FOODS = [
+    ("extended_industrialization:mulch", 2, None),
+    ("extended_industrialization:crystallized_honey", 3, None),
+]
 
 # EI fluids this package registers with a bucket item (slice 25: honey is a
 # world fluid here, so the pin brings `extended_industrialization:honey_bucket`;

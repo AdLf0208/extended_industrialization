@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–27 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs)
+# Extended Industrialization → Horizon, slices 1–28 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -19,7 +19,7 @@ buffer and the "no room still returns the water" branch).
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8). MIT is licence rank 0
 (permissive); the approval is still required.
 
-Status: **slices 1–27 implemented and verified in game**.
+Status: **slices 1–28 implemented and verified in game**.
 
 - **Slice 14 — the electric beacon** (`0.1.13`, pin `11cd443`): one pyramid multiblock
   controller (`extended_industrialization:electric_beacon`, the jar's
@@ -303,6 +303,27 @@ Status: **slices 1–27 implemented and verified in game**.
   `SELFTEST=manureacids` inverts the filled-bucket assertion (`EXIT:1`); the
   distilled, honey, steel-tier, canned-food and every earlier leg stay green
   in the same run. Deviation 44's manure/composted/acid rows are closed.
+
+- **Slice 28 — the crystallized honey food item** (`0.1.27`, pin `11cd443`):
+  `extended_industrialization:crystallized_honey` is registered as a content
+  item (`EIItems.java:102` — plain item, food nutrition 3, saturation modifier
+  0.3, fast, no remainder; gated first in `crystallizedhoney-0.1.27/gate.log`):
+  an apple-template item carrying `minecraft:food` (nutrition 3, saturation
+  1.8) and the fast `minecraft:consumable`, with the jar's generated model and
+  texture (byte-identical, the MIT mulch/canned precedent), lang and creative
+  tab entry. Its generated canned-food row (2 tin cans + 1 crystallized honey
+  -> 2 canned food, 2 EU x 100, no remainder; 66 generated rows) joins the
+  shared canning table the electric machine, the steel tier and the processing
+  array run, closing deviation 44's crystallized row. The MI production routes
+  (blast furnace 250 mB honey -> 3, macerator 1 -> 3 sugar) are not carried
+  (minimal subset; no MI blast/macerator recipe surface in this package).
+  Proved in game: the glass-bottle wrong-container control is inert (parsed
+  slots, 2,000 FE unchanged), 2 tin cans + the honey taken at the run start
+  fill to 2 canned food (both inputs consumed parsed, exactly 2,000 FE spent).
+  `SELFTEST=crystallizedhoney` inverts the produced assertion (`EXIT:1`); the
+  manure, distilled, honey, steel-tier, canned-food and every earlier leg stay
+  green in the same run. `blazing_essence` and `steam` stay
+  `blocked(WorldFluid.gas)`.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1411,6 +1432,38 @@ manure (now paired) to blazing essence (still pairless), and the machine
 manure, composted-manure and acid/fertilizer rows are closed; only
 blazing essence and steam remain `blocked(WorldFluid.gas)`.
 
+## What slice 28 is (the crystallized honey food item)
+
+Gate first (`crystallizedhoney-0.1.27/gate.log`), jar-first from
+`EIItems.java:102` (upstream tag `1.16.5-1.21.1`, re-read this slice from the
+public source; the jar re-read for its model, texture, lang and the two MI
+recipes): a plain `Item` with `FoodProperties` nutrition 3, saturation
+modifier 0.3 and `fast()`, and no `usingConvertsTo` remainder (contrast
+`CANNED_FOOD` directly above it, which converts to the tin can). The jar's
+`generated_recipes_blacklist/canning_food` tag lists only `canned_food` and
+`minecraft:ominous_bottle`, so upstream's generated row for this food is
+tin cans x ceil(3/2) = 2 + 1 crystallized honey -> 2 canned food, no
+remainder output, 2 EU x 100. Pin surfaces per part (all expressible):
+content item registration (`data/<ns>/horizon/item/<name>.json`, template +
+`components` patch in `horizon-mod-package/src/content.rs`, the canned-food
+precedent), the `minecraft:food`/`minecraft:consumable` components on the
+apple template, the item definition + generated model assets, the jar
+texture (byte-identical, as mulch/canned/tin-can here), lang, creative tab,
+and the port's `EXTRA_FOODS` generator extension point. `blazing_essence`
+and `steam` stay `blocked(WorldFluid.gas)` (no gas form in `WorldFluid`,
+deviations 39-43 unchanged).
+
+Implemented (minimal subset): the item is registered with food nutrition 3
+and saturation 1.8 (3 x 0.3 x 2) and the fast consumable the canned-food
+precedent carries, no use remainder, jar model/texture/lang and a creative
+tab entry; `tools/gen_canning_recipes.py` gains the crystallized-honey row
+beside mulch (66 generated rows), so the electric machine, the steel tier
+and the processing array run it. The item's MI production routes (blast
+furnace: 250 mB of `c:honey` -> 3 crystallized honey; macerator: 1 -> 3
+sugar) are deferred coverage, not faked: this package carries no MI
+blast-furnace or macerator recipe surface for EI rows, and the creative tab
+is the entry point. Deviation 44's crystallized row is closed.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -1774,7 +1827,8 @@ creative tab is the entry point.
 | canning machine, **water** empty (`…/emptying/minecraft/water_bottle`) | **tested** — e2e phase "the emptying recipe runs": 1 water bottle → 1 glass bottle + 350 mB in tank 1, the bottle consumed |
 | canning machine, **honey** fill (`…/filling/minecraft/honey_bottle`: 1 glass bottle + 250 mB `c:honey` → 1 honey bottle, 2 EU × 100) | **tested** (slice 5, `0.1.4` at `11cd443`) — `extended_industrialization:honey` declared tank-only; on a second machine `fluid 1000 … honey` fills tank 0 and the run finishes into `minecraft:honey_bottle x1` with the glass bottle and 250 mB consumed (1,000 → 750 mB parsed). `SELFTEST=honey` flips it (`EXIT:1`). The rule stays unit-tested (`the_table_holds_the_jars_two_honey_recipes`, `honey_filling_takes_the_bottle_and_250_mb_and_gives_a_honey_bottle`, `a_honey_bottle_is_not_a_glass_bottle_and_honey_is_not_water`) |
 | canning machine, **honey** empty (`…/emptying/minecraft/honey_bottle`: 1 honey bottle → 1 glass bottle + 250 mB `extended_industrialization:honey`, 2 EU × 100) | **tested** (slice 5) — the honey bottle is consumed and tank 1 reads 250 mB of honey with the glass bottle in output slot 2. Unit-tested (`honey_emptying_gives_250_mb_and_a_glass_bottle`) |
-| canning machine, generated canned-food recipes (every food) | **tested** (slice 23, `0.1.22`) — the 44 vanilla foods and the mulch, regenerated by `tools/gen_canning_recipes.py`; in game 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE with both inputs consumed and a glass-bottle wrong-container control inert (`SELFTEST=canned` inverts, `EXIT:1`); the table, counts and remainders are unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_canned_food_run_takes_the_tin_cans_and_the_food`). Blacklisted upstream (`canned_food`, `ominous_bottle`) generate no row; `crystallized_honey` is `blocked(extended_industrialization:crystallized_honey)` (deviation 44) |
+| canning machine, generated canned-food recipes (every food) | **tested** (slice 23, `0.1.22`) — the 44 vanilla foods and the mulch, regenerated by `tools/gen_canning_recipes.py`; in game 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE with both inputs consumed and a glass-bottle wrong-container control inert (`SELFTEST=canned` inverts, `EXIT:1`); the table, counts and remainders are unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_canned_food_run_takes_the_tin_cans_and_the_food`). Blacklisted upstream (`canned_food`, `ominous_bottle`) generate no row; the crystallized-honey row is **tested** (slice 28, `0.1.27`) — see the next row |
+| crystallized honey item + its canned row (`EIItems.java:102`: plain food, nutrition 3, no remainder) | **tested** (slice 28, `0.1.27` at `11cd443`) — gated first (`crystallizedhoney-0.1.27/gate.log`); registered as an apple-template content item with `minecraft:food` nutrition 3 / saturation 1.8 and the fast consumable, jar generated model/texture/lang and creative tab entry. In game on the electric canning machine: the glass-bottle wrong-container control is inert parsed (slots and 2,000 FE unchanged, `active none`), then 2 tin cans + 1 crystallized honey are taken at the run start and fill to 2 canned food in slot 2 with both inputs consumed parsed and exactly 2,000 FE spent; the slot accepts prove registration (an unknown id fails `item replace`). `SELFTEST=crystallizedhoney` inverts (`EXIT:1`). Unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_crystallized_honey_run_takes_two_tin_cans_and_the_honey` incl. its wrong-container half). Its MI production routes (blast furnace honey -> 3; macerator -> 3 sugar) are **not carried** (minimal subset; no MI blast/macerator surface in this package) |
 | canning machine, generated bucket recipes (every bucket) | **tested** for the carried pairs — the vanilla water/lava pairs (slice 23, unit-tested) the EI honey pair (slice 25: in game 1 empty bucket + parsed 1,000 mB of honey fills to `extended_industrialization:honey_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a blazing-essence wrong-fluid control inert (a manure control until slice 27 paired manure; `SELFTEST=bucket` inverts, `EXIT:1`; unit `a_honey_bucket_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_vanilla_bucket_rows`) and the EI distilled water pair (slice 26: in game 1 empty bucket + parsed 1,000 mB of distilled water fills to `extended_industrialization:distilled_water_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a blazing-essence wrong-fluid control inert; `SELFTEST=bucketfluids` inverts, `EXIT:1`; unit `a_distilled_water_bucket_run_takes_1000_mb_and_the_bucket`) and the EI manure pair (slice 27: in game 1 empty bucket + parsed 1,000 mB of manure fills to `extended_industrialization:manure_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a 999 mB insufficient-amount control inert parsed; `SELFTEST=manureacids` inverts, `EXIT:1`; unit `a_manure_bucket_run_takes_1000_mb_and_the_bucket`). The composted-manure and four acid/fertilizer pairs are carried on the identical generated shape (unit rows in `the_table_holds_the_generated_vanilla_bucket_rows`; their in-world pour/pickup rides the pin's world-fluid buckets, not re-proved). The steam and blazing essence pairs are `blocked(WorldFluid.gas)` (no gas form; deviation 44) |
 | canning machine, **steel (steam) tier** (the jar's `EIMachines.java:254` `.steel()` machine over the shared recipe table) | **tested** (slice 24, `0.1.23`) — the steam slot reads 4,000 mB; the steam-less control runs nothing (parsed steam 0 unchanged, glass bottle and 350 mB of water untouched, `active none`); with exactly 200 mB of steam filled the filling run spends all 200 mB (parsed 200 -> 0) for one water bottle in output slot 2 with the bottle and water consumed (`SELFTEST=steelcanning` inverts, `EXIT:1`); the tier numbers and both runs are unit-tested (`the_steel_canning_tier_is_the_jars_steel_numbers`, `a_steamless_steel_canning_machine_runs_nothing`, `the_steel_canning_machine_fills_a_water_bottle_paying_200_mb_of_steam`, `the_steel_canning_machine_declares_its_tanks`) |
 | the canning machine block | **tested** — placed, read back; the break drops one of its own item (loot); an unmodded game answers `Unknown block type` |
@@ -2398,10 +2452,13 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     food or fluid another mod registers generates a row there and nothing here — the
     composter's deviation 21 shape. The enumerated rows in this package's own
     namespace (`canning-0.1.22/census-verdicts.log`, re-gated in
-    `buckets-0.1.24/gate.log`, `bucketfluids-0.1.25/gate.log`): the canned row for
-    `extended_industrialization:crystallized_honey` stays
-    `blocked(extended_industrialization:crystallized_honey)` (upstream food,
-    EIItems.java:102, not registered here). The bucket fill+empty pairs:
+    `buckets-0.1.24/gate.log`, `bucketfluids-0.1.25/gate.log`,
+    `crystallizedhoney-0.1.27/gate.log`): the canned row for
+    `extended_industrialization:crystallized_honey` is **carried** (slice 28,
+    `0.1.27` — the upstream food `EIItems.java:102`, nutrition 3, is now
+    registered here, so its generated row runs: 2 tin cans + 1 honey -> 2
+    canned food, proved in game; its MI blast-furnace/macerator production
+    routes are deferred coverage). The bucket fill+empty pairs:
     **honey is carried** (slice 25, `0.1.24` — honey is declared as a world
     fluid, which brings `extended_industrialization:honey_bucket`, proved in
     game fill and empty) and **distilled water is carried** (slice 26, `0.1.25` —
@@ -2446,15 +2503,11 @@ composted-manure and four acid/fertilizer bucket pairs are carried (slice 27,
 is carried; `blazing_essence` and `steam` stay excluded
 `blocked(WorldFluid.gas)` until the pin gains a gas form (slice 26's explicit
 decision, re-grepped in slice 27's gate: `WorldFluid` still has no gas field).
-The first candidate is now the crystallized-honey canned row
-(`blocked(extended_industrialization:crystallized_honey)`, deviation 44):
-registering that upstream food item (EIItems.java:102) so the generated
-canned-food row for it can run. In-game assertion: on the electric canning
-machine, tin cans x ceil(nutrition/2) + crystallized honey (the jar's food,
-nutrition per `EIItems.java:102`) fills to that many
-`extended_industrialization:canned_food` (item inputs consumed parsed, FE
-spent exact), with a wrong-container control inert parsed.
-Behind that, the gated parts
+The crystallized-honey canned row is carried (slice 28, `0.1.27`, deviation
+44's crystallized row closed; gate `crystallizedhoney-0.1.27/gate.log`), so
+every EI generated-canning row over this package's own registrations now
+runs. The first candidate is now a gated part of a shipped family when its
+gate opens (below). Behind that, the gated parts
 of shipped families when their gates open: the offhand placement link and the
 interdimensional upgrade (`blocked(no tower upgrade-slot surface)`,
 deviation 39), the chest's per-face modes, capability extract gate and
@@ -2468,6 +2521,23 @@ enchantment-module surcharge and kill advancement (deviation 39).
 
 ## Changelog
 
+- **0.1.27 (slice 28, pin `11cd443`)**: the crystallized honey food item and
+  its generated canned-food row. Gate first (`crystallizedhoney-0.1.27/gate.log`):
+  the jar's `EIItems.java:102` (plain item, food nutrition 3, saturation
+  modifier 0.3, fast, no remainder) and the pin's content-item template +
+  components surface against the canned-food precedent — every part
+  expressible. The item is registered on the apple template with
+  `minecraft:food` (nutrition 3, saturation 1.8) and the fast consumable,
+  the jar's generated model and byte-identical texture, lang and a creative
+  tab entry; its generated row (2 tin cans + 1 crystallized honey ->
+  2 canned food, 2 EU x 100, no remainder; 66 generated rows) joins the
+  shared canning table. Deviation 44's crystallized row is closed; its MI
+  blast-furnace/macerator production routes are deferred coverage.
+  `blazing_essence` and `steam` stay `blocked(WorldFluid.gas)`. Proved in
+  game: the glass-bottle wrong-container control inert parsed, then 2 tin
+  cans + 1 crystallized honey fill to 2 canned food with both inputs
+  consumed and exactly 2,000 FE spent; `SELFTEST=crystallizedhoney`
+  inverts (`EXIT:1`).
 - **0.1.26 (slice 27, pin `11cd443`)**: the EI manure and acid bucket pairs.
   Gate first per fluid (`manureacids-0.1.26/gate.log`): the jar's bucket items
   (`EIFluids.java:49-54`, holders register block + bucket item) and the pin's
@@ -2999,6 +3069,37 @@ Red legs, measured before fixing and kept in `steamtier-0.1.23/`:
 
 The leg is `--headless`; no screenshot was taken and every claim is a parsed
 `ctl`/`info` readout, stated here instead of a visual check.
+
+### Ladder — 0.1.27 (the crystallized honey food item, pin `11cd443`)
+
+| Step | Command | Result |
+|---|---|---|
+| gate (first) | jar re-read (item model/texture/lang, blacklist tag, the two MI recipes) + upstream `EIItems.java:102` re-read + pin `11cd443` item surfaces grepped fresh (content item template/components, food/consumable precedent, `WorldFluid` no-gas re-check) (`crystallizedhoney-0.1.27/gate.log`) | every part of the minimal subset expressible (item registration, food component nutrition 3, assets, lang/creative tab, generated row); MI production routes deferred coverage; blazing essence and steam stay `blocked(WorldFluid.gas)` |
+| the slice's tests (RED) | `cargo test --offline crystallized` and `--offline the_table_holds` through forwarded slots (`BUILD_LOCAL` unset) with the crystallized tests and no implementation | exit 101, 3 failed (`a_crystallized_honey_run_takes_two_tin_cans_and_the_honey`, `the_table_holds_the_generated_canned_food_rows`, `the_table_holds_the_jars_two_water_recipes` count) (`crystallizedhoney-0.1.27/sdk-test-red.log`) |
+| tests + lints + format | `cargo test --offline`, `cargo clippy --offline --all-targets -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | **232 passed** (was 231), 0 failed, clippy clean, fmt clean after fixing two new test lines to the fmt output and re-checking (`sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`, `sdk-fmt2.log`) |
+| generated tables | the five `tools/gen_*.py --check` generators | all exit 0 (66 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`crystallizedhoney-0.1.27/sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **467,386 B**, SHA-256 `991143aa255585ecaa851d74aa3564b96051d7c00f28229de1de0ec1e64ec505`, 548 entries, no packed `Cargo.lock`, `LADDER:builds-identical` (`crystallizedhoney-0.1.27/sdk-build-check2.log`) |
+| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE` exported) | exit 0: `extended_industrialization 0.1.27 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 467,386 bytes at the sha256 above; `11cd443  made for` (`crystallizedhoney-0.1.27/sdk-check-fits.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`crystallizedhoney-0.1.27/sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`crystallizedhoney-0.1.27/sdk-verify-package.log`) |
+| launcher build | forwarded first (`BUILD_LOCAL` unset): exit 10, the remote runner lacks ALSA/libudev dev files (`launcher-build-forwarded2.log`; a first attempt with a port-relative path failed exit 127, also logged); then `launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, that exact step only) | exit 0, `native-11cd443-e4f4bbc23b4d` with `0.1.27` (`launcher-build.log`) |
+| in-game | launcher env exported, forwarded e2e first: exit 1, no horizon-ctl resolved on the remote (`forwarded-e2e-attempt.log`); then `BUILD_LOCAL=1 ../tools/build-slot.sh e2e --job EI-crystallizedhoney --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** (that exact step only) | **PASS** + `EXIT:0` (`e2e-0.1.27-default.log`); the crystallized leg is proved (quotes below), the manure, distilled, honey, steel-tier, canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
+| counterfactual | forwarded first: exit 1 on the same missing-ctl resolution (`forwarded-selftest-attempt.log`); then `SELFTEST=crystallizedhoney tools/e2e.sh` scoped local as above | `FAIL: SELFTEST: the crystallized-honey row gave extended_industrialization:canned_food x2, so the assertion is alive` + `EXIT:1` (`e2e-0.1.27-selftest-crystallizedhoney.log`) |
+
+The crystallized lines quoted from `e2e-0.1.27-default.log`:
+
+```
+  item replace container.1 <- extended_industrialization:crystallized_honey: {"chat":["Replaced 1 slot(s) at 10, 100, 0 with [Crystallized Honey]"],"ok":true}
+  crystallized wrong-container control after 40 ticks: extended_industrialization:electric_canning_machine at 10,100,0: 2000/32000 FE (200 EU), in: empty, out: empty, slots [0=minecraft:glass_bottle x2, 1=extended_industrialization:crystallized_honey x1, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=807
+  crystallized-honey run started: extended_industrialization:electric_canning_machine at 10,100,0: 1200/32000 FE (120 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 400/1000, 80 FE/t, efficiency 0/72, active extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey, t=824
+  after the crystallized-honey run: extended_industrialization:electric_canning_machine at 10,100,0: 0/32000 FE (0 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=extended_industrialization:canned_food x2, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=873
+  2 tin cans + 1 crystallized honey -> 2 canned food, both consumed, exactly 2,000 FE spent
+```
+
+The leg is `--headless`; no screenshot was taken and every claim is a parsed
+`ctl`/`info` readout, stated here instead of a visual check. The item's
+in-game eating was not exercised (the proved leg is its registration plus
+the generated canning row).
 
 ### Ladder — 0.1.26 (the EI manure and acid bucket pairs, pin `11cd443`)
 

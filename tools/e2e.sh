@@ -42,6 +42,7 @@
 # assertion denies). SELFTEST=distilled flips the distilled panel's "the buffer rose 1.5x" assertion.
 # SELFTEST=honey flips the honey filling's "a honey bottle was produced" assertion.
 # SELFTEST=canned flips the generated canned-food row's "2 canned food" assertion.
+# SELFTEST=crystallizedhoney flips the crystallized honey row's "2 canned food" assertion.
 # SELFTEST=steelcanning flips the steel tier's "one water bottle" assertion.
 #
 # Honey bucket (slice 25): honey is registered as a world fluid here
@@ -73,6 +74,12 @@
 # Generated canned food (slice 23): a third canning machine runs the runtime-generated
 # canned-food row for an apple — 2 tin cans + 1 apple -> 2 canned food for exactly
 # 200 EU — while a glass-bottle wrong-container control spends and takes nothing.
+#
+# Crystallized honey (slice 28): EIItems.java:102 registers the food (nutrition 3,
+# no remainder), so its generated row is 2 tin cans + 1 crystallized honey ->
+# 2 canned food for exactly 200 EU, with the same wrong-container control inert.
+# The item's registration is proved by the slot accepts above (item replace of an
+# unknown id would fail put_slot). SELFTEST=crystallizedhoney flips the produced assertion.
 #
 # Steel canning machine (slice 24): the steam tier upstream registers beside the electric
 # one (EIMachines.java:254) on the composter/brewery steam-tier shape — a locked 4,000 mB
@@ -841,6 +848,71 @@ esac
 [ "$(slot_of "$line" 1)" = empty ] \
     || fail "the apple was not consumed by the canned run: $line"
 echo "  2 tin cans + 1 apple -> 2 canned food, both consumed, exactly 2,000 FE spent"
+
+echo "== the generated crystallized-honey row: 2 tin cans + 1 crystallized honey -> 2 canned food =="
+# EIItems.java:102: crystallized honey is a food of nutrition 3 with no remainder, so
+# ceil(3/2) = 2 tin cans + 1 honey -> 2 canned food at 2 EU x 100. The wrong-container
+# control (glass bottles where the tin cans belong) spends and takes nothing.
+CRYX=10
+ctl command "setblock $CRYX $Y $Z $MACHINE" >/dev/null
+ctl wait 6
+got=$(ctl block "$CRYX" "$Y" "$Z" | jq -r '.name // .block // empty')
+echo "  block($CRYX,$Y,$Z) = $got"
+[ "$got" = "$MACHINE" ] || fail "expected $MACHINE at $CRYX,$Y,$Z, got '$got'"
+put_slot "$CRYX" "$Y" "$Z" 0 minecraft:glass_bottle 2
+put_slot "$CRYX" "$Y" "$Z" 1 extended_industrialization:crystallized_honey
+say "extended_industrialization energy 2000 $CRYX $Y $Z"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+[ "$REPLY" = "Energy set to 2000 FE." ] \
+    || fail "the crystallized machine's buffer did not take 2,000 FE: $REPLY"
+ctl wait 40
+line=$(info "$CRYX" "$Y" "$Z")
+echo "  crystallized wrong-container control after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "a crystallized wrong-container control started a run: $line" ;;
+esac
+[ "$(energy_of "$line")" = 2000 ] \
+    || fail "the crystallized wrong-container control spent FE: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:glass_bottle x2" ] \
+    || fail "the crystallized wrong-container control took a glass bottle: $line"
+[ "$(slot_of "$line" 1)" = "extended_industrialization:crystallized_honey x1" ] \
+    || fail "the crystallized wrong-container control took the honey: $line"
+echo "  the wrong containers are untouched and nothing is spent"
+
+put_slot "$CRYX" "$Y" "$Z" 0 extended_industrialization:tin_can 2
+ctl wait 6
+line=$(info "$CRYX" "$Y" "$Z")
+echo "  crystallized-honey run started: $line"
+case "$line" in
+    *"active extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey"*) ;;
+    *) fail "the generated crystallized-honey recipe did not start: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the tin cans were not taken at the run's start: $line"
+[ "$(slot_of "$line" 1)" = empty ] \
+    || fail "the crystallized honey was not taken at the run's start: $line"
+ctl wait 40
+line=$(info "$CRYX" "$Y" "$Z")
+echo "  after the crystallized-honey run: $line"
+CRYCANNED=$(slot_of "$line" 2)
+echo "  produced: $CRYCANNED"
+if [ "$SELFTEST" = crystallizedhoney ]; then
+    [ "$CRYCANNED" = "extended_industrialization:canned_food x0" ] \
+        || fail "SELFTEST: the crystallized-honey row gave $CRYCANNED, so the assertion is alive"
+fi
+case "$CRYCANNED" in
+    "extended_industrialization:canned_food x2") ;;
+    *) fail "expected 2 canned food in output slot 2, got '$CRYCANNED' ($line)" ;;
+esac
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the crystallized-honey run did not spend exactly its 200 EU (2,000 FE): $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the tin cans were not consumed by the crystallized-honey run: $line"
+[ "$(slot_of "$line" 1)" = empty ] \
+    || fail "the crystallized honey was not consumed by the crystallized-honey run: $line"
+echo "  2 tin cans + 1 crystallized honey -> 2 canned food, both consumed, exactly 2,000 FE spent"
 
 echo "== the steel (steam) canning machine: steam-less inert, 200 mB of steam fills one water bottle =="
 # The steel tier upstream registers beside the electric one (EIMachines.java:254,

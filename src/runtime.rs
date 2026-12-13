@@ -2564,6 +2564,27 @@ pub const RECIPES: &[CanningRecipe] = &[
     },
     // GENERATED_CANNING_BEGIN
     CanningRecipe {
+        id: "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey",
+        eu: 2,
+        duration: 100,
+        item_inputs: &[
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:tin_can"),
+                amount: 2,
+            },
+            ItemInput {
+                item: ItemSpec::plain("extended_industrialization:crystallized_honey"),
+                amount: 1,
+            },
+        ],
+        fluid_inputs: &[],
+        item_outputs: &[ItemOutput {
+            item: ItemSpec::plain("extended_industrialization:canned_food"),
+            amount: 2,
+        }],
+        fluid_outputs: &[],
+    },
+    CanningRecipe {
         id: "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/mulch",
         eu: 2,
         duration: 100,
@@ -13150,8 +13171,8 @@ mod tests {
     fn the_table_holds_the_jars_two_water_recipes() {
         assert_eq!(
             RECIPES.len(),
-            69,
-            "four manager recipes plus 65 generated rows (slices 23, 25, 26 and 27)"
+            70,
+            "four manager recipes plus 66 generated rows (slices 23, 25, 26, 27 and 28)"
         );
         let fill =
             recipe("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
@@ -13335,13 +13356,86 @@ mod tests {
             .is_none(),
             "the ominous bottle is blacklisted upstream"
         );
-        assert!(
-            recipe(
+        let crystallized = recipe(
+            "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey",
+        )
+        .expect("the generated canned crystallized honey row");
+        assert_eq!((crystallized.eu, crystallized.duration), (2, 100));
+        assert_eq!(
+            crystallized.item_inputs,
+            &[
+                ItemInput {
+                    item: ItemSpec::plain("extended_industrialization:tin_can"),
+                    amount: 2
+                },
+                ItemInput {
+                    item: ItemSpec::plain("extended_industrialization:crystallized_honey"),
+                    amount: 1
+                },
+            ],
+            "EIItems.java:102 nutrition 3 takes ceil(3/2) = 2 tin cans"
+        );
+        assert!(crystallized.fluid_inputs.is_empty());
+        assert_eq!(
+            crystallized.item_outputs,
+            &[ItemOutput {
+                item: ItemSpec::plain("extended_industrialization:canned_food"),
+                amount: 2
+            }],
+            "no remainder: upstream's food builder has no usingConvertsTo"
+        );
+        assert!(crystallized.fluid_outputs.is_empty());
+    }
+
+    #[test]
+    fn a_crystallized_honey_run_takes_two_tin_cans_and_the_honey() {
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("extended_industrialization:tin_can"), 2)
+            .with_input(
+                ItemSpec::plain("extended_industrialization:crystallized_honey"),
+                1,
+            );
+        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+        assert_eq!(
+            crafted,
+            Some(
                 "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey"
             )
-            .is_none(),
-            "crystallized honey is not registered by this package"
         );
+        assert_eq!(
+            bench.output_count(ItemSpec::plain("extended_industrialization:canned_food")),
+            2
+        );
+        assert_eq!(
+            bench.count(&ItemSpec::plain("extended_industrialization:tin_can")),
+            0
+        );
+        assert_eq!(
+            bench.count(&ItemSpec::plain(
+                "extended_industrialization:crystallized_honey"
+            )),
+            0
+        );
+        assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
+
+        // Wrong container: glass bottles instead of tin cans run nothing.
+        let mut machine = charged();
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(GLASS_BOTTLE), 2)
+            .with_input(
+                ItemSpec::plain("extended_industrialization:crystallized_honey"),
+                1,
+            );
+        assert_eq!(run_to_completion(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 2);
+        assert_eq!(
+            bench.count(&ItemSpec::plain(
+                "extended_industrialization:crystallized_honey"
+            )),
+            1
+        );
+        assert_eq!(machine.energy, CAPACITY_FE, "nothing spent");
     }
 
     #[test]

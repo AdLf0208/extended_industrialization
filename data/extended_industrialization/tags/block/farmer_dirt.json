@@ -1,0 +1,14 @@
+{
+  "values": [
+    "minecraft:soul_sand",
+    "minecraft:netherrack",
+    "#minecraft:dirt",
+    "#minecraft:sand",
+    "#minecraft:nylium",
+    "#minecraft:grass_blocks",
+    "#minecraft:mud",
+    "#minecraft:soul_fire_base_blocks",
+    "minecraft:farmland",
+    "minecraft:water"
+  ]
+}

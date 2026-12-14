@@ -58,14 +58,15 @@ use crate::runtime::{
     bucket_fill_candidate_id, bucket_fluid_candidate, canned_candidate_id, canned_tin_count,
     chainer_scan, chest_extractable_slots, chest_face_offset, compost_candidate_amount,
     compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
-    farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id,
+    farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed,
     generated_candidate_suffix, hive_pos, lethal_can_hurt, lethal_placer_string,
-    lethal_placer_uuid, panel, recipe, smelting_candidate_id, steam_break_speed, stripped_id,
-    suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_hatch_swap,
-    tesla_hatch_tier, tesla_network_key, tesla_offhand_link, tesla_parse_network_key,
-    tesla_player_charge, tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape,
-    tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode,
-    tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of,
+    lethal_placer_uuid, panel, recipe, smelting_candidate_id, steam_break_speed,
+    stripped_candidate, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil,
+    tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
+    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
+    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts,
+    tool_break_speed, tool_default_mode, tool_flatten_result, tool_has_energy, tool_mine_charge,
+    tool_mode_enchantments, tool_mode_next, tool_of, tool_strip_result,
     transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
     waste_area,
 };
@@ -3374,6 +3375,42 @@ fn block_id_at(host: &dyn Host, level: mod_api::LevelRef, pos: [i32; 3]) -> Opti
     level.block(host, pos).map(|block| block.id(host))
 }
 
+/// The jar's `farmer_dirt` tag name, read at runtime (`ShapeWrapper.complete`'s `DIRT`
+/// member): the shipped tag file names the dirt-family, the world's merged tags answer.
+const FARMER_DIRT_TAG: &str = "extended_industrialization:farmer_dirt";
+
+/// Whether `block_id` is in the world's merged `farmer_dirt` tag, read fresh.
+fn farmer_dirt(host: &dyn Host, block_id: &str) -> bool {
+    host.block_key(block_id)
+        .and_then(|key| host.block_in_tag(key, FARMER_DIRT_TAG))
+        .unwrap_or(false)
+}
+
+/// The block a tool strips `block` into, from the world's runtime answers: the
+/// `minecraft:logs`/`minecraft:bamboo_blocks` tag membership and the stripped twin's
+/// registry existence (see `tool_strip_result`).
+fn strip_result_at(host: &dyn Host, block: &str) -> Option<String> {
+    let strippable = host.block_key(block).is_some_and(|key| {
+        host.block_in_tag(key, "minecraft:logs") == Some(true)
+            || host.block_in_tag(key, "minecraft:bamboo_blocks") == Some(true)
+    });
+    let candidate_exists =
+        stripped_candidate(block).is_some_and(|candidate| host.block_key(&candidate).is_some());
+    tool_strip_result(block, strippable, candidate_exists)
+}
+
+/// The block a tool flattens `block` into, from the world's runtime answers: the
+/// `minecraft:turns_into_dirt_path` tag membership and the path block's registry existence
+/// (see `tool_flatten_result`).
+fn flatten_result_at(host: &dyn Host, block: &str) -> Option<String> {
+    let flatten_tagged = host
+        .block_key(block)
+        .and_then(|key| host.block_in_tag(key, "minecraft:turns_into_dirt_path"))
+        .unwrap_or(false);
+    let path_exists = host.block_key("minecraft:dirt_path").is_some();
+    tool_flatten_result(block, flatten_tagged, path_exists)
+}
+
 /// Whether a farmer of `tier` at `pos` facing `facing` currently matches its smallest
 /// shape (`FarmerShapeMatcher`'s rematch, read fresh every tick: the runtime rule the
 /// brief names, in place of MI's chunk listeners).
@@ -3384,9 +3421,14 @@ fn farmer_formed(
     facing: &str,
     pos: [i32; 3],
 ) -> bool {
-    farmer_shape_matches(tier, tier.shape_index(), facing, pos, &|at| {
-        block_id_at(host, level, at)
-    })
+    farmer_shape_matches(
+        tier,
+        tier.shape_index(),
+        facing,
+        pos,
+        &|at| block_id_at(host, level, at),
+        &|id| farmer_dirt(host, id),
+    )
 }
 
 /// A farmer's world as its tick sees it: whether the shape holds, the tiles it works, its
@@ -3610,7 +3652,8 @@ impl FarmerPorts for FarmerView<'_> {
         let Some(soil_id) = self.block_id(soil) else {
             return false;
         };
-        if !farmer_can_plant(item, &soil_id) {
+        let soil_is_dirt = farmer_dirt(&*self.host, &soil_id);
+        if !farmer_can_plant(item, &soil_id, soil_is_dirt) {
             return false;
         }
         if item == "minecraft:sugar_cane" {
@@ -9462,17 +9505,17 @@ impl ItemPart for ElectricItem {
         let base: &dyn Host = server;
         let block = level.block(base, event.pos)?.id(base);
         let stripped = matches!(spec.kind, ToolKind::Chainsaw | ToolKind::Ultimate)
-            .then(|| stripped_id(&block))
+            .then(|| strip_result_at(base, &block))
             .flatten();
         let flattened = matches!(spec.kind, ToolKind::Drill | ToolKind::Ultimate)
-            .then(|| flattened_id(&block))
+            .then(|| flatten_result_at(base, &block))
             .flatten();
         let new_id = stripped.or(flattened)?;
         let axis = level.block_property(base, event.pos, "axis");
         if !spend_at(server, &hand_place(player, event.hand), TOOL_COST_FE) {
             return None;
         }
-        let Some(state) = server.block_state_id(new_id) else {
+        let Some(state) = server.block_state_id(new_id.as_str()) else {
             return Some(InteractionResult::Success);
         };
         let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
@@ -10684,7 +10727,7 @@ impl ItemPart for SteamItem {
         let level = player.level(&*server)?;
         let base: &dyn Host = server;
         let block = level.block(base, event.pos)?.id(base);
-        let stripped = stripped_id(&block);
+        let stripped = strip_result_at(base, &block);
         if !steam_usable_of(event.stack) {
             // Upstream's saw is a plain Item: a dry saw's use-on passes and
             // nothing strips. The content rides the iron-axe template, whose
@@ -10694,7 +10737,7 @@ impl ItemPart for SteamItem {
         }
         let stripped = stripped?;
         let axis = level.block_property(base, event.pos, "axis");
-        let Some(new_state) = server.block_state_id(stripped) else {
+        let Some(new_state) = server.block_state_id(stripped.as_str()) else {
             return Some(InteractionResult::Success);
         };
         let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;

@@ -2461,48 +2461,26 @@ pub fn farmer_tiles(
         .collect()
 }
 
-/// Whether a block may stand in the disc: the jar's `farmer_dirt` tag — soul sand, netherrack,
-/// the vanilla dirt tag, the sand tag and nylium — read at 26.3 as the dirt-like blocks, plus
-/// water, whose fluid state the upstream `DIRT` member also accepts.
-pub fn is_farmer_dirt(block_id: &str) -> bool {
-    matches!(
-        block_id,
-        "minecraft:dirt"
-            | "minecraft:grass_block"
-            | "minecraft:farmland"
-            | "minecraft:coarse_dirt"
-            | "minecraft:rooted_dirt"
-            | "minecraft:podzol"
-            | "minecraft:mycelium"
-            | "minecraft:mud"
-            | "minecraft:soul_sand"
-            | "minecraft:soul_soil"
-            | "minecraft:netherrack"
-            | "minecraft:sand"
-            | "minecraft:red_sand"
-            | "minecraft:crimson_nylium"
-            | "minecraft:warped_nylium"
-            | "minecraft:water"
-    )
-}
-
 /// Whether the blocks `block_at` reports complete a farmer shape: every base member is the
-/// tier's base casing, every pipe member its pipe casing, and every dirt member farmer dirt.
-/// A hatch in a pipe position is upstream's other way to match one; hatches are not ported
-/// (see `notes.md`), so a missing pipe block breaks the shape here as anywhere.
+/// tier's base casing, every pipe member its pipe casing, and every dirt member answers `is_dirt`
+/// — the glue's runtime read of the jar's `farmer_dirt` tag (`ShapeWrapper.complete`'s `DIRT`
+/// member), never a list kept here. A hatch in a pipe position is upstream's other way to match
+/// one; hatches are not ported (see `notes.md`), so a missing pipe block breaks the shape here
+/// as anywhere.
 pub fn farmer_shape_matches(
     tier: FarmerTier,
     size: usize,
     facing: &str,
     controller: [i32; 3],
     block_at: &dyn Fn([i32; 3]) -> Option<String>,
+    is_dirt: &dyn Fn(&str) -> bool,
 ) -> bool {
     farmer_shape(tier, size).into_iter().all(|member| {
         let pos = farmer_to_world(controller, facing, member.offset);
         match (member.role, block_at(pos)) {
             (FarmerRole::Base, Some(id)) => id == tier.base_block(),
             (FarmerRole::Pipe, Some(id)) => id == tier.pipe_block(),
-            (FarmerRole::Dirt, Some(id)) => is_farmer_dirt(&id),
+            (FarmerRole::Dirt, Some(id)) => is_dirt(&id),
             _ => false,
         }
     })
@@ -2590,12 +2568,13 @@ pub fn farmer_plantable(item_id: &str) -> bool {
 /// Whether `item_id` can be planted on the soil block `soil_id` below the tile's crop cell
 /// (`FarmerPlantable.canPlace`'s sustain check, read for the plantables above): fungi want
 /// their nylium, sugar cane additionally wants water beside its soil (the glue checks the
-/// neighbours), and the rest take any farmer dirt.
-pub fn farmer_can_plant(item_id: &str, soil_id: &str) -> bool {
+/// neighbours), and the rest take any soil the glue's runtime `farmer_dirt` tag read accepts
+/// (`soil_is_dirt`).
+pub fn farmer_can_plant(item_id: &str, soil_id: &str, soil_is_dirt: bool) -> bool {
     match item_id {
         "minecraft:crimson_fungus" => soil_id == "minecraft:crimson_nylium",
         "minecraft:warped_fungus" => soil_id == "minecraft:warped_nylium",
-        _ => farmer_plantable(item_id) && is_farmer_dirt(soil_id),
+        _ => farmer_plantable(item_id) && soil_is_dirt,
     }
 }
 
@@ -8935,54 +8914,27 @@ pub fn suit_tick_cost_fe(spec: &SuitSpec, flying: bool) -> i64 {
     }
 }
 
-/// The block an axe strips a log or stem into (vanilla's strip set), if this
-/// is one.
+/// The stripped twin's name for `block`: vanilla's naming convention, named here and
+/// confirmed against the registry by the caller. `None` for an id without a namespace or
+/// one already stripped.
 #[must_use]
-pub fn stripped_id(block: &str) -> Option<&'static str> {
-    const STRIPPED: &[(&str, &str)] = &[
-        ("minecraft:oak_log", "minecraft:stripped_oak_log"),
-        ("minecraft:oak_wood", "minecraft:stripped_oak_wood"),
-        ("minecraft:spruce_log", "minecraft:stripped_spruce_log"),
-        ("minecraft:spruce_wood", "minecraft:stripped_spruce_wood"),
-        ("minecraft:birch_log", "minecraft:stripped_birch_log"),
-        ("minecraft:birch_wood", "minecraft:stripped_birch_wood"),
-        ("minecraft:jungle_log", "minecraft:stripped_jungle_log"),
-        ("minecraft:jungle_wood", "minecraft:stripped_jungle_wood"),
-        ("minecraft:acacia_log", "minecraft:stripped_acacia_log"),
-        ("minecraft:acacia_wood", "minecraft:stripped_acacia_wood"),
-        ("minecraft:dark_oak_log", "minecraft:stripped_dark_oak_log"),
-        (
-            "minecraft:dark_oak_wood",
-            "minecraft:stripped_dark_oak_wood",
-        ),
-        ("minecraft:mangrove_log", "minecraft:stripped_mangrove_log"),
-        (
-            "minecraft:mangrove_wood",
-            "minecraft:stripped_mangrove_wood",
-        ),
-        ("minecraft:cherry_log", "minecraft:stripped_cherry_log"),
-        ("minecraft:cherry_wood", "minecraft:stripped_cherry_wood"),
-        ("minecraft:pale_oak_log", "minecraft:stripped_pale_oak_log"),
-        (
-            "minecraft:pale_oak_wood",
-            "minecraft:stripped_pale_oak_wood",
-        ),
-        ("minecraft:crimson_stem", "minecraft:stripped_crimson_stem"),
-        (
-            "minecraft:crimson_hyphae",
-            "minecraft:stripped_crimson_hyphae",
-        ),
-        ("minecraft:warped_stem", "minecraft:stripped_warped_stem"),
-        (
-            "minecraft:warped_hyphae",
-            "minecraft:stripped_warped_hyphae",
-        ),
-        ("minecraft:bamboo_block", "minecraft:stripped_bamboo_block"),
-    ];
-    STRIPPED
-        .iter()
-        .find(|(from, _)| *from == block)
-        .map(|(_, to)| *to)
+pub fn stripped_candidate(block: &str) -> Option<String> {
+    let (namespace, path) = block.split_once(':')?;
+    if path.starts_with("stripped_") {
+        return None;
+    }
+    Some(format!("{namespace}:stripped_{path}"))
+}
+
+/// The block a tool strips `block` into, from the glue's runtime answers: `strippable` is
+/// the world's `minecraft:logs`/`minecraft:bamboo_blocks` tag read, `candidate_exists` is
+/// the stripped twin resolving in the registry. No strip table is kept here.
+#[must_use]
+pub fn tool_strip_result(block: &str, strippable: bool, candidate_exists: bool) -> Option<String> {
+    if !strippable || !candidate_exists {
+        return None;
+    }
+    stripped_candidate(block)
 }
 
 /// The steam chainsaw's item id (`SteamChainsawItem`, `EIItems.java:71`).
@@ -9157,17 +9109,17 @@ pub fn feeder_level_after(food_level: i32) -> i32 {
     (food_level + CANNED_NUTRITION).clamp(0, 20)
 }
 
-/// The block a shovel flattens soil into (vanilla's flatten set), if this is
-/// one.
+/// The block a tool flattens `block` into, from the glue's runtime answers: `flatten_tagged`
+/// is the world's `minecraft:turns_into_dirt_path` tag read and `path_exists` is
+/// `minecraft:dirt_path` resolving in the registry. The 26.3 tag also lists plain dirt, which
+/// vanilla's shovel (and upstream's drill flatten) does not flatten, so that one id is excluded
+/// here. No flatten table is kept here.
 #[must_use]
-pub fn flattened_id(block: &str) -> Option<&'static str> {
-    match block {
-        "minecraft:grass_block"
-        | "minecraft:podzol"
-        | "minecraft:coarse_dirt"
-        | "minecraft:mycelium"
-        | "minecraft:rooted_dirt" => Some("minecraft:dirt_path"),
-        _ => None,
+pub fn tool_flatten_result(block: &str, flatten_tagged: bool, path_exists: bool) -> Option<String> {
+    if flatten_tagged && path_exists && block != "minecraft:dirt" {
+        Some("minecraft:dirt_path".to_owned())
+    } else {
+        None
     }
 }
 
@@ -12401,12 +12353,16 @@ mod tests {
             world.get(&[0, 102, -1]).map(String::as_str),
             Some(FarmerTier::Steam.pipe_block())
         );
+        // The glue's dirt answer stands in for its runtime farmer_dirt tag read:
+        // dirt and grass_block answer yes, everything else no.
+        let is_dirt = |id: &str| id == "minecraft:dirt" || id == "minecraft:grass_block";
         assert!(farmer_shape_matches(
             FarmerTier::Steam,
             0,
             "south",
             controller,
-            &at(&world)
+            &at(&world),
+            &is_dirt
         ));
         // The same blocks read facing north do not match: the disc lies the other way.
         assert!(!farmer_shape_matches(
@@ -12414,7 +12370,8 @@ mod tests {
             0,
             "north",
             controller,
-            &at(&world)
+            &at(&world),
+            &is_dirt
         ));
         // One wrong casing block breaks the shape.
         let mut wrong = world.clone();
@@ -12424,7 +12381,8 @@ mod tests {
             0,
             "south",
             controller,
-            &at(&wrong)
+            &at(&wrong),
+            &is_dirt
         ));
         // A missing pipe block breaks it (the mis-shaped control).
         let mut missing = world;
@@ -12434,9 +12392,12 @@ mod tests {
             0,
             "south",
             controller,
-            &at(&missing)
+            &at(&missing),
+            &is_dirt
         ));
-        // A farmer-dirt substitute (grass block, in the jar's farmer_dirt tag) still matches.
+        // A farmer-dirt substitute (grass block, in the jar's farmer_dirt tag) still matches
+        // when the predicate answers yes for it, and breaks the shape when it answers no:
+        // dirt membership is the glue's runtime tag answer, never a hardcoded list here.
         let mut grass = build(FarmerTier::Steam, "south");
         grass.insert([-4, 103, 0], "minecraft:grass_block".to_owned());
         assert!(farmer_shape_matches(
@@ -12444,7 +12405,16 @@ mod tests {
             0,
             "south",
             controller,
-            &at(&grass)
+            &at(&grass),
+            &is_dirt
+        ));
+        assert!(!farmer_shape_matches(
+            FarmerTier::Steam,
+            0,
+            "south",
+            controller,
+            &at(&grass),
+            &|id: &str| id == "minecraft:dirt"
         ));
     }
 
@@ -15292,41 +15262,66 @@ mod tests {
     }
 
     #[test]
-    fn strip_and_flatten_tables_match_vanilla_tool_actions() {
+    fn strip_and_flatten_follow_the_runtime_tag_and_registry_answers() {
+        // Strip: the glue answers strippable from the logs/bamboo_blocks tags and
+        // candidate existence from the registry; the pure rule only names the twin.
         assert_eq!(
-            stripped_id("minecraft:oak_log"),
-            Some("minecraft:stripped_oak_log")
+            tool_strip_result("minecraft:oak_log", true, true),
+            Some("minecraft:stripped_oak_log".to_owned())
         );
         assert_eq!(
-            stripped_id("minecraft:crimson_stem"),
-            Some("minecraft:stripped_crimson_stem")
+            tool_strip_result("minecraft:crimson_stem", true, true),
+            Some("minecraft:stripped_crimson_stem".to_owned())
         );
         assert_eq!(
-            stripped_id("minecraft:bamboo_block"),
-            Some("minecraft:stripped_bamboo_block")
+            tool_strip_result("minecraft:bamboo_block", true, true),
+            Some("minecraft:stripped_bamboo_block".to_owned())
         );
-        assert_eq!(stripped_id("minecraft:stone"), None);
+        assert_eq!(tool_strip_result("minecraft:stone", false, true), None);
+        // Already stripped: no twin to name.
         assert_eq!(
-            flattened_id("minecraft:grass_block"),
-            Some("minecraft:dirt_path")
+            tool_strip_result("minecraft:stripped_oak_log", true, true),
+            None
         );
+        // Tagged but the registry has no stripped twin: nothing strips.
+        assert_eq!(tool_strip_result("minecraft:oak_log", true, false), None);
+        // Flatten: turns_into_dirt_path membership + dirt_path existence, dirt excluded.
         assert_eq!(
-            flattened_id("minecraft:podzol"),
-            Some("minecraft:dirt_path")
-        );
-        assert_eq!(
-            flattened_id("minecraft:mycelium"),
-            Some("minecraft:dirt_path")
-        );
-        assert_eq!(
-            flattened_id("minecraft:coarse_dirt"),
-            Some("minecraft:dirt_path")
+            tool_flatten_result("minecraft:grass_block", true, true),
+            Some("minecraft:dirt_path".to_owned())
         );
         assert_eq!(
-            flattened_id("minecraft:rooted_dirt"),
-            Some("minecraft:dirt_path")
+            tool_flatten_result("minecraft:podzol", true, true),
+            Some("minecraft:dirt_path".to_owned())
         );
-        assert_eq!(flattened_id("minecraft:stone"), None);
+        assert_eq!(tool_flatten_result("minecraft:dirt", true, true), None);
+        assert_eq!(tool_flatten_result("minecraft:stone", false, true), None);
+        assert_eq!(
+            tool_flatten_result("minecraft:grass_block", true, false),
+            None
+        );
+    }
+
+    #[test]
+    fn farmer_planting_follows_the_glues_dirt_answer() {
+        // The glue answers soil_is_dirt from the farmer_dirt tag read at runtime.
+        assert!(farmer_can_plant("minecraft:cactus", "minecraft:dirt", true));
+        assert!(!farmer_can_plant(
+            "minecraft:cactus",
+            "minecraft:dirt",
+            false
+        ));
+        assert!(!farmer_can_plant("minecraft:stone", "minecraft:dirt", true));
+        assert!(farmer_can_plant(
+            "minecraft:crimson_fungus",
+            "minecraft:crimson_nylium",
+            false
+        ));
+        assert!(!farmer_can_plant(
+            "minecraft:crimson_fungus",
+            "minecraft:warped_nylium",
+            true
+        ));
     }
 
     fn burn_times(item: &str) -> i32 {

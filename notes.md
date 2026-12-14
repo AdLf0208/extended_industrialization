@@ -468,6 +468,26 @@ Status: **slices 1–31 implemented and verified in game**.
   enchantment-module surcharge (`blocked(no enchantment-module state on the
   lethal coil in this package)`) and the kill advancement (deferred) stay.
 
+- **Slice 34 — the smalllists runtime reads** (`0.1.33`, pin `11cd443`): PR
+  #1930 item 4's remainder (NikitaMGrimm comment 7694826483): the three smaller
+  embedded vanilla-derived lists leave the shipped `src/` entirely, gated first
+  per list (`smalllists-0.1.33/gate.log`). The farmer's dirt disc membership is
+  the jar's own `farmer_dirt` data tag, shipped as a tag file and read at run
+  time through `block_in_tag` (`farmer_shape_matches`/`farmer_can_plant` take
+  the glue's answer); the tools' strip result resolves from the
+  `minecraft:logs`/`minecraft:bamboo_blocks` tags plus the stripped twin's
+  registry existence, and the flatten result from `minecraft:turns_into_dirt_path`
+  plus `dirt_path`'s registry existence (plain dirt excluded, as vanilla's
+  shovel does). No behaviour is gated or deferred. Proved in game (see the
+  slice 34 ladder): one disc tile swapped dirt -> sand still forms, to stone
+  breaks the shape, back to dirt forms again (parsed `formed` each time); the
+  chainsaw strip legs parse the same stripped block at the same 20,480 FE; the
+  charged drill flattens `grass_block` to `dirt_path` for exactly 20,480 FE
+  with plain dirt inert beside it. `SELFTEST=smalllists` inverts the flatten
+  leg (`EXIT:1`); the mojangtables, lethal-placer and tesla legs stay green in
+  the same run. The 0.1.31/0.1.32 registry records on PR #1930 still name the
+  unfixed lists and are dropped by the orchestrator after this bump.
+
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
   the jar's `EIMachines.java:145-210` — the brief named three; the jar's fourth, the steam
@@ -1854,6 +1874,51 @@ slice 33 bullet): the hand-placed placer spared over three hits with the cow
 falling 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit, parsed at both ends,
 and the setblock differential hurt. `SELFTEST=lethal` inverts the placer leg.
 
+## What slice 34 is (the smalllists runtime reads)
+
+Gate first (`smalllists-0.1.33/gate.log`), per list, jar-first from the
+licence-cache jar (sha256 `cd64b296…518e`, re-read this slice) and the
+prepared 26.3 tag files:
+
+- **`is_farmer_dirt`** (was `src/runtime.rs:2467`, 16 ids): upstream it is not
+  code at all — the jar's own data tag
+  `data/extended_industrialization/tags/block/farmer_dirt.json` (soul_sand,
+  netherrack, `#minecraft:dirt`, `#c:sands`, `#neoforge:villager_farmlands`,
+  `#minecraft:nylium`, required-false modded farmlands), consumed by
+  `FarmerBlockEntity.ShapeWrapper.complete:288-307,225-230` as the `DIRT`
+  member accepting tag blocks or a water fluid state; the jar's guide states
+  the disc takes any block with that tag. **Expressible**: the tag ships as
+  `data/extended_industrialization/tags/block/farmer_dirt.json` in the 26.3
+  dialect (`#c:sands` successor `#minecraft:sand`, which also admits
+  suspicious sand — the upstream-faithful gain; `#minecraft:grass_blocks`,
+  `#minecraft:mud`, `#minecraft:soul_fire_base_blocks` and explicit farmland
+  and water keep the previous list's exact membership) and the glue answers
+  membership with `Host::block_in_tag` over the world's merged tags, so
+  datapack and mod additions to the tag count exactly as upstream. The pure
+  rules take that answer as a parameter (`farmer_shape_matches`'s `is_dirt`
+  predicate, `farmer_can_plant`'s `soil_is_dirt`).
+- **`stripped_id`** (was `src/runtime.rs:8941`, 23 pairs): upstream delegates
+  to vanilla's AxeItem strip map (`ElectricToolItem.java` cutter lines in
+  FINDINGS slice 19; the steam saw the same). **Expressible** without a table:
+  `minecraft:logs` or `minecraft:bamboo_blocks` membership (runtime tag read)
+  plus the `stripped_`-prefixed twin resolving in the registry
+  (`Host::block_key`) — the pure rule `tool_strip_result` names the twin only.
+  Already-stripped blocks name no twin, and a tagged log with no twin in the
+  registry strips nothing, exactly as the table answered.
+- **`flattened_id`** (was `src/runtime.rs:9163`, 5 ids): upstream delegates to
+  vanilla's ShovelItem flatten map. **Expressible**: the 26.3
+  `minecraft:turns_into_dirt_path` tag is vanilla's own flatten membership,
+  read at run time, with `minecraft:dirt_path`'s registry existence confirming
+  the result (`tool_flatten_result`). The tag also lists plain dirt, which
+  vanilla's shovel does not flatten; that one id is excluded in the pure rule,
+  and the in-game dirt control parses it inert.
+
+No part is gated: no `blocked(<symbol>)` row comes from these three lists, and
+the shipped `src/` greps clean for all three names (the functions are gone,
+not renamed). Unit tests: `strip_and_flatten_follow_the_runtime_tag_and_registry_answers`,
+`farmer_planting_follows_the_glues_dirt_answer`, and the farmer shape test now
+drives both predicate answers (grass tile matching and breaking the shape).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -2101,6 +2166,10 @@ campaign's MI port registers; the creative tab is the entry point. The `farmer_d
 `farmer_plantable` and `farmer_voidable` tag sets are mirrored as runtime tables
 (`is_farmer_dirt`, `farmer_plantable`, `farmer_voidable`) rather than carried as data tags,
 because the tick reads membership through the runtime, not the data pack (deviation 27).
+**Superseded for `farmer_dirt` at 0.1.33 (slice 34):** that tag now ships as the data file
+`data/extended_industrialization/tags/block/farmer_dirt.json` and membership reads through
+`block_in_tag` at run time; `farmer_plantable`/`farmer_voidable` stay mirrored tables (EI's own
+tag data, outside slice 34's three-list scope).
 
 Slice 12 adds the four batch controllers and their five casing/coil blocks the same way:
 furnace-template controller block data (so `facing` names the shape's rotation),
@@ -2311,7 +2380,7 @@ creative tab is the entry point.
 | **the from-tier admission on capability insert; the casing GUI slots/drops; the redstone gate; the item drain/charge use** | **blocked(no energy insert admission hook)** for source-tier admission — `BlockEntityPart` has no energy-side admission hook at `11cd443`, so any FE source fills any face (deviation 41); the casing slots, their hull items and drops, the redstone control and the right-click item exchange are **not ported** (`transformer`/`energypush` are the harness surface) |
 | **superconductor transformer pairings** | **blocked(ModEnergyBuffer capacity i32 overflow)** — `200 * 128,000,000` EU is 2.56e11 FE against an i32 declared capacity, the SV hatch's gate (deviation 41); the tick never auto-feeds a neighbour presenting no tier (foreign blocks), recorded with it |
 | **electric tools: charge, mine, exact cost** (drill/chainsaw/saber/ultimate + quantum saber) | **tested** (slice 19, `0.1.18` at `11cd443`) — e2e: `toolcharge 40960` fills the held drill through its `ITEM_ENERGY` capability (read back `40960/98304000 FE`), one diamond ore mined with the diamond out spends exactly 20,480 FE (40960 -> 20480 parsed), a drained-flat drill's break drops nothing and spends nothing. Unit-tested (`tool_table_carries_the_jars_capacities_and_damage`, `charge_acceptance_clamps_to_the_buffer_room`, `uncharged_tool_refuses_and_pays_exact_costs`, `break_speed_is_zero_flat_and_setting_times_ten_charged`) |
-| **electric tools: strip, hit, modes, 3x3, sweep** | **tested** (slice 19) — in game the charged chainsaw strips `oak_log` -> `stripped_oak_log` for exactly 20,480 FE and one landed hit spends the same; mode enchantments, the 3x3 area price/plane and the saber sweep are unit-tested (`tool_modes_cycle_and_carry_the_jars_enchantments`, `tool_mine_charge` area cases in `uncharged_tool_refuses_and_pays_exact_costs`) with the sweep's travelling entity **blocked(no custom sweep entity type registration in package)** — instant-arc form ported (deviation 42) |
+| **electric tools: strip, hit, modes, 3x3, sweep** | **tested** (slice 19) — in game the charged chainsaw strips `oak_log` -> `stripped_oak_log` for exactly 20,480 FE and one landed hit spends the same; mode enchantments, the 3x3 area price/plane and the saber sweep are unit-tested (`tool_modes_cycle_and_carry_the_jars_enchantments`, `tool_mine_charge` area cases in `uncharged_tool_refuses_and_pays_exact_costs`) with the sweep's travelling entity **blocked(no custom sweep entity type registration in package)** — instant-arc form ported (deviation 42). **Amended at 0.1.33**: strip and flatten resolve at run time (logs/bamboo tags + registry twin; turns_into_dirt_path + dirt_path existence), in game the charged drill flattens `grass_block` -> `dirt_path` for exactly 20,480 FE with plain dirt inert, and the steam saw's lit strips parse the same stripped block (slice 34) |
 | **nano suit: equip, protection, abilities** (9 pieces) | **tested** (slice 19) — in game the nano helmet equipped and charged through its capability (`suitcharge head 40960`) grants `minecraft:night_vision` (read through `ctl effects`) while draining 40 FE/t, reads `protection 6 armor`, and flat grants nothing (`protection none flat`, effect gone). Unit-tested (`suit_table_carries_the_jars_capacities_defence_and_abilities`, `suit_thresholds_and_tick_costs_match_the_jar`) |
 | **quantum suit/saber extras** (MI quantum attribute, infinite saber damage, creative-flight attribute) | **blocked(MIRegistries quantum attributes are MI's)** for invulnerability and infinite damage — quantum pieces ship the jar's empty defence map (0) and the saber its type damage (deviation 42); **blocked(no creative-flight attribute)** for the modifier route — flight is driven through `PlayerAbilities.may_fly` in the tick instead |
 | **steam chainsaw: water fill** (use aimed at water → 18,000 mB; dry/stone aims fill nothing) | **tested** (slice 20, `0.1.19` at `11cd443`) — e2e: a fresh saw reads `water 0/18000`, a dry use on a log strips nothing and a stone aim fills nothing, then the water-block aim fills it to a parsed 18,000 mB. Unit-tested (`steam_chainsaw_fill_fuel_and_burn_match_the_jar`) |
@@ -2962,7 +3031,7 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     silently kept or silently gated. Gating it would take the macerator family
     (steam and electric) down with it, which no review comment has asked for.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
 ## Next slice
 
@@ -3012,7 +3081,10 @@ exclusion is carried (slice 33, `0.1.32`, deviation 39's placer part closed at
 `11cd443`; gate `lethalplacer-0.1.32/gate.log`): a hand placement records the
 placer UUID and the toggle-on hurt spares exactly that player, proved with the
 cow falling 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit while the placer
-keeps parsed 20.0. Behind that, the gated parts of shipped families when their
+keeps parsed 20.0. The smalllists runtime reads are carried (slice 34, `0.1.33`, gate
+`smalllists-0.1.33/gate.log`): the farmer disc, the tool strip and the tool flatten all
+resolve from the player's game data at run time and the shipped source greps clean for the
+three list names. Behind that, the gated parts of shipped families when their
 gates open, first candidate the array's generated-family batch resolution
 (deviation 46: a placed brewery in the array brewing 4 awkward potions for
 exactly 4,000 FE, parsed, is its assertion), then the lethal coil's fake-player
@@ -3029,6 +3101,20 @@ extraction, Curios shoulders slot and fuel crafting remainder (deviation
 kill advancement (deviation 39).
 
 ## Changelog
+
+- **0.1.33 (slice 34, pin `11cd443`)**: the smalllists runtime reads (PR #1930
+  item 4 remainder). The three embedded vanilla-derived lists leave the shipped
+  code: the farmer disc reads the shipped `farmer_dirt` tag through
+  `block_in_tag` at run time, the strip result resolves from the
+  logs/bamboo_blocks tags plus the stripped twin's registry existence, and the
+  flatten result from `turns_into_dirt_path` plus `dirt_path`'s existence
+  (plain dirt excluded). Gate `smalllists-0.1.33/gate.log`; unit-tested
+  (`strip_and_flatten_follow_the_runtime_tag_and_registry_answers`,
+  `farmer_planting_follows_the_glues_dirt_answer`); in game the disc tile swap
+  parses formed yes/no/yes, the strip legs parse the same blocks at the same
+  costs, and the drill flatten parses dirt_path at exactly 20,480 FE with dirt
+  inert. The 0.1.31 and 0.1.32 registry records on PR #1930 still name the
+  unfixed lists; the orchestrator drops them after this bump.
 
 - **0.1.32 (slice 33, pin `11cd443`)**: the lethal coil placer exclusion
   (deviation 39's placer part). Gate first (`lethalplacer-0.1.32/gate.log`):
@@ -3542,6 +3628,42 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.33 (the smalllists runtime reads, pin `11cd443`)
+
+Finished at `11cd443` as briefed (PR-consistent fix for open PR #1930; the
+campaign pin moved to `7ec3f5b` mid-campaign and in-flight `11cd443` slices
+finish as briefed, frozen-evidence launcher-copy precedent of slices 32–33:
+the frozen `launcher-game-11cd443.sh` copy lives in this port's `tools/` and
+in the slice evidence dir, shared tooling untouched). Every compile step ran
+forwarded first (`BUILD_LOCAL` unset); the scoped-local steps are the launcher
+build and the e2e legs, each after its logged forwarded failure of that exact
+step (shared launcher script forwarded: exit 5 pin refusal
+`launcher-build-forwarded-shared.log`; frozen copy forwarded: exit 5 remote
+SDK-index refusal `launcher-build-forwarded.log`; forwarded e2e: EXIT:1
+missing horizon-ctl on the remote `e2e-0.1.33-forwarded-attempt.log`).
+
+| Step | Command | Result |
+|---|---|---|
+| gate (first) | per-list upstream source + consumption sites + pin runtime-read greps at `11cd443` (`smalllists-0.1.33/gate.log`) | all three **expressible**: farmer dirt via the shipped EI `farmer_dirt` tag + `block_in_tag`; strip via `minecraft:logs`/`bamboo_blocks` + registry twin; flatten via `minecraft:turns_into_dirt_path` + `dirt_path` existence (dirt excluded) |
+| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the new rule tests and no implementation | compile failed, exit 101, 22 errors (`smalllists-0.1.33/sdk-test-red.log`) |
+| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset), fresh after fmt | **240 passed** (was 239), 0 failed (`sdk-test-fresh.log`) |
+| lints + format | `cargo clippy --all-targets --offline -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | clippy exit 0, 0 warnings (`sdk-clippy.log`); fmt-check exit 0 after layout fixes (`sdk-fmt.log` first check showed only this slice's spots, `sdk-fmt3.log` clean) |
+| generators + shipped-source grep | `tools/gen_casing.py --check` through the forwarded slot (step probe); grep of shipped `src/` for the three list names | gen exit 0 (`sdk-generators.log`); grep **0 hits**, exit 1 (`shipped-src-grep.log`, empty) — the names are gone, the package copy greps clean too |
+| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice, second build `cmp` against the delivered copy | **480,827 B**, SHA-256 `43c89d3fd9137444837b2957b83944e8c015c7df601c10aecc9f76bdbc1f7843`, `LADDER:builds-identical` (`sdk-build.log`, `sdk-check-fits.log`) |
+| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | exit 0: `extended_industrialization 0.1.33 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 480,827 bytes at the sha256 above; `11cd443  made for` (`sdk-check-fits.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`sdk-verify-package.log`) |
+| launcher build | forwarded first: shared script exit 5 (pin flip), frozen copy exit 5 (remote SDK index holds the 7ec3f5b index); scoped-local frozen copy for that exact step | exit 0, `native-11cd443-69c8b4f8e0c3` with `0.1.33` (`launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` (forwarded first: EXIT:1 missing horizon-ctl, `e2e-0.1.33-forwarded-attempt.log`; scoped-local launcher-path slot with the frozen copy's env exports) | **PASS** + `EXIT:0` (`e2e-0.1.33-default.log`, package line pins the sha256 above); farmer disc tile parsed exact (grass_block `formed yes`, stone `formed no`, dirt `formed yes`), chainsaw strip `oak_log -> stripped_oak_log` at exactly 20,480 FE spent, lit steam saw strips parsed, drill flatten `grass_block -> dirt_path` for exactly 20,480 FE with plain dirt inert, and the mojangtables (canning/compost/brewery/furnace/beacon-refusal), lethal-placer (placer recorded, cow 10.0 -> 8.0 -> 6.0 -> 4.0 at 40 FE a hit, placer 20.0 kept; setblock differential player 20.0 -> 18.0) and tesla legs stay green in the same run |
+| counterfactual | `SELFTEST=smalllists tools/e2e.sh` (scoped-local slot, launcher env) | `FAIL: SELFTEST: the charged drill flattened grass_block to dirt_path for exactly 20480 FE spent, so the assertion is alive` + `EXIT:1` (`e2e-0.1.33-selftest-smalllists.log`) |
+
+Red harness leg (disclosed): the first default run failed at the new farmer
+fixture — a sand disc tile fell out of the floating disc (gravity), reading
+`formed no`; the fixture now swaps to grass_block. That first run's log was
+overwritten by the rerun redirect (the FAIL line is quoted in the slice
+report). The legs are `--headless`; no screenshot exists and every claim is a
+parsed `ctl`/`info` readout.
 
 ### Ladder — 0.1.31 (the mojangtables gate, pin `11cd443`)
 

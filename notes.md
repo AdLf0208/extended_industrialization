@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap)
+# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -424,6 +424,27 @@ Status: **slices 1–31 implemented and verified in game**.
   39 updated: the hatch replace-swap is carried; deviations 40-43
   unchanged. Cross-dimension reception was not retried (its parked-write
   blocks stand).
+
+- **Slice 32 — the mojangtables gate** (`0.1.31`, pin `11cd443`): PR #1930 item 4
+  (the reviewer's 2026-12-13 18:41 re-block, authoritative): the five embedded
+  vanilla 26.3 tables leave the shipped `src/runtime.rs` and their families resolve
+  from the player's game data at run time instead (gate
+  `mojangtables-0.1.31/gate.log`). Canning's generated rows derive per input from
+  the food component, the fluid's bucket item and the filled bucket's confirmed
+  stem; the composter's from each item's resolved composting chance; the brewery's
+  from the `minecraft:brewing` recipes in force (raw json snapshots, matched in mod
+  memory); the furnace's from the typed `minecraft:smelting` recipes in force
+  (tag-ingredient rows now run too). The beacon's potion table has no runtime read
+  at this pin, so that family is gated: a potion in its slot is refused whole —
+  not consumed, not spent on, nothing applied — and the readout records
+  `blocked no potion-effects read` (deviation 45). The five generator scripts are
+  deleted with the tables. Proved in game (see the slice 32 ladder): each migrated
+  family reads runtime data exact (the sampled canned-food, bucket, compost,
+  brewery and smelting runs parse identical to the table-driven values, with their
+  wrong-input controls inert), the gated beacon refuses exactly as recorded, and
+  `SELFTEST=beacon` (plus `canned`/`composter`/`brewery`/`large_furnace`) inverts
+  (`EXIT:1`); the hatch-swap, offhand-link, tesla-upgrade, crystallized, manure,
+  distilled, honey, steel-canning and canned legs stay green in the same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1717,6 +1738,61 @@ slice 31 bullet): the electrum-tower rig, the offhand overwrite read as
 `link success` on the MV tier with the buffer exact, and the empty-offhand
 unlinked control inert under power. `SELFTEST=hatchswap` inverts (`EXIT:1`).
 
+## What slice 32 is (the mojangtables gate)
+
+Gate first (`mojangtables-0.1.31/gate.log`), per family at `11cd443`, against the
+reviewer's item-4 ruling (MOD-POLICY §3: game data is read at runtime from the
+player's files, not shipped). The inventory re-grepped at 0.1.30: canning markers
+2565–3922 (86 rows), compost 4420–5031 (122), brewery 5613–7312 (279), furnace
+7946–8550 (67), beacon potions 10024–10398 (46 potions). Per-family verdicts, each
+cited in the gate log:
+
+- **canning — expressible.** A canned-food row derives from the input food's
+  `minecraft:food` component (`Host::item_default_component`: nutrition, then
+  `ceil(nutrition/2)` tin cans) and its remainder (`Host::item_crafting_remainder`,
+  the pin's one merged remainder). A bucket fill derives from the tank fluid's
+  bucket item (`Host::fluid_bucket`); a bucket empty from the filled bucket's stem
+  candidate confirmed by that same reverse read (the betteradvancedtooltips
+  precedent). The jar blacklist stays EI's own two ids (`CANNED_FOOD_BLACKLIST`,
+  the jar tag file — mod data, not Mojang data), and the mulch row stays jar data
+  beside the jar's four rows because this package's mulch carries no food component
+  (deviation 23). Steam and blazing essence name no bucket, so their rows never
+  form — the old `blocked(WorldFluid.gas)` verdict reproduced by derivation.
+- **composter — expressible.** `Host::item_compost_chance` resolves each input
+  item's chance (the dedicated read, not the raw provider-named component); the
+  amount is upstream's `max(1, floor((8/chance)/2))` over it. Any item any loaded
+  pack makes compostable now composts here, closing deviation 21.
+- **brewery — expressible.** `Host::recipes_of_type("minecraft:brewing")` returns
+  the brewing files in force as json snapshots (the pin's loader pushes them with
+  `parsed_by_game = false`; there is no brewing `RecipeRule` and no `RecipeInput`
+  variant, so they match in mod memory from their json, the documented route).
+  The glue caches them (refresh every 40 reads, the actuallyadditions precedent)
+  and parses input item+potion, reagent and output item+potion. Datapack-added
+  brewing files flow through, closing deviation 24 as stated for datapack files.
+- **furnace — expressible.** `Host::recipes_of_type("minecraft:smelting")` returns
+  typed snapshots (ingredients with tags expanded, first result, cooking time);
+  the glue caches them and matches with `Ingredient::test`, so the three
+  tag-ingredient rows the generator excluded now run (deviation 32 amended). MI's
+  conversion (2 EU a tick) stays this mod's own rule (`SMELTING_EU`).
+- **beacon — blocked.** No surface resolves a named potion's effects at this pin:
+  `surface.json` names only brew/splash events, `Host::registry_entry` returns a
+  name with no payload, datapack handles read only mod-declared registries, the
+  prepared resources carry no potion files, and the pin's potion table is internal
+  code. `blocked(no potion-effects read in Host)` — deviation 45.
+
+Mechanics of the migration: the pure runtime gained owned candidate types
+(`CanningCandidate`, `CompostCandidate`, `BreweryCandidate`, `BatchCandidate`) the
+glue resolves per START from host reads and re-derives by candidate id at PROCESS
+(the six `generated:...` id codecs are pure runtime functions, unit-tested). A
+candidate run saves its id under the glue's own `genRecipe` key beside the jar
+`activeRecipe`; on reload the glue restores it and re-derives the row — a row a
+datapack removed resets the run, as upstream resets `usedEnergy` for a lost
+recipe. The five generator scripts are deleted with the tables (they regenerated
+shipped Mojang data); `gen_casing.py` stays. Two recorded carry-overs: the
+processing array's generated-family half is deferred (its candidate search keeps
+jar/manager rows; deviation 46), and the macerator table stays as disclosed MI
+jar data (deviation 47).
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -2084,7 +2160,7 @@ creative tab is the entry point.
 | canning machine, **water** empty (`…/emptying/minecraft/water_bottle`) | **tested** — e2e phase "the emptying recipe runs": 1 water bottle → 1 glass bottle + 350 mB in tank 1, the bottle consumed |
 | canning machine, **honey** fill (`…/filling/minecraft/honey_bottle`: 1 glass bottle + 250 mB `c:honey` → 1 honey bottle, 2 EU × 100) | **tested** (slice 5, `0.1.4` at `11cd443`) — `extended_industrialization:honey` declared tank-only; on a second machine `fluid 1000 … honey` fills tank 0 and the run finishes into `minecraft:honey_bottle x1` with the glass bottle and 250 mB consumed (1,000 → 750 mB parsed). `SELFTEST=honey` flips it (`EXIT:1`). The rule stays unit-tested (`the_table_holds_the_jars_two_honey_recipes`, `honey_filling_takes_the_bottle_and_250_mb_and_gives_a_honey_bottle`, `a_honey_bottle_is_not_a_glass_bottle_and_honey_is_not_water`) |
 | canning machine, **honey** empty (`…/emptying/minecraft/honey_bottle`: 1 honey bottle → 1 glass bottle + 250 mB `extended_industrialization:honey`, 2 EU × 100) | **tested** (slice 5) — the honey bottle is consumed and tank 1 reads 250 mB of honey with the glass bottle in output slot 2. Unit-tested (`honey_emptying_gives_250_mb_and_a_glass_bottle`) |
-| canning machine, generated canned-food recipes (every food) | **tested** (slice 23, `0.1.22`) — the 44 vanilla foods and the mulch, regenerated by `tools/gen_canning_recipes.py`; in game 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE with both inputs consumed and a glass-bottle wrong-container control inert (`SELFTEST=canned` inverts, `EXIT:1`); the table, counts and remainders are unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_canned_food_run_takes_the_tin_cans_and_the_food`). Blacklisted upstream (`canned_food`, `ominous_bottle`) generate no row; the crystallized-honey row is **tested** (slice 28, `0.1.27`) — see the next row |
+| canning machine, generated canned-food recipes (every food) | **tested** (slice 23, `0.1.22`) — the 44 vanilla foods and the mulch, regenerated by `tools/gen_canning_recipes.py`; in game 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE with both inputs consumed and a glass-bottle wrong-container control inert (`SELFTEST=canned` inverts, `EXIT:1`); the table, counts and remainders are unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_canned_food_run_takes_the_tin_cans_and_the_food`). **Runtime-resolved at 0.1.31** (slice 32, mojangtables gate): the rows derive per input from the food component and remainder at run time (unit-tested `the_canned_candidate_rules_follow_upstreams_generator`, `a_canned_food_run_takes_the_tin_cans_and_the_food` over the candidate the glue derives); the in-game leg parses the same 2,000 FE / 2 canned food outcome. Blacklisted upstream (`canned_food`, `ominous_bottle`) generate no row; the crystallized-honey row is **tested** (slice 28, `0.1.27`) — see the next row |
 | crystallized honey item + its canned row (`EIItems.java:102`: plain food, nutrition 3, no remainder) | **tested** (slice 28, `0.1.27` at `11cd443`) — gated first (`crystallizedhoney-0.1.27/gate.log`); registered as an apple-template content item with `minecraft:food` nutrition 3 / saturation 1.8 and the fast consumable, jar generated model/texture/lang and creative tab entry. In game on the electric canning machine: the glass-bottle wrong-container control is inert parsed (slots and 2,000 FE unchanged, `active none`), then 2 tin cans + 1 crystallized honey are taken at the run start and fill to 2 canned food in slot 2 with both inputs consumed parsed and exactly 2,000 FE spent; the slot accepts prove registration (an unknown id fails `item replace`). `SELFTEST=crystallizedhoney` inverts (`EXIT:1`). Unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_crystallized_honey_run_takes_two_tin_cans_and_the_honey` incl. its wrong-container half). Its MI production routes (blast furnace honey -> 3; macerator -> 3 sugar) are **not carried** (minimal subset; no MI blast/macerator surface in this package) |
 | canning machine, generated bucket recipes (every bucket) | **tested** for the carried pairs — the vanilla water/lava pairs (slice 23, unit-tested) the EI honey pair (slice 25: in game 1 empty bucket + parsed 1,000 mB of honey fills to `extended_industrialization:honey_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a blazing-essence wrong-fluid control inert (a manure control until slice 27 paired manure; `SELFTEST=bucket` inverts, `EXIT:1`; unit `a_honey_bucket_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_vanilla_bucket_rows`) and the EI distilled water pair (slice 26: in game 1 empty bucket + parsed 1,000 mB of distilled water fills to `extended_industrialization:distilled_water_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a blazing-essence wrong-fluid control inert; `SELFTEST=bucketfluids` inverts, `EXIT:1`; unit `a_distilled_water_bucket_run_takes_1000_mb_and_the_bucket`) and the EI manure pair (slice 27: in game 1 empty bucket + parsed 1,000 mB of manure fills to `extended_industrialization:manure_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a 999 mB insufficient-amount control inert parsed; `SELFTEST=manureacids` inverts, `EXIT:1`; unit `a_manure_bucket_run_takes_1000_mb_and_the_bucket`). The composted-manure and four acid/fertilizer pairs are carried on the identical generated shape (unit rows in `the_table_holds_the_generated_vanilla_bucket_rows`; their in-world pour/pickup rides the pin's world-fluid buckets, not re-proved). The steam and blazing essence pairs are `blocked(WorldFluid.gas)` (no gas form; deviation 44) |
 | canning machine, **steel (steam) tier** (the jar's `EIMachines.java:254` `.steel()` machine over the shared recipe table) | **tested** (slice 24, `0.1.23`) — the steam slot reads 4,000 mB; the steam-less control runs nothing (parsed steam 0 unchanged, glass bottle and 350 mB of water untouched, `active none`); with exactly 200 mB of steam filled the filling run spends all 200 mB (parsed 200 -> 0) for one water bottle in output slot 2 with the bottle and water consumed (`SELFTEST=steelcanning` inverts, `EXIT:1`); the tier numbers and both runs are unit-tested (`the_steel_canning_tier_is_the_jars_steel_numbers`, `a_steamless_steel_canning_machine_runs_nothing`, `the_steel_canning_machine_fills_a_water_bottle_paying_200_mb_of_steam`, `the_steel_canning_machine_declares_its_tanks`) |
@@ -2121,9 +2197,9 @@ creative tab is the entry point.
 | **the steel extractor's steam-less control** | **tested** — facing a level-3 hive with no steam it reads `steam 0/16000 mB`, `pumping 0/100`, `hive 3` after 40 ticks, harvests 0 mB and the hive block still reads `honey_level=3`; `fluid … water` on it is refused ("holds … steam only") |
 | **the steel extractor's tanks** | **tested** — declared 16,000 mB input + 16,000 mB output (`the_steel_extractors_tanks_are_16_buckets_of_steam_in_and_honey_out`); the steam fills through the fluid capability in tank 0 and the honey drains through it from tank 1; there is no energy buffer to fill |
 | **the composter's manager recipe** (`recipe/composter/fertilizer/composted_manure`: 1 bone meal + 1 mulch + 150 mB manure → 200 mB composted manure, 4 EU × 100, no item output) | **tested** (slice 8, `0.1.7` at `11cd443`) — `manure`/`composted_manure` declared tank-only; on the electric tier exactly 400 EU buys 200 mB out with the manure, bone meal and mulch consumed and the fluid leaving tank 1 through the capability; on steel exactly 400 mB of steam buys the same 200 mB out of tank 2. Unit-tested (`the_manager_recipe_is_the_jars_composted_manure_row`, `the_electric_composter_makes_composted_manure_for_400_eu`, `the_steel_composter_makes_composted_manure_paying_steam`, `the_bronze_composter_cannot_run_the_eu4_manager_recipe` — bronze's ceiling is 2 EU/t) |
-| **the composter's generated recipes** (per compostable item: upstream's amount → 2 bone meal, 2 EU × 100) | **tested** (slice 8) — the 122 vanilla compostables at 26.3 are carried as a regenerable table (`tools/gen_composter_recipes.py --check`); in game 4 pumpkin pies (100% chance → amount 4) give 2 bone meal in slot 2 on electric, and on bronze the same run paid in steam (200 mB parsed 200 → 0) after a steam-less control ran nothing for 40 ticks. Unit-tested (`the_generated_amount_follows_the_upstream_formula`, `the_generated_recipe_makes_bone_meal_on_the_bronze_composter`, `a_composter_without_energy_or_inputs_runs_nothing`). Items other mods make compostable are **not carried** (deviation 21) |
+| **the composter's generated recipes** (per compostable item: upstream's amount → 2 bone meal, 2 EU × 100) | **tested** (slice 8) — the 122 vanilla compostables at 26.3 are carried as a regenerable table (`tools/gen_composter_recipes.py --check`); in game 4 pumpkin pies (100% chance → amount 4) give 2 bone meal in slot 2 on electric, and on bronze the same run paid in steam (200 mB parsed 200 → 0) after a steam-less control ran nothing for 40 ticks. Unit-tested (`the_generated_amount_follows_the_upstream_formula`, `the_generated_recipe_makes_bone_meal_on_the_bronze_composter`, `a_composter_without_energy_or_inputs_runs_nothing`). Items other mods make compostable are **not carried** (deviation 21) **Superseded at 0.1.31**: the chance resolves per input at run time, so items other packs make compostable compost here (deviation 21 as amended; unit-tested `compost_candidate_amount` + `the_generated_recipe_makes_bone_meal_on_the_bronze_composter` over the derived candidate) |
 | **the composter blocks (bronze/steel/electric)** | **tested** (slice 8) — all three placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for all three. The bronze steam slot reads 2,000 mB, the steel 4,000 mB (unit-tested `the_composter_tiers_are_the_jars_three_with_their_rates`, `the_composter_tiers_declare_their_tanks`) |
-| **the brewery's generated recipes** (upstream's whole set: 4 base potions + 1 reagent + 1 mB blazing essence → 4 brewed potions, 4 EU × 100) | **tested** (slice 9, `0.1.8` at `11cd443`) — `blazing_essence` declared tank-only; the 279 vanilla brewing rows at 26.3 are carried as a regenerable table (`tools/gen_brewery_recipes.py --check`). In game, on electric: 4 water bottles + 1 nether wart spend exactly 400 EU and exactly 1 mB of essence (parsed 10 → 9) for 4 awkward potions in slot 3; on steel a steam-less control runs nothing and 400 mB of steam (parsed 400 → 0) buys the same brew. Unit-tested (`the_generated_brewery_table_holds_the_vanilla_brewing_graph`, `the_electric_brewery_brews_four_awkward_potions_for_400_eu`, `the_steel_brewery_brews_paying_steam`, `a_steam_less_steel_brewery_runs_nothing`, `a_brewery_without_essence_or_the_right_potion_runs_nothing`). Modded brewing recipes are **not carried** (deviation 24) |
+| **the brewery's generated recipes** (upstream's whole set: 4 base potions + 1 reagent + 1 mB blazing essence → 4 brewed potions, 4 EU × 100) | **tested** (slice 9, `0.1.8` at `11cd443`) — `blazing_essence` declared tank-only; the 279 vanilla brewing rows at 26.3 are carried as a regenerable table (`tools/gen_brewery_recipes.py --check`). In game, on electric: 4 water bottles + 1 nether wart spend exactly 400 EU and exactly 1 mB of essence (parsed 10 → 9) for 4 awkward potions in slot 3; on steel a steam-less control runs nothing and 400 mB of steam (parsed 400 → 0) buys the same brew. Unit-tested (`the_generated_brewery_table_holds_the_vanilla_brewing_graph`, `the_electric_brewery_brews_four_awkward_potions_for_400_eu`, `the_steel_brewery_brews_paying_steam`, `a_steam_less_steel_brewery_runs_nothing`, `a_brewery_without_essence_or_the_right_potion_runs_nothing`). Modded brewing recipes are **not carried** (deviation 24) **Superseded at 0.1.31**: the rows read at run time from the brewing recipes in force (deviation 24 as amended; unit-tested `the_brewery_candidate_comes_from_the_brewing_recipes_in_force` + the electric/steel brew runs over the derived candidate, same parsed 400 EU / 1 mB outcomes) |
 | **the brewery blocks (steel/electric)** | **tested** (slice 9) — both placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for both. The steel steam slot reads 4,000 mB and the essence tanks 32,000 mB (unit-tested `the_brewery_tiers_are_the_jars_two_with_their_rates`, `the_brewery_tiers_declare_their_tanks`) |
 | the brewery's own craft/assembler recipes and the blast-furnace essence recipe | **not carried** — they name MI components (`pump`, `analog_circuit`, `tin_rotor`, `basic_machine_hull`, `steel_machine_casing`, `steel_tank`, `bronze_rotor`, `fluid_pipes`) and the MI blast furnace, none of which this campaign's MI port registers; the creative tab is the entry point |
 | **the waste collectors' generated rule** (300 paid ticks with an animal over the machine → multiplier × 500 mB of manure) | **tested** (slice 10, `0.1.9` at `11cd443`) — all three tiers in game: electric spends exactly 12,000 FE for 2,000 mB, steel exactly 600 mB of steam for 1,000 mB (parsed 600 → 0), bronze exactly 300 mB of steam for 500 mB; each tier's manure leaves through the fluid capability (`Extracted … from tank 0/1`). Unit-tested (`the_waste_tiers_are_the_jars_three_with_their_numbers`, `the_waste_area_is_the_column_above_the_machine`, `the_electric_waste_collector_pumps_300_ticks_then_gives_2000_mb`, `the_steel_waste_collector_pumps_300_ticks_paying_steam`, `the_bronze_waste_collector_pays_1_mb_a_tick_for_500_mb`, `the_waste_harvest_is_capped_by_the_tank_room`) |
@@ -2138,7 +2214,7 @@ creative tab is the entry point.
 | **the farmer blocks (steam/electric) and the four casing blocks** | **tested** (slice 11) — both controllers placed, formed and broken into their own items (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for both farmers |
 | the farmers' own craft/assembler recipes | **not carried** — they name MI components (`robot_arm`, `steel_machine_casing`, `large_motor`, `large_pump`, `analog_circuit`, `motor`, `steel_combine`, `bronze_machine_casing_pipe`), none of which this campaign's MI port registers; the creative tab is the entry point |
 | **the large furnaces' shapes** (`ShapeTemplate` layers: fire-clay/bronze, heatproof/coil, plated bricks roofed) | **tested** (slice 12, `0.1.11` at `11cd443`) — the pure rule generates every registered shape (25 members each) and matches a built shape per facing; in game all four documented shapes form (controller readout `formed yes`, the electric furnace at shape 0 on cupronickel then shape 1 on kanthal), and the steam furnace missing one fire-clay block reads `formed no`. Unit-tested (`the_batch_shapes_are_the_jars_three_layers`). Hatch blocks in the flagged layers are **not ported** (deviation 31) |
-| **the furnaces' batch cycles** (MI smelting conversion, 2 EU × cooking time; multiplier × 75%) | **tested** (slice 12) — in game the steam furnace smelts a batch of 8 cobblestone for exactly 2,400 mB of steam (parsed 2400 → 0, batch 8) with the products out through the container capability, the electric furnace smelts 6 cobblestone for exactly 18,000 FE on cupronickel and 8 for exactly 24,000 FE on kanthal; the 67 rows are regenerated from the prepared 26.3 smelting recipes (`tools/gen_furnace_recipes.py --check`). Unit-tested (`the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam`, `the_batch_multiplier_is_capped_by_inputs_and_output_room`, `the_electric_furnace_kanthal_tier_batches_thirty_two`). Tag-ingredient smelting rows are **not carried** (deviation 32) |
+| **the furnaces' batch cycles** (MI smelting conversion, 2 EU × cooking time; multiplier × 75%) | **tested** (slice 12) — in game the steam furnace smelts a batch of 8 cobblestone for exactly 2,400 mB of steam (parsed 2400 → 0, batch 8) with the products out through the container capability, the electric furnace smelts 6 cobblestone for exactly 18,000 FE on cupronickel and 8 for exactly 24,000 FE on kanthal; the 67 rows are regenerated from the prepared 26.3 smelting recipes (`tools/gen_furnace_recipes.py --check`). Unit-tested (`the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam`, `the_batch_multiplier_is_capped_by_inputs_and_output_room`, `the_electric_furnace_kanthal_tier_batches_thirty_two`). Tag-ingredient smelting rows are **not carried** (deviation 32) **Amended at 0.1.31**: smelting resolves at run time through the game's ingredient test, so tag-ingredient rows run too (deviation 32 as amended); the sampled steam/electric furnace legs parse the same spends and products as the table did |
 | **the macerators' batch cycles** (MI macerator rows, 2 EU × 100 / × 800) | **tested** (slice 12) — in game the electric macerator macerates 16 stone → 16 cobblestone for exactly 24,000 FE (batch 16) and the steam macerator 8 stone for exactly 1,200 mB of steam (batch 8), products out through the container capability. Unit-tested (`the_electric_macerator_batches_sixteen_stone_for_2400_eu`). The 13 plain deterministic vanilla rows are carried; tag-input and MI-material rows are **not carried** (deviation 32) |
 | **the batch machines' mis-shaped / unpowered controls** | **tested** (slice 12) — in game the steam furnace missing one fire-clay block spends no steam and smelts nothing over 45 ticks with 2,400 mB in its tank, then smelts its batch once completed; unit-tested (`a_misshaped_or_unpowered_batch_machine_spends_nothing`) |
 | **the batch blocks (four controllers) and the five casing/coil blocks** | **tested** (slice 12) — all four controllers placed, formed and broken into their own items (26.3 loot); the casings and coils are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for all four controllers |
@@ -2150,7 +2226,7 @@ creative tab is the entry point.
 | **the array's mis-shaped / machineless controls** | **tested** (slice 13) — in game the array missing one top casing corner spends no FE, takes no inputs and runs nothing over 45 ticks with a canning machine in its slot, then forms and batches once completed (parsed `formed yes`); unit-tested (`a_misshaped_or_machineless_array_spends_nothing`) |
 | **the processing array block and its two casing blocks** | **tested** (slice 13) — the controller is placed, formed and broken into its own item (26.3 loot; the placed canning machine spills from slot 4 as the engine spills container slots, deviation 9's shape); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the array |
 | **the electric beacon's shapes** (four registered pyramids: metal layers + pipe centre column over a steel casing base; 34/83/164/285 members) | **tested** (slice 14, `0.1.13` at `11cd443`) — the pure rule generates every registered shape and matches a built shape block-for-block (gold counting as a beacon metal); in game the documented small shape forms (controller readout `formed yes`, shape 0). Unit-tested (`the_beacon_shapes_are_the_jars_pyramid`, `a_complete_beacon_shape_matches_and_a_wrong_block_breaks_it`). Hatch blocks in the casing layer are **not ported** (deviation 35) |
-| **the beacon's potion cycle** (consume potion → glass bottle out; 256 EU/t per effect; effects applied every 80 ticks for `(9 + 2·layers)·20`) | **tested** (slice 14) — in game the applying fill's 32,000 FE spends to 0 with `minecraft:speed` applied to the player in range (read back through `ctl effects`: parsed FE 32000 → 0, slot 1 = `minecraft:glass_bottle x1`, the swiftness potion consumed); unit-tested at the exact per-tick cost too (`a_powered_beacon_consumes_one_potion_and_pays_256_eu_per_effect` — 2,560 FE for one paid tick, the effect landing on the boundary tick — and `the_beacon_refuses_water_and_instant_potions_and_charges_per_effect` — turtle master at 512 EU/t for 200 ticks). The 46-row vanilla potion table is regenerated from the pin's potion registry (`tools/gen_beacon_potions.py --check`); modded potions are **not carried** (deviation 37) |
+| **the beacon's potion cycle** (consume potion → glass bottle out; 256 EU/t per effect; effects applied every 80 ticks for `(9 + 2·layers)·20`) | **tested** (slice 14) — in game the applying fill's 32,000 FE spends to 0 with `minecraft:speed` applied to the player in range (read back through `ctl effects`: parsed FE 32000 → 0, slot 1 = `minecraft:glass_bottle x1`, the swiftness potion consumed); unit-tested at the exact per-tick cost too (`a_powered_beacon_consumes_one_potion_and_pays_256_eu_per_effect` — 2,560 FE for one paid tick, the effect landing on the boundary tick — and `the_beacon_refuses_water_and_instant_potions_and_charges_per_effect` — turtle master at 512 EU/t for 200 ticks). The 46-row vanilla potion table is regenerated from the pin's potion registry (`tools/gen_beacon_potions.py --check`); modded potions are **not carried** (deviation 37) **Superseded at 0.1.31**: the table and its generator are deleted and the family is gated — a potion in the slot is refused whole (deviation 45); the slice-14 applying leg is now the gated-refusal leg (`SELFTEST=beacon` inverts it, `EXIT:1`) |
 | **the beacon's controls** (mis-shaped, beam-blocked, unpowered, out-of-range) | **tested** (slice 14) — in game: missing one metal block spends and takes nothing (`formed no` over 45 ticks at 32,000 FE); a stone in the beam column reads `beam no`, spends nothing and never looks at the potion; unpowered (beam clear, 0 FE) loads the 1,800-tick run upstream's tick order produces but spends, applies and counts down nothing; a player 40 blocks out (range 30) gets nothing across a full application boundary while the beacon keeps paying. Unit-tested (`an_unpowered_beacon_takes_the_potion_but_spends_and_applies_nothing`, `a_blocked_or_unformed_beacon_takes_spends_and_applies_nothing`) |
 | **the electric beacon block** | **tested** (slice 14) — placed, formed and broken into its own item (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the beacon. Its beam renderer, tinted sections, GUI and the fully-netherite advancement trigger are **not ported** (deviation 36) |
 | **the machine chainer's line** (≤64-run scan: relays pass, machines join, first other block ends it, parallel/cyclic chainer fails all) | **tested** (slice 15, `0.1.14` at `11cd443`) — the pure rule scans a built line block-for-block (relays counted, targets named) and fails a bent cycle at the right chainer; in game a stone in the line reads `links 0` with the store held, and the relay in the line reads `links 2, relays 1, targets [72,100,18]`. Unit-tested (`a_chainer_scans_a_straight_line_through_relays_to_a_machine`, `a_chainer_stops_at_the_first_unlinkable_block_and_at_64`, `a_parallel_chainer_and_a_cycle_fail_everything`) |
@@ -2296,20 +2372,23 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
 20. **The waste collectors are ported** (slice 10, `0.1.9`): the bronze/steel/electric twins
     sharing the steel extractor's machine class (`SteamFluidHarvestingMachineBlockEntity`,
     manure out) on slice 6–7's fluid-harvesting framework — see deviation 26 for what is left.
-21. **The composter's generated family covers vanilla compostables only** (the 122 items whose
-    26.3 `minecraft:compostable` component the generator reads). Upstream generates from the
-    whole item registry, so an item another mod makes compostable composts in upstream's
-    machine and does nothing in this one; the pure runtime has no item registry to enumerate.
+21. **The composter's generated family covered vanilla compostables only** (slice 8), as
+    first shipped. **Superseded at 0.1.31 (slice 32, mojangtables gate):** the chance is now
+    resolved per input item at run time (`Host::item_compost_chance`), so any item any
+    loaded pack makes compostable composts here — upstream's registry-wide generation,
+    through the pin's resolved read instead of a shipped 122-row table.
 22. **The composter's model is not directional and has no `active` state** (casing cube, jar
     front and top overlays as thin quads, as the other machines here); upstream's `active`
     front/top variants are carried as textures but not shown.
 23. **No crafting recipes for the composters or the mulch** (see Content); the creative tab is
     the entry point, and the mulch item is a stick-template stand-in without upstream's food
     component (it exists so the manager recipe can take it).
-24. **The brewery's generated family covers vanilla brewing recipes only** (the 279 rows the
-    generator reads from the prepared 26.3 resources). Upstream also generates one recipe per
-    modded (NeoForge) brewing recipe; the pure runtime has no brewing registry to enumerate,
-    so a potion another mod adds to the brewing stand does not brew here.
+24. **The brewery's generated family covered vanilla brewing recipes only** (slice 9), as
+    first shipped. **Superseded at 0.1.31 (slice 32, mojangtables gate):** the rows now read
+    at run time from the brewing recipes in force (`Host::recipes_of_type`), so a brewing
+    file any loaded datapack adds brews here too. A modded brewing *code* recipe with no
+    datapack file still has no file to read — at this pin brewing recipes are files, so the
+    remaining gap is only as wide as that.
 25. **The recipe machines' slots hold a full stack (64), and a stack put above its item's own
     limit carries a `max_stack_size` patch to 64.** Vanilla potions stack to 1, so a
     vanilla-capped slot could never hold the brewery's four-potion input (four potions and a
@@ -2390,7 +2469,9 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     MI-material row (ores → crushed/dust, ingot → dust, the dust chains) do nothing here —
     those items are the parent port's registry, not this package's. The batch sizes are
     upstream's config defaults (8/8/16, coil tiers 16/32, EU 75%); the config file itself
-    is not read.
+    is not read. **Amended at 0.1.31 (slice 32):** the furnace half of this row is closed —
+    smelting recipes now resolve at run time with the game's own ingredient test, tags
+    included, so the three nugget rows run; the macerator half stands (deviation 47).
 33. **The processing array declares its slots, tanks and buffer on the controller, not on
     hatches in the shape** (slice 13): upstream's energy-input (front layer), item/fluid-input
     (top row) and item/fluid-output (bottom row) hatches sit in the flagged casing positions
@@ -2462,13 +2543,11 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     disagree on is the recorded difference, and the tinted sections, renderer and sounds
     are not ported. The redstone control (default ignore), the GUI effects view and the
     fully-netherite advancement trigger are likewise not ported.
-37. **The beacon's potion table covers vanilla potions only** (slice 14): the 46 vanilla
-    potions are regenerated from the pin's own potion registry
-    (`tools/gen_beacon_potions.py`), effects, amplifiers and durations as the game holds
-    them. Upstream reads every effect a stack's `potion_contents` resolves to — a modded
-    potion's custom effects included — so a mod potion this table does not hold is not
-    consumed here, and a loaded run's effects are saved by id, ids the table does not
-    carry being dropped on reload.
+37. **The beacon's potion table covered vanilla potions only** (slice 14), as first
+    shipped. **Superseded at 0.1.31 (slice 32, mojangtables gate):** the table is gone and
+    the family is gated — see deviation 45. The saved-effects half of the original note
+    also changed: saved effect ids now reload through an intern cache instead of being
+    dropped when no shipped table names them.
 38. **The chainer forwards energy only, from a declared transit store** (slice 15):
     upstream has no buffer (a cable insert goes straight through the handler, capped
     per call; extraction only on the output face), no slots or tanks, and its item/fluid
@@ -2780,6 +2859,40 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     slice 23; slice 24 (`0.1.23`) registers it and it carries the same generated
     rows (the shared `RECIPES` table), proved in game on the water filling run.
 
+45. **The beacon's potion family is gated: no shipped table, no runtime read**
+    (slice 32, mojangtables gate): at `11cd443` nothing in `Host` resolves a named
+    potion's effects — `surface.json` offers brew/splash events only,
+    `Host::registry_entry` returns a name without payload, datapack handles read
+    only registries a mod declared, the prepared resources carry no potion files,
+    and the pin's potion effects live in an internal code table. So the 46-row
+    vanilla table (and its generator) is deleted, and a potion in the beacon's
+    input slot is refused whole: not consumed, no glass bottle out, no FE spent,
+    no effect applied, and the info line records `blocked no potion-effects read`
+    (`blocked(no potion-effects read in Host)`). A run loaded before the gate (its
+    effects saved by id) still pays per effect, applies on the 80-tick boundaries
+    and counts down — that half needs no table, only the saved ids, which now
+    reload through an intern cache. Revisit when the pin gains a potion-effects
+    read; the assertion then is slice 14's, unchanged: the applying fill spends
+    to 0 with `minecraft:speed` read back on the player in range.
+46. **The processing array's generated families are deferred; candidate runs
+    re-derive by id** (slice 32): the array's candidate search reads the jar rows
+    (canning) and the manager row (composter) from shipped data and nothing else —
+    a placed brewery runs nothing, and a generated canned/compost row does not run
+    in the array (`blocked(no batch candidate resolution)` for the array's
+    generated half; the single-machine families carry them). Candidate runs
+    anywhere persist their `generated:...` id under the glue's `genRecipe` key and
+    re-derive the row from the game's data each tick; a row a datapack removes
+    mid-run resets the run (`usedEnergy` discarded), as upstream resets a lost
+    recipe. The brewery/smelting caches refresh every 40 resolution reads, so a
+    `/reload` flows in without a restart.
+47. **The macerator table stays shipped, disclosed** (slice 32): `MACERATOR_RECIPES`
+    (13 rows) is MI's own `vanilla_recipes/macerator/` data copied from the MI jar —
+    mod data, not Mojang vanilla data, and not one of the reviewer's five tables.
+    No player's game carries it without MI, so no runtime read can replace it; it
+    ships as-is and is flagged here for the reviewer/orchestrator rather than
+    silently kept or silently gated. Gating it would take the macerator family
+    (steam and electric) down with it, which no review comment has asked for.
+
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
 ## Next slice
@@ -2819,7 +2932,17 @@ another dimension reads `link success` and takes its exact FE share of a
 powered cycle (parsed FE before/after at both ends), while the same
 receiver unlinked stays inert. The hatch replace-swap offhand read is
 carried (slice 31, `0.1.30`, deviation 39's remaining expressible part
-closed; gate `hatchswap-0.1.30/gate.log`). Behind that, the gated parts
+closed; gate `hatchswap-0.1.30/gate.log`). The mojangtables gate is carried (slice 32, `0.1.31`, gate
+`mojangtables-0.1.31/gate.log`): the five embedded vanilla tables are gone from
+the shipped source, four families resolve their rows from the player's game data
+at run time, and the beacon family stands `blocked(no potion-effects read in
+Host)` (deviation 45) — revisit its applying leg the moment the pin gains a
+potion-effects read (the assertion is slice 14's: the applying fill spends to 0
+with `minecraft:speed` read back in range). Behind that, the gated parts of
+shipped families when their gates open, first candidate the lethal coil's
+placer exclusion (deviation 39) as below, then the array's generated-family
+batch resolution (deviation 46: a placed brewery in the array brewing 4 awkward
+potions for exactly 4,000 FE, parsed, is its assertion). Behind that, the gated parts
 of shipped families when their gates open, first candidate the lethal
 coil's placer exclusion (deviation 39): slice 30 proved the placed-by
 surface (`ItemPart::on_block_placed_by` carries the placer), so gate the
@@ -2836,6 +2959,27 @@ extraction, Curios shoulders slot and fuel crafting remainder (deviation
 enchantment-module surcharge and kill advancement (deviation 39).
 
 ## Changelog
+
+- **0.1.31 (slice 32, pin `11cd443`)**: the mojangtables gate (PR #1930 item 4).
+  Gate first (`mojangtables-0.1.31/gate.log`): the five embedded vanilla 26.3
+  tables (canning 86 rows, compost 122, brewery 279, furnace 67, beacon potions
+  46) leave the shipped `src/runtime.rs`; four families resolve from the player's
+  game data at run time (canned food and buckets from food components and fluid
+  bucket reads, compost from resolved composting chances, brewery from the
+  `minecraft:brewing` recipes in force, furnace from the typed smelting recipes
+  in force — tag rows included), and the beacon family is gated
+  `blocked(no potion-effects read in Host)`: a potion in its slot is refused
+  whole (not consumed, nothing spent or applied, readout records the refusal)
+  while a previously loaded run still counts down. The five generator scripts
+  are deleted with the tables; the macerator table stays as disclosed MI data
+  (deviation 47) and the array's generated families are deferred (deviation 46).
+  Proved in game: each migrated family's sampled run parses identical to its
+  table-driven values with wrong-input controls inert, the beacon refuses
+  exactly as recorded, and `SELFTEST=beacon` inverts (`EXIT:1`); the hatch-swap,
+  offhand-link, tesla-upgrade, crystallized, manure, distilled, honey,
+  steel-canning and canned legs stay green in the same run. Entry surgery for
+  the orchestrator: drop the pre-fix versions (0.1.24–0.1.30) on PR #1930 and
+  keep this fixed version above the published 0.1.2.
 
 - **0.1.30 (slice 31, pin `11cd443`)**: the tesla hatch replace-swap.
   Gate first (`hatchswap-0.1.30/gate.log`): the jar's tryReplaceHatch
@@ -3310,6 +3454,37 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.31 (the mojangtables gate, pin `11cd443`)
+
+Adopted-and-reverified finish (provider-outage respawn, 2026-12-14): the gate, the
+runtime migration, the launcher build and both e2e legs are the predecessor's
+artifacts on disk; the light ladder steps below were re-run fresh (forwarded,
+`BUILD_LOCAL` unset) against the unchanged tree and rebuilt the identical package
+bytes, so the adopted launcher/e2e legs ran this exact sha256.
+
+| Step | Command | Result |
+|---|---|---|
+| gate (first) | five-table inventory + per-family SDK runtime-read greps at `11cd443` (`mojangtables-0.1.31/gate.log`) | canning, compost, brewery and furnace **expressible** (`item_default_component`/`item_crafting_remainder`/`fluid_bucket`, `item_compost_chance`, `recipes_of_type("minecraft:brewing")` json snapshots, `recipes_of_type("minecraft:smelting")` typed); beacon **blocked(no potion-effects read in Host)** — gated refusal (deviations 45–47) |
+| the slice's tests (RED) | `cargo test --offline` through forwarded slots with the candidate-rule tests (predecessor) | exit 101 iterations: 233 passed / 4 failed (`mojangtables-0.1.31/sdk-test3.log`), then 236 passed / 1 failed (`sdk-test4.log`) |
+| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset), fresh on respawn | **237 passed**, 0 failed (`sdk-test-fresh.log`; predecessor `sdk-test.log` the same) |
+| lints + format | `cargo clippy --all-targets --offline -- -D warnings` and `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset), fresh on respawn | clippy exit 0, 0 warnings (`sdk-clippy-fresh.log`); fmt-check exit 0 (`sdk-fmt-fresh.log`) |
+| generators + shipped-source grep | the five Mojang-table generators are deleted with the tables; remaining `tools/gen_casing.py --check`; grep of shipped `src/` for the five table names | gen_casing exit 0, 8 textures match (`sdk-generators-fresh.log`); grep **0 hits** (`shipped-src-grep-fresh.log`, predecessor `shipped-src-grep.log` the same; only the disclosed macerator table and jar/manager rows remain) |
+| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice, fresh on respawn | **477,804 B**, SHA-256 `55c0ca8a46d5a9722ee84ccce226489526e319cb8a5620212e81ab73f2163c07`, `LADDER:builds-identical` (`sdk-build-fresh.log`; predecessor `sdk-build.log` identical bytes) |
+| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, fresh on respawn) | exit 0: `extended_industrialization 0.1.31 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 477,804 bytes at the sha256 above; `11cd443  made for` (`sdk-check-fits-fresh.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` (fresh) | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect-fresh.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` (fresh) | **1/1 package(s) verified**, exit 0 (`sdk-verify-package-fresh.log`; it cites the pre-existing top-level `sdk-test.log` 76-count by its exact-path preference — the fresh 237-count run is `sdk-test-fresh.log`) |
+| launcher build | forwarded first: `ports/tools/launcher-game.sh build extended_industrialization` failed EXIT:10 on the remote (ALSA/libudev dev files absent, `launcher-build-forwarded.log`); scoped-local slot for that exact step only | exit 0, `native-11cd443-ee3a8bddd1bc` (`launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` (scoped-local slot with the launcher env's `GAME`/`CTL` paths, as in 0.1.3–0.1.30; the package line in the log pins the sha256 above) — predecessor leg, adopted after the fresh rebuild reproduced the identical bytes | **PASS** + `EXIT:0` (`e2e-0.1.31-default.log`); migrated families parse identical to their table values (canned: 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE; compost: 4 pumpkin pies -> 2 bone meal; brewery: 4 water bottles + 1 nether wart + 1 mB essence -> 4 awkward potions, active `generated:brewing|minecraft:brewing/potion_water_nether_wart`; furnace: generated smelting batches exact) with wrong-input/steam-less controls inert, the beacon refuses parsed exact (FE 32000 intact, swiftness kept, `blocked no potion-effects read`), and the hatch-swap, offhand-link, tesla-upgrade, crystallized, manure, distilled, honey, steel-canning and canned legs stay green in the same run |
+| counterfactual | `SELFTEST=beacon tools/e2e.sh` (scoped-local slot, as above) — predecessor leg, adopted | `FAIL: SELFTEST: the gated refusal recorded itself with FE intact and the potion refused, so the assertion is alive` + `EXIT:1` (`e2e-0.1.31-selftest-beacon.log`) |
+
+Red legs kept (harness defects, the port green throughout in the final run):
+`e2e-0.1.31-default-redprefix.log`, `e2e-0.1.31-default-redbrewery.log` (the harness
+brewery id string: the expected active recipe is
+`minecraft:brewing/potion_water_nether_wart`, matching the runtime-resolved recipe
+id) and `e2e-0.1.31-default-redlethal.log`, each FAIL + `EXIT:1`. The in-game legs
+are `--headless`; no screenshot exists and every claim is a parsed `ctl`/`info`
+readout.
 
 ### Ladder — 0.1.15 (the tesla family, pin `11cd443`)
 

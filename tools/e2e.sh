@@ -171,7 +171,7 @@
 # with the applying fill parsed 32000 -> 0. Controls: a missing metal block (no
 # shape), a stone over the beam (no beam), no FE at all (the potion is taken upstream's
 # way but nothing is spent, applied or counted down), and a player 40 blocks out (the
-# beacon pays and applies to nobody). SELFTEST=beacon flips the applied-effect assertion.
+# beacon pays and applies to nobody). SELFTEST=beacon flips the gated-refusal assertion (mojangtables gate).
 #
 # Machine chainer (slice 15): a straight-line link to 64 blocks — relays pass
 # through with no inventory, machines join the chain, the first other block ends
@@ -820,7 +820,7 @@ ctl wait 6
 line=$(info "$CANX" "$Y" "$Z")
 echo "  canned-food run started: $line"
 case "$line" in
-    *"active extended_industrialization:canning_machine/generated/canned_food/minecraft/apple"*) ;;
+    *"active generated:canned_food|minecraft:apple"*) ;;
     *) fail "the generated canned-food recipe did not start: $line" ;;
 esac
 [ "$(slot_of "$line" 0)" = empty ] \
@@ -886,7 +886,7 @@ ctl wait 6
 line=$(info "$CRYX" "$Y" "$Z")
 echo "  crystallized-honey run started: $line"
 case "$line" in
-    *"active extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey"*) ;;
+    *"active generated:canned_food|extended_industrialization:crystallized_honey"*) ;;
     *) fail "the generated crystallized-honey recipe did not start: $line" ;;
 esac
 [ "$(slot_of "$line" 0)" = empty ] \
@@ -2247,7 +2247,7 @@ ctl wait 6
 line=$(info "$ELB" 100 "$BRZ")
 echo "  brewery started: $line"
 case "$line" in
-    *"active extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"*) ;;
+    *"active generated:brewing|minecraft:brewing/potion_water_nether_wart"*) ;;
     *) fail "the water + nether wart brewing recipe did not start: $line" ;;
 esac
 [ "$(essence_in_of "$line")" = 9 ] \
@@ -2973,7 +2973,7 @@ echo "  processing array after the product was taken out: $line"
 [ "$(slot_of "$line" 2)" = empty ] || fail "the filled bottle did not leave through the container: $line"
 echo "  the filled bottle left through the container capability"
 
-echo "== the electric beacon: the documented pyramid forms, and one cycle's FE applies its potion =="
+echo "== the electric beacon: the documented pyramid forms, and its potion is refused at the gate =="
 # The smallest registered shape (one metal layer): a 5x5 steel-casing base at y=102, a
 # 3x3 beacon-metal layer at y=103 with pipe casing at its centre, the controller on top
 # at y=104. The shape is centred and square, so it reads the same from any facing.
@@ -3054,9 +3054,10 @@ ctl wait 8
 line=$(info "$EBX" "$EBY" "$EBZ")
 echo "  unblocked beacon: $line"
 [ "$(beacon_beam_of "$line")" = yes ] || fail "the unblocked beacon's beam did not read clear: $line"
-# The unpowered control: beam clear, shape formed, buffer empty. Upstream takes the
-# potion before asking for EU, so the run loads (1800 ticks) but nothing is spent,
-# applied or counted down.
+# The unpowered control: beam clear, shape formed, buffer empty, swiftness in
+# slot 0. The mojangtables gate: no runtime read at this pin resolves a named
+# potion's effects, so the potion is refused whole - no run loads, nothing is
+# spent, applied or counted down, and the readout says so.
 say "extended_industrialization energy 0 $EBX $EBY $EBZ"
 REPLY=$(wait_chat "Energy set to 0 FE.")
 echo "  energy: $REPLY"
@@ -3064,105 +3065,81 @@ ctl wait 45
 line=$(info "$EBX" "$EBY" "$EBZ")
 echo "  unpowered beacon after 45 ticks: $line"
 [ "$(energy_of "$line")" = 0 ] || fail "the unpowered beacon spent FE: $line"
-[ "$(beacon_remaining_of "$line")" = "$(beacon_total_of "$line")" ] \
-    || fail "the unpowered beacon's run counted down: $line"
-[ -n "$(beacon_total_of "$line")" ] && [ "$(beacon_total_of "$line")" != 0 ] \
-    || fail "the unpowered beacon never loaded the potion run: $line"
+[ "$(beacon_remaining_of "$line")" = 0 ] \
+    || fail "the gated beacon loaded a run it cannot resolve: $line"
+case "$line" in
+    *"blocked no potion-effects read"*) ;;
+    *) fail "the gated beacon did not record its refusal: $line" ;;
+esac
+case "$(slot_of "$line" 0)" in
+    *swiftness*) ;;
+    *) fail "the gated beacon took the potion it refuses: $line" ;;
+esac
+[ "$(slot_of "$line" 1)" = empty ] || fail "the gated beacon ran a potion: $line"
 EFF=$(ctl effects)
 echo "  player effects (unpowered): $EFF"
 case "$EFF" in
     *speed*) fail "the unpowered beacon applied speed to the player: $EFF" ;;
 esac
-echo "  the unpowered control spent and applied nothing"
-# The powered run: the effect lands only on an 80-tick boundary the beacon pays for,
-# and one LV buffer holds just 12 paid ticks at 256 EU/t, so keep the buffer filled
-# until an application boundary is paid (then stop topping up and let that fill spend
-# to 0). Two red legs measured why the one-top-at-a-time form cannot be the harness:
-# a fixed-period top-up phase-locked off the boundary and a t=-stepped one missed it
-# under command latency (`e2e-0.1.13-default-red-phase{,2}.log`, remaining 1760/1800).
-EB_DONE=0
-EFF=
-EB_FILL=0
-for _ in $(seq 1 60); do
-    line=$(info "$EBX" "$EBY" "$EBZ")
-    if [ "$(energy_of "$line")" = 0 ]; then
-        say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
-        REPLY=$(wait_chat "Energy set to 32000 FE.")
-        EB_FILL=32000
-    fi
-    ctl wait 4
-    EFF=$(ctl effects)
-    case "$EFF" in
-        *speed*) EB_DONE=1; break ;;
-    esac
-done
-# Let the applying fill spend out: no more top-ups, the buffer drains 2560 a paid tick.
-for _ in $(seq 1 25); do
-    line=$(info "$EBX" "$EBY" "$EBZ")
-    [ "$(energy_of "$line")" = 0 ] && break
-    ctl wait 4
-done
+echo "  the unpowered control refused the potion and spent and applied nothing"
+# The powered gated run: a full buffer, 45 ticks, and the refusal is exact - FE
+# intact, potion in place, no bottle out, no effect applied, refusal recorded.
+say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 32000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$EBX" "$EBY" "$EBZ")
 EFF=$(ctl effects)
-echo "  after the powered run: $line"
+echo "  powered gated beacon after 45 ticks: $line"
 echo "  player effects: $EFF"
+EB_DONE=0
+case "$line" in
+    *"blocked no potion-effects read"*)
+        if [ "$(energy_of "$line")" = 32000 ] \
+            && [ "$(slot_of "$line" 1)" = empty ]; then
+            case "$EFF" in
+                *speed*) ;;
+                *) EB_DONE=1 ;;
+            esac
+        fi
+        ;;
+esac
+case "$(slot_of "$line" 0)" in
+    *swiftness*) ;;
+    *) EB_DONE=0 ;;
+esac
 if [ "$SELFTEST" = beacon ]; then
     [ "$EB_DONE" = 0 ] \
-        || fail "SELFTEST: the beacon applied minecraft:speed to the player and its fill spent to 0, so the assertion is alive"
+        || fail "SELFTEST: the gated refusal recorded itself with FE intact and the potion refused, so the assertion is alive"
 fi
-[ "$EB_DONE" = 1 ] || fail "the beacon applied no effect to the player in range: $line"
-[ "$EB_FILL" = 32000 ] || fail "the applying run never filled the buffer: $line"
-[ "$(energy_of "$line")" = 0 ] \
-    || fail "the applying fill did not spend to 0: $line"
-[ "$(slot_of "$line" 0)" = empty ] || fail "the potion was not consumed: $line"
-[ "$(slot_of "$line" 1)" = "minecraft:glass_bottle x1" ] \
-    || fail "the emptied bottle did not come back out: $line"
-case "$EFF" in
-    *speed*) ;;
-    *) fail "the player's effects do not name speed: $EFF" ;;
-esac
-echo "  the applying fill spent to 0 and minecraft:speed read back on the player (parsed FE 32000 -> 0, slot 1 = minecraft:glass_bottle x1)"
-# The out-of-range control: 40 blocks east is past the 30-block range. The beacon keeps
-# paying across a full application boundary and applies to nobody. First the applied
-# effect must actually be gone (a bare clear left it ageing in the 0.1.13 red leg:
-# duration 212 -> 145 across the out-of-range run, `e2e-0.1.13-default-red-residual.log`).
-ctl effect clear >/dev/null
-ctl wait 4
-for _ in $(seq 1 30); do
-    EFF=$(ctl effects)
-    case "$EFF" in
-        *speed*) ctl effect clear >/dev/null; ctl wait 10 ;;
-        *) break ;;
-    esac
-done
-EFF=$(ctl effects)
-echo "  player effects before the out-of-range run: $EFF"
-case "$EFF" in
-    *speed*) fail "the applied speed never cleared before the out-of-range control: $EFF" ;;
-esac
+[ "$EB_DONE" = 1 ] || fail "the gated beacon did not refuse the potion exactly (FE intact, potion in place, no bottle, no effect, refusal recorded): $line"
+echo "  the gated refusal parsed exact: FE 32000 intact, slot 0 = swiftness kept, slot 1 empty, no speed on the player, blocked no potion-effects read"
+# The out-of-range control: 40 blocks east is past the 30-block range. The gate
+# is not range-related: the same refusal, parsed, applies to nobody.
 ctl command "fill 94 100 10 102 100 18 minecraft:stone" >/dev/null
-# The vanilla console tp, not `ctl tp`: slice 11 measured `ctl tp` leaving the player
-# at the previous site when the destination chunk had unloaded (the 0.1.13 red leg
-# `e2e-0.1.13-default-red-tp.log` re-applied speed to a player `ctl tp` never moved).
 ctl command "tp @s 98.5 101 14.5" >/dev/null
 ctl wait 8
 PX=$(ctl state | jq -r '.player.position[0] // 0')
 echo "  player x after the out-of-range tp: $PX"
 awk -v x="$PX" 'BEGIN { exit !(x > 90) }' \
     || fail "the player is not out of the beacon's range after the tp (x=$PX)"
-for _ in 1 2 3 4 5 6; do
-    say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
-    REPLY=$(wait_chat "Energy set to 32000 FE.")
-    ctl wait 15
-done
+say "extended_industrialization energy 32000 $EBX $EBY $EBZ"
+REPLY=$(wait_chat "Energy set to 32000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
 line=$(info "$EBX" "$EBY" "$EBZ")
 echo "  beacon after the out-of-range run: $line"
 EFF=$(ctl effects)
 echo "  player effects (out of range): $EFF"
 case "$EFF" in
-    *speed*) fail "the beacon applied speed to a player 40 blocks out: $EFF" ;;
+    *speed*) fail "the gated beacon applied speed to a player 40 blocks out: $EFF" ;;
 esac
-[ "$(energy_of "$line")" = 0 ] || fail "the beacon did not keep paying with the player out of range: $line"
-echo "  the out-of-range control paid across a boundary and applied nothing"
+case "$line" in
+    *"blocked no potion-effects read"*) ;;
+    *) fail "the out-of-range gated beacon did not record its refusal: $line" ;;
+esac
+[ "$(energy_of "$line")" = 32000 ] || fail "the out-of-range gated beacon spent FE: $line"
+echo "  the out-of-range control refused the same way and applied nothing"
 put_slot "$EBX" "$EBY" "$EBZ" 1 minecraft:air
 ctl wait 6
 line=$(info "$EBX" "$EBY" "$EBZ")
@@ -5160,4 +5137,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon loaded its potion run but spent, applied and counted down nothing, and the applying fill spent 32000 FE to 0 applying minecraft:speed to the player in range (the emptied bottle leaving through the container) while a player 40 blocks out got nothing, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed, and the hatch replace-swap swapped a copper-linked LV hatch to MV by hand with the electrum-selected calibrator in the offhand (link success to the electrum tower at 12345 FE carried exact on the MV tier) while an unlinked LV hatch swapped empty-offhand to MV at no_link with 6789 FE carried exact and inert under one powered electrum cycle as the swapped hatch took its exact 61440 FE share"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon refused its potion at the mojangtables gate (no potion-effects read at this pin: FE intact, potion kept, nothing applied, refusal recorded) and a powered beacon 40 blocks out refused it the same way, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed, and the hatch replace-swap swapped a copper-linked LV hatch to MV by hand with the electrum-selected calibrator in the offhand (link success to the electrum tower at 12345 FE carried exact on the MV tier) while an unlinked LV hatch swapped empty-offhand to MV at no_link with 6789 FE carried exact and inert under one powered electrum cycle as the swapped hatch took its exact 61440 FE share"

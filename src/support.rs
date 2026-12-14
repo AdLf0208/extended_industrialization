@@ -7,6 +7,8 @@
 //! input-only and an output-only tank, an insert-only buffer), that the state and the tanks
 //! written to the saved compound read back, and the chunk of the info line that names a slot.
 use std::array;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mod_api::{
     self, ActiveEffect, ArmorHurtEvent, AttributeModifier, AttributeOperation, BlockClick,
@@ -16,46 +18,50 @@ use mod_api::{
     ComponentTypesEvent, Compound, Direction, ENERGY, EnchantedBlockLootEvent, EnergyHandler,
     EquipmentSlot, EquipmentSlotGroup, FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack,
     GetEnchantmentLevelEvent, Hand, Host, HostBlockStates, HostSide, HostTransaction,
-    HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier, InteractionResult, InventoryTickEvent,
-    ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace,
-    ItemResource, ItemStack, LevelHost, LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks,
-    OnBlockPlacedByEvent, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
-    Text, TooltipEvent, Transaction, UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
+    HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier, Ingredient, InteractionResult,
+    InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey,
+    ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost, LevelSide, ModContainer,
+    ModEnergyBuffer, ModFluidTanks, OnBlockPlacedByEvent, PlayerBreakSpeedEvent,
+    PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction, UseItemEvent,
+    UseItemOnEvent, UseOnEvent, WorldFluid,
 };
 
 use crate::runtime::{
     ARRAY_MACHINE_ID, ArrayFamily, ArrayMachine, ArraySaved, BATCH_STEAM_TANK_MB, BEACON_BUFFER_FE,
-    BEACON_ID, BEACON_POTIONS, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchMachine, BatchSaved,
-    BatchTier, Beacon, BeaconPorts, BeaconSaved, Boiler, BoilerPorts, BoilerSpec, BoilerTier,
-    Brewery, BrewerySaved, BreweryTier, CANNED_FOOD_ID, CANNED_NUTRITION,
-    CANNED_SATURATION_MODIFIER, CAPACITY_FE, CHAINER_BUFFER_FE, CHAINER_ID,
-    CHAINER_MAX_TRANSFER_FE, CHEST_ID, CHEST_SLOTS, COMPOSTED_MANURE, Calcification, Canning,
-    CellInSlot, CellSpec, Chainer, ChainerLinks, ChainerPorts, ChainerSaved, ChainerTarget,
-    ChestConfig, ChestMode, ChestSaved, Composter, ComposterSaved, ComposterTier,
-    EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU,
-    FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer, FarmerHarvest, FarmerHarvestKind, FarmerPorts,
-    FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS, INPUT_TANK, ItemSpec, LETHAL_DAMAGE,
-    LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID, LETHAL_RANGE, LETHAL_TESLA_COIL_ID,
-    LETHAL_TICK_COST_FE, LethalCoil, MACHINE_ID, MANURE, OUTPUT_TANK, PANELS, POTION_CONTENTS,
-    Panel, PanelSpec, PanelTier, Ports, ROBOT_FEEDER_ID, SLOTS, STACK_SIZE, STEAM,
-    STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_CANNING_ID, STEEL_CANNING_IN_TANK,
-    STEEL_CANNING_OUT_TANK, STEEL_CANNING_STEAM_CAPACITY_MB, STEEL_CANNING_STEAM_TANK,
-    STEEL_CANNING_TANK_CAPACITIES, STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT,
-    SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw, SteamExtractor, SteamExtractorPorts,
-    SteamWasteCollector, SteamWastePorts, SteelCanning, SteelCanningSaved, SuitAbility, Sun,
-    TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID, TESLA_COIL_ID, TESLA_COIL_RANGE,
-    TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS, TESLA_INTERDIMENSIONAL_UPGRADE_ID,
-    TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE,
-    TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget, TeslaPorts, TeslaReceiverState,
-    TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode, ToolSpec, TransformerConfig,
-    TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier, Water, Weather,
-    array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id, beacon_formed_shape,
-    beacon_potion, beacon_range, boiler, brewery_recipe_id, chainer_scan, chest_extractable_slots,
-    chest_face_offset, composter_recipe_id, farmer_can_plant, farmer_harvestable, farmer_plantable,
-    farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id, hive_pos, panel, recipe,
-    steam_break_speed, stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check,
-    tesla_coil, tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
+    BEACON_ID, BEEHIVE_IDS, BLAZING_ESSENCE, BOILERS, BatchCandidate, BatchKind, BatchMachine,
+    BatchSaved, BatchTier, Beacon, BeaconPorts, BeaconSaved, Boiler, BoilerPorts, BoilerSpec,
+    BoilerTier, Brewery, BreweryCandidate, BrewerySaved, BreweryTier, CANNED_FOOD_BLACKLIST,
+    CANNED_FOOD_ID, CANNED_NUTRITION, CANNED_SATURATION_MODIFIER, CAPACITY_FE, CHAINER_BUFFER_FE,
+    CHAINER_ID, CHAINER_MAX_TRANSFER_FE, CHEST_ID, CHEST_SLOTS, COMPOSTED_MANURE, Calcification,
+    Canning, CanningCandidate, CellInSlot, CellSpec, Chainer, ChainerLinks, ChainerPorts,
+    ChainerSaved, ChainerTarget, ChestConfig, ChestMode, ChestSaved, CompostCandidate, Composter,
+    ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB,
+    Extractor, ExtractorPorts, FE_PER_EU, FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer,
+    FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS,
+    INPUT_TANK, ItemSpec, LETHAL_DAMAGE, LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID,
+    LETHAL_RANGE, LETHAL_TESLA_COIL_ID, LETHAL_TICK_COST_FE, LethalCoil, MACHINE_ID, MANURE,
+    OUTPUT_TANK, OwnedSpec, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
+    ROBOT_FEEDER_ID, SLOTS, SMELTING_EU, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER,
+    STEEL_CANNING_ID, STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK,
+    STEEL_CANNING_STEAM_CAPACITY_MB, STEEL_CANNING_STEAM_TANK, STEEL_CANNING_TANK_CAPACITIES,
+    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status,
+    SteamChainsaw, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts,
+    SteelCanning, SteelCanningSaved, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID,
+    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS,
+    TESLA_INTERDIMENSIONAL_UPGRADE_ID, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS,
+    TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget,
+    TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode,
+    ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier,
+    Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id,
+    beacon_formed_shape, beacon_range, boiler, brewing_candidate_id, bucket_empty_candidate_id,
+    bucket_fill_candidate_id, bucket_fluid_candidate, canned_candidate_id, canned_tin_count,
+    chainer_scan, chest_extractable_slots, chest_face_offset, compost_candidate_amount,
+    compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
+    farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id,
+    generated_candidate_suffix, hive_pos, panel, recipe, smelting_candidate_id, steam_break_speed,
+    stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil,
+    tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
     tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
     tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts,
     tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments,
@@ -676,9 +682,17 @@ impl BlockEntityPart for Machine {
         if !slots_ready {
             fields.data = vec![SLOTS_READY];
         }
-        let before = state(&fields.nbt);
+        let mut before = state(&fields.nbt);
+        if let Some(id) = be_generated_id(&fields.nbt) {
+            before.restore_generated(
+                id,
+                be_long(&fields.nbt, "usedEnergy"),
+                be_long(&fields.nbt, "recipeEnergy"),
+                be_long(&fields.nbt, "recipeMaxEu"),
+            );
+        }
         let before_tanks = read_tanks(&fields.nbt);
-        let mut after = before;
+        let mut after = before.clone();
         let tanks = {
             let base: &dyn Host = host;
             let mut ports = PortsView {
@@ -691,6 +705,7 @@ impl BlockEntityPart for Machine {
         };
         if after != before || tanks != before_tanks {
             store(&mut fields.nbt, &after);
+            set_generated_id(&mut fields.nbt, after.active_generated.as_deref());
             write_tanks(&mut fields.nbt, &tanks);
         } else if slots_ready {
             // Nothing ran and nothing moved, and the slots are already there: no chunk dirty and
@@ -1704,9 +1719,18 @@ impl BlockEntityPart for SteelCanningPart {
         if !slots_ready {
             fields.data = vec![SLOTS_READY];
         }
-        let before = steel_canning_state(&fields.nbt);
+        let mut before = steel_canning_state(&fields.nbt);
+        if let Some(id) = be_generated_id(&fields.nbt) {
+            before.restore_generated(
+                id,
+                be_long(&fields.nbt, "usedEnergy"),
+                be_long(&fields.nbt, "recipeEnergy"),
+                be_long(&fields.nbt, "recipeMaxEu"),
+            );
+        }
+
         let before_tanks = read_tanks_n(&fields.nbt, STEEL_CANNING_TANK_CAPACITIES);
-        let mut after = before;
+        let mut after = before.clone();
         let tanks = {
             let base: &dyn Host = host;
             let mut view = RecipeView {
@@ -1714,6 +1738,7 @@ impl BlockEntityPart for SteelCanningPart {
                 items: &mut fields.items,
                 tanks: before_tanks.clone(),
                 capacities: STEEL_CANNING_TANK_CAPACITIES,
+                family: ViewFamily::SteelCanning,
                 input_slots: INPUT_SLOTS,
                 slots: SLOTS,
             };
@@ -1722,6 +1747,7 @@ impl BlockEntityPart for SteelCanningPart {
         };
         if after != before || tanks != before_tanks {
             store_steel_canning(&mut fields.nbt, &after);
+            set_generated_id(&mut fields.nbt, after.active_generated.as_deref());
             write_tanks_n(&mut fields.nbt, &tanks, STEEL_CANNING_TANK_CAPACITIES);
         } else if slots_ready {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -1754,7 +1780,8 @@ fn steel_canning_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) ->
         .level(host)
         .and_then(|level| level.game_time(host))
         .unwrap_or(0);
-    let active = status.active.unwrap_or("none");
+    let generated = be_generated_id(&nbt);
+    let active = status.active.or(generated.as_deref()).unwrap_or("none");
     let tank = |index: usize| match (
         tanks.get(index).and_then(|held| held.fluid.as_deref()),
         tanks.get(index).map_or(0, |held| held.amount),
@@ -1874,6 +1901,7 @@ struct RecipeView<'a> {
     capacities: &'static [i32],
     input_slots: usize,
     slots: usize,
+    family: ViewFamily,
 }
 
 impl RecipeView<'_> {
@@ -2028,6 +2056,551 @@ impl Ports for RecipeView<'_> {
         }
         amount - fits
     }
+
+    fn count_named(&self, item: &str, potion: Option<&str>) -> u32 {
+        (0..self.input_slots)
+            .filter_map(|index| self.slot(index))
+            .filter(|stack| is_named(self.host, stack, item, potion))
+            .map(ItemStack::count)
+            .sum()
+    }
+
+    fn take_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+        let host = self.host;
+        let mut left = amount;
+        let mut taken = 0;
+        for index in 0..self.input_slots {
+            if left == 0 {
+                break;
+            }
+            let Some(stack) = self.items.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            if !is_named(host, stack, item, potion) {
+                continue;
+            }
+            let held = stack.count();
+            let moved = held.min(left);
+            left -= moved;
+            taken += moved;
+            let remaining = held - moved;
+            self.items[index] = if remaining == 0 {
+                ItemStack::new(stack.item(), 0)
+            } else {
+                let mut kept = stack.clone();
+                let _ = kept.set_count(remaining);
+                Some(kept)
+            };
+        }
+        taken
+    }
+
+    fn room_named(&self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+        let mut room = 0;
+        for index in self.input_slots..self.slots {
+            match self.slot(index) {
+                Some(stack) if is_named(self.host, stack, item, potion) => {
+                    room += STACK_SIZE.saturating_sub(stack.count());
+                }
+                Some(_) => {}
+                None => room += STACK_SIZE,
+            }
+        }
+        room.min(amount)
+    }
+
+    fn put_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+        let host = self.host;
+        let Some(unit) = stack_of_named(host, item, potion, 1) else {
+            return amount;
+        };
+        let mut left = amount;
+        for index in self.input_slots..self.slots {
+            if left == 0 {
+                break;
+            }
+            match self.items.get_mut(index).and_then(Option::as_mut) {
+                Some(stack) if is_named(host, stack, item, potion) => {
+                    let held = stack.count();
+                    let fits = STACK_SIZE.saturating_sub(held).min(left);
+                    if fits > 0
+                        && let Ok(()) = stack.grow(fits)
+                    {
+                        left -= fits;
+                        widen_for_named(host, stack, item);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let fits = STACK_SIZE.min(left);
+                    let mut stack = unit.clone();
+                    if stack.set_count(fits).is_ok() {
+                        widen_for_named(host, &mut stack, item);
+                        self.items[index] = Some(stack);
+                        left -= fits;
+                    }
+                }
+            }
+        }
+        left
+    }
+
+    fn generated_canning(&self) -> Option<CanningCandidate> {
+        match self.family {
+            ViewFamily::SteelCanning => {
+                let in_fluid = self
+                    .tanks
+                    .get(STEEL_CANNING_IN_TANK)
+                    .and_then(|tank| tank.fluid.as_deref().map(|fluid| (fluid, tank.amount)));
+                resolve_canning(self.host, self.items, self.input_slots, in_fluid)
+            }
+            _ => None,
+        }
+    }
+
+    fn generated_canning_by_id(&self, id: &str) -> Option<CanningCandidate> {
+        match self.family {
+            ViewFamily::SteelCanning => canning_candidate_by_id(self.host, id),
+            _ => None,
+        }
+    }
+
+    fn generated_compost(&self) -> Option<CompostCandidate> {
+        match self.family {
+            ViewFamily::Composter(_) => resolve_compost(self.host, self.items, self.input_slots),
+            _ => None,
+        }
+    }
+
+    fn generated_compost_by_id(&self, id: &str) -> Option<CompostCandidate> {
+        match self.family {
+            ViewFamily::Composter(_) => compost_candidate_by_id(self.host, id),
+            _ => None,
+        }
+    }
+
+    fn generated_brewery(&self) -> Option<BreweryCandidate> {
+        match self.family {
+            ViewFamily::Brewery(_) => resolve_brewery(self.host, self.items, self.input_slots),
+            _ => None,
+        }
+    }
+
+    fn generated_brewery_by_id(&self, id: &str) -> Option<BreweryCandidate> {
+        match self.family {
+            ViewFamily::Brewery(_) => brewery_candidate_by_id(self.host, id),
+            _ => None,
+        }
+    }
+
+    fn generated_batch(&self) -> Option<BatchCandidate> {
+        match self.family {
+            ViewFamily::Batch(BatchKind::Furnace) => {
+                resolve_batch(self.host, self.items, self.input_slots)
+            }
+            _ => None,
+        }
+    }
+
+    fn generated_batch_by_id(&self, id: &str) -> Option<BatchCandidate> {
+        match self.family {
+            ViewFamily::Batch(BatchKind::Furnace) => batch_candidate_by_id(self.host, id),
+            _ => None,
+        }
+    }
+}
+
+/// Widens a stack a named candidate just put above its item's own stack limit, as
+/// [`widen_for_slot`] does for a static spec.
+fn widen_for_named(host: &dyn Host, stack: &mut ItemStack, item: &str) {
+    if stack.count() > stack_size(host, item) {
+        let mut patch = Compound::new();
+        patch.insert("minecraft:max_stack_size".into(), Tag::Int(64));
+        let _ = stack.apply_components(&patch);
+    }
+}
+
+/// Which recipe machine a [`RecipeView`] serves, for resolving its generated rows from
+/// the game's data at run time (the mojangtables gate). The processing array defers
+/// its generated families: it resolves nothing here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewFamily {
+    SteelCanning,
+    Composter(ComposterTier),
+    Brewery(BreweryTier),
+    Batch(BatchKind),
+    Array,
+}
+
+/// How many resolution reads pass before the cached recipe tables refresh (the
+/// actuallyadditions precedent): a datapack change or `/reload` flows in within that
+/// many machine reads instead of never.
+const RECIPE_CACHE_READS: u64 = 40;
+static RECIPE_READS: AtomicU64 = AtomicU64::new(0);
+
+/// The nutrition of an item key's `minecraft:food` component, resolved by the game
+/// (`Item.components().get` through the host), `None` for a non-food.
+fn food_nutrition(host: &dyn Host, key: ItemKey) -> Option<i32> {
+    let Tag::Compound(food) = host.item_default_component(key, "minecraft:food")? else {
+        return None;
+    };
+    tag_int(food.get(&"nutrition".into())?)
+}
+
+/// The canned-food candidate for one food stack, derived from its food component:
+/// tin cans x `ceil(nutrition/2)` + the food -> that many canned food plus its
+/// remainder. The jar blacklist (EI's own tag data) names no candidate.
+fn canned_candidate_for(host: &dyn Host, stack: &ItemStack) -> Option<CanningCandidate> {
+    let food = stack.item().id(host);
+    if CANNED_FOOD_BLACKLIST.contains(&food.as_str()) {
+        return None;
+    }
+    let tin = canned_tin_count(food_nutrition(host, stack.item())?)?;
+    let mut item_outputs = vec![(OwnedSpec::plain(CANNED_FOOD_ID), tin)];
+    if let Some(remainder) = remainder_id(host, stack) {
+        item_outputs.push((OwnedSpec::plain(&remainder), 1));
+    }
+    Some(CanningCandidate {
+        id: canned_candidate_id(&food),
+        eu: 2,
+        duration: 100,
+        item_inputs: vec![
+            (OwnedSpec::plain(TIN_CAN_ID), tin),
+            (OwnedSpec::plain(&food), 1),
+        ],
+        fluid_inputs: Vec::new(),
+        item_outputs,
+        fluid_outputs: Vec::new(),
+    })
+}
+
+/// The bucket-filling candidate for `fluid`: the bucket item the game names for it
+/// (`Fluid.getBucket`) in, the fluid's remainder (the empty bucket) out of the input
+/// side. `None` for a fluid with no bucket (tank-only fluids name none).
+fn bucket_fill_candidate_for(host: &dyn Host, fluid: &str) -> Option<CanningCandidate> {
+    let bucket_key = host.fluid_bucket(fluid)?;
+    let bucket = bucket_key.id(host);
+    let unit = ItemStack::new(bucket_key, 1)?;
+    let empty = remainder_id(host, &unit)?;
+    Some(CanningCandidate {
+        id: bucket_fill_candidate_id(fluid),
+        eu: 2,
+        duration: 100,
+        item_inputs: vec![(OwnedSpec::plain(&empty), 1)],
+        fluid_inputs: vec![(fluid.to_owned(), 1_000)],
+        item_outputs: vec![(OwnedSpec::plain(&bucket), 1)],
+        fluid_outputs: Vec::new(),
+    })
+}
+
+/// The bucket-emptying candidate for a filled bucket item: the fluid its stem names,
+/// confirmed by the game's own fluid-to-bucket read, 1,000 mB out and the empty
+/// bucket back. A bucket whose fluid is not named by its stem (milk) names none.
+fn bucket_empty_candidate_for(host: &dyn Host, stack: &ItemStack) -> Option<CanningCandidate> {
+    let bucket = stack.item().id(host);
+    let fluid = bucket_fluid_candidate(&bucket)?;
+    if host.fluid_bucket(&fluid) != Some(stack.item()) {
+        return None;
+    }
+    let empty = remainder_id(host, stack)?;
+    Some(CanningCandidate {
+        id: bucket_empty_candidate_id(&bucket),
+        eu: 2,
+        duration: 100,
+        item_inputs: vec![(OwnedSpec::plain(&bucket), 1)],
+        fluid_inputs: Vec::new(),
+        item_outputs: vec![(OwnedSpec::plain(&empty), 1)],
+        fluid_outputs: vec![(fluid.clone(), 1_000)],
+    })
+}
+
+/// The generated canning row the current inputs name, in the generator's order:
+/// canned food first, then a bucket fill for the input tank's fluid, then a bucket
+/// empty for a filled bucket in a slot.
+fn resolve_canning(
+    host: &dyn Host,
+    items: &[Option<ItemStack>],
+    input_slots: usize,
+    in_fluid: Option<(&str, i32)>,
+) -> Option<CanningCandidate> {
+    for stack in items.iter().take(input_slots).flatten() {
+        if let Some(candidate) = canned_candidate_for(host, stack) {
+            return Some(candidate);
+        }
+    }
+    if let Some((fluid, amount)) = in_fluid
+        && amount >= 1_000
+        && let Some(candidate) = bucket_fill_candidate_for(host, fluid)
+    {
+        let empty = candidate.item_inputs[0].0.item.clone();
+        if items
+            .iter()
+            .take(input_slots)
+            .flatten()
+            .any(|stack| stack.item().id(host) == empty)
+        {
+            return Some(candidate);
+        }
+    }
+    for stack in items.iter().take(input_slots).flatten() {
+        if let Some(candidate) = bucket_empty_candidate_for(host, stack) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The generated canning row with this candidate id, re-derived from the game's data
+/// (a unit stack stands in for the item a run took, for its remainder read).
+fn canning_candidate_by_id(host: &dyn Host, id: &str) -> Option<CanningCandidate> {
+    if let Some(food) = generated_candidate_suffix(id, "canned_food") {
+        let key = item_key(host, food)?;
+        let unit = ItemStack::new(key, 1)?;
+        return canned_candidate_for(host, &unit);
+    }
+    if let Some(fluid) = generated_candidate_suffix(id, "bucket_fill") {
+        return bucket_fill_candidate_for(host, fluid);
+    }
+    if let Some(bucket) = generated_candidate_suffix(id, "bucket_empty") {
+        let key = item_key(host, bucket)?;
+        let unit = ItemStack::new(key, 1)?;
+        return bucket_empty_candidate_for(host, &unit);
+    }
+    None
+}
+
+/// The generated composter row for one item id, from its resolved composting chance.
+fn compost_candidate_for(host: &dyn Host, item: &str) -> Option<CompostCandidate> {
+    let chance = host.item_compost_chance(item_key(host, item)?)?;
+    Some(CompostCandidate {
+        id: compost_candidate_id(item),
+        item: item.to_owned(),
+        amount: compost_candidate_amount(chance)?,
+    })
+}
+
+/// The generated composter row the current inputs name: the first input stack the game
+/// names a composting chance for.
+fn resolve_compost(
+    host: &dyn Host,
+    items: &[Option<ItemStack>],
+    input_slots: usize,
+) -> Option<CompostCandidate> {
+    for stack in items.iter().take(input_slots).flatten() {
+        if let Some(candidate) = compost_candidate_for(host, &stack.item().id(host)) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The generated composter row with this candidate id.
+fn compost_candidate_by_id(host: &dyn Host, id: &str) -> Option<CompostCandidate> {
+    compost_candidate_for(host, generated_candidate_suffix(id, "compost")?)
+}
+
+/// The brewing recipes in force, resolved from the game's recipe table: every
+/// `minecraft:brewing` snapshot's file, read as the generator read the datapack files
+/// (input item + named potion, reagent item, output item + named potion). Files of
+/// any other shape name no candidate.
+static BREWING_CACHE: Mutex<Option<(u64, Vec<BreweryCandidate>)>> = Mutex::new(None);
+
+fn brewing_candidates(host: &dyn Host) -> Vec<BreweryCandidate> {
+    let reads = RECIPE_READS.fetch_add(1, Ordering::Relaxed);
+    let mut cache = BREWING_CACHE
+        .lock()
+        .expect("the brewing cache lock is held");
+    let fresh = cache
+        .as_ref()
+        .is_some_and(|(at, _)| reads.saturating_sub(*at) < RECIPE_CACHE_READS);
+    if !fresh {
+        let mut resolved = Vec::new();
+        for recipe in host.recipes_of_type("minecraft:brewing").iter() {
+            let Some(input) = parse_brewing_spec(&recipe.json["input"]) else {
+                continue;
+            };
+            let Some(reagent) = recipe.json["reagent"]["item"].as_str() else {
+                continue;
+            };
+            let Some(output_id) = recipe.json["output"]["id"].as_str() else {
+                continue;
+            };
+            let Some(output_potion) =
+                recipe.json["output"]["components"]["minecraft:potion_contents"]["potion"].as_str()
+            else {
+                continue;
+            };
+            resolved.push(BreweryCandidate {
+                id: brewing_candidate_id(&recipe.id),
+                input,
+                reagent: qualify_id(reagent),
+                output: OwnedSpec::with_potion(&qualify_id(output_id), &qualify_id(output_potion)),
+            });
+        }
+        *cache = Some((reads, resolved));
+    }
+    cache
+        .as_ref()
+        .map(|(_, rows)| rows.clone())
+        .unwrap_or_default()
+}
+
+/// One brewing file's input side: an item carrying a named potion
+/// (`potion_contents.potions`), as every vanilla file at 26.3 spells it.
+fn parse_brewing_spec(value: &mod_api::serde_json::Value) -> Option<OwnedSpec> {
+    let item = value["item"].as_str()?;
+    let potion = value["potion_contents"]["potions"].as_str()?;
+    Some(OwnedSpec::with_potion(
+        &qualify_id(item),
+        &qualify_id(potion),
+    ))
+}
+
+/// A bare id as `minecraft:` (as recipe files spell it).
+fn qualify_id(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
+}
+
+/// The generated brewery row the current inputs name: the first brewing recipe whose
+/// base potion and reagent are both in the input slots.
+fn resolve_brewery(
+    host: &dyn Host,
+    items: &[Option<ItemStack>],
+    input_slots: usize,
+) -> Option<BreweryCandidate> {
+    let present = |item: &str, potion: Option<&str>| {
+        items
+            .iter()
+            .take(input_slots)
+            .flatten()
+            .any(|stack| is_named(host, stack, item, potion))
+    };
+    brewing_candidates(host).into_iter().find(|candidate| {
+        present(&candidate.input.item, candidate.input.potion.as_deref())
+            && present(&candidate.reagent, None)
+    })
+}
+
+/// The generated brewery row with this candidate id (its brewing recipe's id).
+fn brewery_candidate_by_id(host: &dyn Host, id: &str) -> Option<BreweryCandidate> {
+    let recipe_id = generated_candidate_suffix(id, "brewing")?;
+    brewing_candidates(host)
+        .into_iter()
+        .find(|candidate| candidate.id == brewing_candidate_id(recipe_id))
+}
+
+/// One smelting recipe in force, as the glue caches it: its ingredient (the game's
+/// own parse, tags expanded), its first result and its cooking time.
+#[derive(Clone)]
+struct SmeltingEntry {
+    id: String,
+    ingredient: Ingredient,
+    output: String,
+    output_amount: u32,
+    cooking: u32,
+}
+
+static SMELTING_CACHE: Mutex<Option<(u64, Vec<SmeltingEntry>)>> = Mutex::new(None);
+
+fn smelting_entries(host: &dyn Host) -> Vec<SmeltingEntry> {
+    let reads = RECIPE_READS.fetch_add(1, Ordering::Relaxed);
+    let mut cache = SMELTING_CACHE
+        .lock()
+        .expect("the smelting cache lock is held");
+    let fresh = cache
+        .as_ref()
+        .is_some_and(|(at, _)| reads.saturating_sub(*at) < RECIPE_CACHE_READS);
+    if !fresh {
+        let mut resolved = Vec::new();
+        for recipe in host.recipes_of_type("minecraft:smelting").iter() {
+            let (Some(ingredient), Some(result), Some(cooking)) = (
+                recipe.ingredients.first().cloned(),
+                recipe.results.first(),
+                recipe.cooking_time,
+            ) else {
+                continue;
+            };
+            resolved.push(SmeltingEntry {
+                id: recipe.id.clone(),
+                ingredient,
+                output: result.item().id(host),
+                output_amount: result.count(),
+                cooking,
+            });
+        }
+        *cache = Some((reads, resolved));
+    }
+    cache
+        .as_ref()
+        .map(|(_, rows)| rows.clone())
+        .unwrap_or_default()
+}
+
+fn smelting_candidate_for(entry: &SmeltingEntry, input: &str) -> BatchCandidate {
+    BatchCandidate {
+        id: smelting_candidate_id(&entry.id, input),
+        input: input.to_owned(),
+        input_amount: 1,
+        output: entry.output.clone(),
+        output_amount: entry.output_amount,
+        eu: SMELTING_EU,
+        duration: i32::try_from(entry.cooking).unwrap_or(i32::MAX),
+    }
+}
+
+/// The smelting row the current input names: the first smelting recipe in force whose
+/// ingredient the input stack fits (the game's own ingredient test, tags included).
+fn resolve_batch(
+    host: &dyn Host,
+    items: &[Option<ItemStack>],
+    input_slots: usize,
+) -> Option<BatchCandidate> {
+    let entries = smelting_entries(host);
+    for stack in items.iter().take(input_slots).flatten() {
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.ingredient.test(host, stack))
+        {
+            return Some(smelting_candidate_for(entry, &stack.item().id(host)));
+        }
+    }
+    None
+}
+
+/// The smelting row with this candidate id (its recipe id and input item).
+fn batch_candidate_by_id(host: &dyn Host, id: &str) -> Option<BatchCandidate> {
+    let rest = generated_candidate_suffix(id, "smelting")?;
+    let (recipe_id, input) = rest.rsplit_once('|')?;
+    let entry = smelting_entries(host)
+        .into_iter()
+        .find(|entry| entry.id == recipe_id)?;
+    Some(smelting_candidate_for(&entry, input))
+}
+
+/// The saved active candidate id beside a machine's saved state, if it is running a
+/// runtime-resolved row (the glue's own persistence: the jar `activeRecipe` key keeps
+/// jar rows only, generated runs ride this key).
+fn be_generated_id(nbt: &Compound) -> Option<String> {
+    match nbt.get(&"genRecipe".into()) {
+        Some(Tag::String(value)) => {
+            let id = value.to_string_lossy();
+            (!id.is_empty()).then_some(id)
+        }
+        _ => None,
+    }
+}
+
+/// Writes (or clears, with an empty string: the compound has no remove) the saved
+/// active candidate id.
+fn set_generated_id(nbt: &mut Compound, id: Option<&str>) {
+    nbt.insert(
+        "genRecipe".into(),
+        Tag::String(id.unwrap_or_default().into()),
+    );
 }
 
 /// The saved active composter recipe id, if the tables still hold it.
@@ -2102,9 +2675,18 @@ impl BlockEntityPart for ComposterPart {
         if !slots_ready {
             fields.data = vec![SLOTS_READY];
         }
-        let before = composter_state(&fields.nbt, tier);
+        let mut before = composter_state(&fields.nbt, tier);
+        if let Some(id) = be_generated_id(&fields.nbt) {
+            before.restore_generated(
+                id,
+                be_long(&fields.nbt, "usedEnergy"),
+                be_long(&fields.nbt, "recipeEnergy"),
+                be_long(&fields.nbt, "recipeMaxEu"),
+            );
+        }
+
         let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
-        let mut after = before;
+        let mut after = before.clone();
         let tanks = {
             let base: &dyn Host = host;
             let mut view = RecipeView {
@@ -2112,6 +2694,7 @@ impl BlockEntityPart for ComposterPart {
                 items: &mut fields.items,
                 tanks: before_tanks.clone(),
                 capacities: tier.tank_capacities(),
+                family: ViewFamily::Composter(tier),
                 input_slots: INPUT_SLOTS,
                 slots: SLOTS,
             };
@@ -2120,6 +2703,7 @@ impl BlockEntityPart for ComposterPart {
         };
         if after != before || tanks != before_tanks {
             store_composter(&mut fields.nbt, &after);
+            set_generated_id(&mut fields.nbt, after.active_generated.as_deref());
             write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
         } else if slots_ready {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -2156,7 +2740,8 @@ fn composter_line(
         .level(host)
         .and_then(|level| level.game_time(host))
         .unwrap_or(0);
-    let active = status.active.unwrap_or("none");
+    let generated = be_generated_id(&nbt);
+    let active = status.active.or(generated.as_deref()).unwrap_or("none");
     let tank = |index: usize| match (
         tanks.get(index).and_then(|held| held.fluid.as_deref()),
         tanks.get(index).map_or(0, |held| held.amount),
@@ -2264,14 +2849,10 @@ pub(crate) fn brewery_tanks(tier: BreweryTier) -> ModFluidTanks {
 }
 
 /// The saved active brewery recipe id, if the table still holds it.
-fn be_brewery_recipe(nbt: &Compound) -> Option<&'static str> {
-    match nbt.get(&"activeRecipe".into()) {
-        Some(Tag::String(value)) => {
-            let id = value.to_string_lossy();
-            brewery_recipe_id(&id)
-        }
-        _ => None,
-    }
+fn be_brewery_recipe(_nbt: &Compound) -> Option<&'static str> {
+    // Every brewery row is runtime-resolved now (the mojangtables gate): no jar id
+    // resolves, and a live candidate run rides the `genRecipe` key instead.
+    None
 }
 
 fn brewery_state(nbt: &Compound, tier: BreweryTier) -> Brewery {
@@ -2333,9 +2914,18 @@ impl BlockEntityPart for BreweryPart {
         if !slots_ready {
             fields.data = vec![SLOTS_READY];
         }
-        let before = brewery_state(&fields.nbt, tier);
+        let mut before = brewery_state(&fields.nbt, tier);
+        if let Some(id) = be_generated_id(&fields.nbt) {
+            before.restore_generated(
+                id,
+                be_long(&fields.nbt, "usedEnergy"),
+                be_long(&fields.nbt, "recipeEnergy"),
+                be_long(&fields.nbt, "recipeMaxEu"),
+            );
+        }
+
         let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
-        let mut after = before;
+        let mut after = before.clone();
         let tanks = {
             let base: &dyn Host = host;
             let mut view = RecipeView {
@@ -2343,6 +2933,7 @@ impl BlockEntityPart for BreweryPart {
                 items: &mut fields.items,
                 tanks: before_tanks.clone(),
                 capacities: tier.tank_capacities(),
+                family: ViewFamily::Brewery(tier),
                 input_slots: BREWERY_INPUT_SLOTS,
                 slots: BREWERY_SLOTS,
             };
@@ -2351,6 +2942,7 @@ impl BlockEntityPart for BreweryPart {
         };
         if after != before || tanks != before_tanks {
             store_brewery(&mut fields.nbt, &after);
+            set_generated_id(&mut fields.nbt, after.active_generated.as_deref());
             write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
         } else if slots_ready {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -2388,7 +2980,8 @@ fn brewery_line(
         .level(host)
         .and_then(|level| level.game_time(host))
         .unwrap_or(0);
-    let active = status.active.unwrap_or("none");
+    let generated = be_generated_id(&nbt);
+    let active = status.active.or(generated.as_deref()).unwrap_or("none");
     let essence = match (
         tanks
             .get(tier.in_tank())
@@ -3311,15 +3904,25 @@ impl BlockEntityPart for BatchPart {
             .block_property(base, pos, "facing")
             .unwrap_or_else(|| "west".to_owned());
         let formed = batch_formed_shape(tier, &facing, pos, &|at| block_id_at(base, level, at));
-        let before = batch_state(&fields.nbt, tier);
+        let mut before = batch_state(&fields.nbt, tier);
+        if let Some(id) = be_generated_id(&fields.nbt) {
+            before.restore_generated(
+                id,
+                be_long(&fields.nbt, "usedEnergy"),
+                be_long(&fields.nbt, "recipeEnergy"),
+                be_long(&fields.nbt, "recipeMaxEu"),
+                be_int(&fields.nbt, "recipeMultiplier").max(0) as u32,
+            );
+        }
         let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
-        let mut after = before;
+        let mut after = before.clone();
         let tanks = {
             let mut view = RecipeView {
                 host: base,
                 items: &mut fields.items,
                 tanks: before_tanks.clone(),
                 capacities: tier.tank_capacities(),
+                family: ViewFamily::Batch(tier.kind()),
                 input_slots: INPUT_SLOTS,
                 slots: SLOTS,
             };
@@ -3328,6 +3931,7 @@ impl BlockEntityPart for BatchPart {
         };
         if after != before || tanks != before_tanks {
             store_batch(&mut fields.nbt, &after);
+            set_generated_id(&mut fields.nbt, after.active_generated.as_deref());
             write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
         } else if slots_ready {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -3368,7 +3972,8 @@ fn batch_line(
         batch_formed_shape(tier, &facing, pos, &|at| block_id_at(host, level, at))
     });
     let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
-    let active = status.active.unwrap_or("none");
+    let generated = be_generated_id(&nbt);
+    let active = status.active.or(generated.as_deref()).unwrap_or("none");
     let slots: Vec<String> = (0..SLOTS)
         .map(
             |index| match entity.item_slot(host, index as u32).ok().flatten() {
@@ -3519,6 +4124,7 @@ impl BlockEntityPart for ArrayPart {
                 items: &mut fields.items,
                 tanks: before_tanks.clone(),
                 capacities: ARRAY_TANK_CAPACITIES,
+                family: ViewFamily::Array,
                 input_slots: INPUT_SLOTS,
                 slots: SLOTS,
             };
@@ -3658,14 +4264,19 @@ pub(crate) fn beacon_battery() -> ModEnergyBuffer {
     }
 }
 
-/// The static id of a saved beacon effect, recovered from the generated potion table
-/// (an effect no vanilla potion carries does not survive a reload here; see
-/// `notes.md`). Saved effects are `id:amplifier` pairs joined by commas.
+/// Interns a saved beacon effect id to a `&'static str` (the saved state's effect
+/// ids are id strings; the table that used to name them is gone with the gate).
+/// Each distinct id leaks once, for the process's life - bounded by the effect
+/// registry, and only for effects a saved run actually carries.
 fn beacon_effect_static(id: &str) -> Option<&'static str> {
-    BEACON_POTIONS
-        .iter()
-        .flat_map(|potion| potion.effects.iter().map(|effect| effect.id))
-        .find(|known| *known == id)
+    static INTERNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut interned = INTERNED.lock().expect("the effect id intern lock is held");
+    if let Some(known) = interned.iter().find(|known| **known == id).copied() {
+        return Some(known);
+    }
+    let leaked: &'static str = Box::leak(id.to_owned().into_boxed_str());
+    interned.push(leaked);
+    Some(leaked)
 }
 
 fn beacon_state(nbt: &Compound) -> BeaconSaved {
@@ -3731,9 +4342,10 @@ impl BeaconPorts for BeaconView<'_> {
     }
 
     fn potion(&self) -> Option<String> {
+        // Any named potion: the tick refuses it whole (the mojangtables gate - no
+        // runtime read resolves a named potion's effects at this pin).
         let stack = self.items.first().and_then(Option::as_ref)?;
-        let id = potion_of(stack)?;
-        beacon_potion(&id).map(|_| id)
+        potion_of(stack)
     }
 
     fn take_potion(&mut self) {
@@ -3934,8 +4546,12 @@ fn beacon_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option
         )
         .collect();
     let shape = formed.map_or_else(|| "-".to_owned(), |index| index.to_string());
+    let blocked_text = match entity.item_slot(host, 0).ok().flatten() {
+        Some(stack) if potion_of(&stack).is_some() => ", blocked no potion-effects read",
+        _ => "",
+    };
     Some(format!(
-        "{} at {},{},{}: {}/{} FE ({} EU), formed {}, shape {}, beam {}, effects [{}], remaining {}/{}, {} FE/t, range {}, slots [{}], t={now}",
+        "{} at {},{},{}: {}/{} FE ({} EU), formed {}, shape {}, beam {}, effects [{}], remaining {}/{}, {} FE/t, range {}, slots [{}]{blocked_text}, t={now}",
         BEACON_ID,
         pos[0],
         pos[1],
@@ -6671,6 +7287,52 @@ fn is_item(host: &dyn Host, stack: &ItemStack, item: &ItemSpec) -> bool {
     item.is(&stack.item().id(host), potion_of(stack).as_deref())
 }
 
+/// Whether `stack` is the named item: its id, and the potion its component must name
+/// when one is named (the runtime-resolved candidates' form of [`is_item`]).
+fn is_named(host: &dyn Host, stack: &ItemStack, item: &str, potion: Option<&str>) -> bool {
+    stack.item().id(host) == item && potion_of(stack).as_deref() == potion
+}
+
+/// A stack of the named `item` x`count`, carrying potion `potion` when named (the
+/// runtime-resolved candidates' form of [`stack_of`]).
+fn stack_of_named(
+    host: &dyn Host,
+    item: &str,
+    potion: Option<&str>,
+    count: u32,
+) -> Option<ItemStack> {
+    let key = item_key(host, item)?;
+    let mut stack = ItemStack::new(key, count)?;
+    let Some(potion) = potion else {
+        return Some(stack);
+    };
+    let mut contents = Compound::new();
+    contents.insert("potion".into(), Tag::String(potion.into()));
+    let mut patch = Compound::new();
+    patch.insert(POTION_CONTENTS.into(), Tag::Compound(contents));
+    stack.apply_components(&patch).ok()?;
+    Some(stack)
+}
+
+/// The named item's remainder item id (`Item.getCraftingRemainder` through the host:
+/// the pin stores one remainder per item, the use remainder merged with the crafting
+/// remainder), resolved on a unit stack of the item.
+fn remainder_id(host: &dyn Host, stack: &ItemStack) -> Option<String> {
+    host.item_crafting_remainder(stack)
+        .map(|remainder| remainder.item().id(host))
+}
+
+/// A nutrition value out of a component tag, as the food component carries it.
+fn tag_int(tag: &Tag) -> Option<i32> {
+    match tag {
+        Tag::Int(value) => Some(*value),
+        Tag::Long(value) => i32::try_from(*value).ok(),
+        Tag::Float(bits) => Some(f32::from_bits(*bits) as i32),
+        Tag::Double(bits) => Some(f64::from_bits(*bits) as i32),
+        _ => None,
+    }
+}
+
 /// The key of an item id, or `None` for an id this world does not have.
 fn item_key(host: &dyn Host, item: &str) -> Option<ItemKey> {
     host.item_key(&Identifier::parse(item).ok()?)
@@ -6858,6 +7520,98 @@ impl Ports for PortsView<'_> {
             held.fluid = Some(fluid.to_owned());
         }
         amount - fits
+    }
+
+    fn count_named(&self, item: &str, potion: Option<&str>) -> u32 {
+        (0..INPUT_SLOTS)
+            .filter_map(|index| self.slot(index))
+            .filter(|stack| is_named(self.host, stack, item, potion))
+            .map(ItemStack::count)
+            .sum()
+    }
+
+    fn take_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+        let host = self.host;
+        let mut left = amount;
+        let mut taken = 0;
+        for index in 0..INPUT_SLOTS {
+            if left == 0 {
+                break;
+            }
+            let Some(stack) = self.items.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            if !is_named(host, stack, item, potion) {
+                continue;
+            }
+            let held = stack.count();
+            let moved = held.min(left);
+            left -= moved;
+            taken += moved;
+            self.items[index] = ItemStack::new(stack.item(), held - moved);
+        }
+        taken
+    }
+
+    fn room_named(&self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+        let mut room = 0;
+        for index in INPUT_SLOTS..SLOTS {
+            match self.slot(index) {
+                Some(stack) if is_named(self.host, stack, item, potion) => {
+                    room += stack_size(self.host, item).saturating_sub(stack.count());
+                }
+                Some(_) => {}
+                None => room += stack_size(self.host, item),
+            }
+        }
+        room.min(amount)
+    }
+
+    fn put_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+        let host = self.host;
+        let Some(unit) = stack_of_named(host, item, potion, 1) else {
+            return amount;
+        };
+        let limit = stack_size(host, item);
+        let mut left = amount;
+        for index in INPUT_SLOTS..SLOTS {
+            if left == 0 {
+                break;
+            }
+            match self.items.get_mut(index).and_then(Option::as_mut) {
+                Some(stack) if is_named(host, stack, item, potion) => {
+                    let held = stack.count();
+                    let fits = limit.saturating_sub(held).min(left);
+                    if fits > 0
+                        && let Ok(()) = stack.grow(fits)
+                    {
+                        left -= fits;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let fits = limit.min(left);
+                    let mut stack = unit.clone();
+                    if stack.set_count(fits).is_ok() {
+                        self.items[index] = Some(stack);
+                        left -= fits;
+                    }
+                }
+            }
+        }
+        left
+    }
+
+    fn generated_canning(&self) -> Option<CanningCandidate> {
+        let in_fluid = self
+            .tanks
+            .get(INPUT_TANK)
+            .and_then(|tank| tank.fluid.as_deref().map(|fluid| (fluid, tank.amount)));
+        resolve_canning(self.host, self.items, INPUT_SLOTS, in_fluid)
+    }
+
+    fn generated_canning_by_id(&self, id: &str) -> Option<CanningCandidate> {
+        canning_candidate_by_id(self.host, id)
     }
 }
 
@@ -7049,7 +7803,8 @@ fn info_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<S
         .level(host)
         .and_then(|level| level.game_time(host))
         .unwrap_or(0);
-    let active = status.active.unwrap_or("none");
+    let generated = be_generated_id(&nbt);
+    let active = status.active.or(generated.as_deref()).unwrap_or("none");
     let eu = status.energy / FE_PER_EU;
     let fe_per_tick = status.recipe_max_eu * i64::from(FE_PER_EU);
     let tank = |index: usize| match (tanks[index].fluid.as_deref(), tanks[index].amount) {
@@ -10444,6 +11199,7 @@ mod tests {
             active: Some(
                 "extended_industrialization:canning_machine/filling/minecraft/water_bottle",
             ),
+            active_generated: None,
         };
         let mut nbt = Compound::new();
         store(&mut nbt, &machine);

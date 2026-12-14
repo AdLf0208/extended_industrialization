@@ -177,7 +177,336 @@ pub trait Ports {
     fn fluid_room(&self, tank: usize, fluid: &str, amount: i32) -> i32;
     /// Puts `amount` of `fluid` into tank `tank`, answering how much did not fit.
     fn put_fluid(&mut self, tank: usize, fluid: &str, amount: i32) -> i32;
+    /// How many of the item named `item` (carrying potion `potion`, if named) the input
+    /// slots hold. The runtime-resolved candidates name their items from the game's own
+    /// data at run time, so they cannot borrow a `static` [`ItemSpec`]; these four reads
+    /// are the same four by name.
+    fn count_named(&self, item: &str, potion: Option<&str>) -> u32;
+    /// Takes up to `amount` of the named item from the input slots, answering how many.
+    fn take_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32;
+    /// How many of `amount` of the named item fit in the output slots.
+    fn room_named(&self, item: &str, potion: Option<&str>, amount: u32) -> u32;
+    /// Puts `amount` of the named item into the output slots, answering how many did not fit.
+    fn put_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32;
+    /// The generated canning row the current inputs name, resolved from the game's data
+    /// at run time by the glue (see the mojangtables gate): a canned-food row from the
+    /// food component, or a bucket fill/empty row from the fluid's bucket item. `None`
+    /// where nothing resolves.
+    fn generated_canning(&self) -> Option<CanningCandidate> {
+        None
+    }
+    /// The generated canning row with this candidate id, re-derived the same way, so a
+    /// run in progress finishes into the row it started from.
+    fn generated_canning_by_id(&self, _id: &str) -> Option<CanningCandidate> {
+        None
+    }
+    /// The generated composter row the current inputs name (the input item's composting
+    /// chance, resolved by the glue), if any.
+    fn generated_compost(&self) -> Option<CompostCandidate> {
+        None
+    }
+    /// The generated composter row with this candidate id.
+    fn generated_compost_by_id(&self, _id: &str) -> Option<CompostCandidate> {
+        None
+    }
+    /// The generated brewery row the current inputs name, from the brewing recipes in
+    /// force (read by the glue from the game's recipe table at run time), if any.
+    fn generated_brewery(&self) -> Option<BreweryCandidate> {
+        None
+    }
+    /// The generated brewery row with this candidate id.
+    fn generated_brewery_by_id(&self, _id: &str) -> Option<BreweryCandidate> {
+        None
+    }
+    /// The smelting row the current input names, from the smelting recipes in force
+    /// (read by the glue at run time), if any. The macerator rows stay a table: they are
+    /// MI's own recipe files, which no player's game carries without MI.
+    fn generated_batch(&self) -> Option<BatchCandidate> {
+        None
+    }
+    /// The smelting row with this candidate id.
+    fn generated_batch_by_id(&self, _id: &str) -> Option<BatchCandidate> {
+        None
+    }
 }
+
+/// An item named by a runtime-resolved candidate: the item id and the
+/// `minecraft:potion_contents.potion` value it must carry, if any. Owned, because the
+/// glue builds it from the game's data at run time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedSpec {
+    /// The item id.
+    pub item: String,
+    /// The potion it must carry, if any.
+    pub potion: Option<String>,
+}
+
+impl OwnedSpec {
+    /// The plain item, with no component requirement.
+    pub fn plain(item: &str) -> Self {
+        Self {
+            item: item.to_owned(),
+            potion: None,
+        }
+    }
+
+    /// An item carrying a named potion.
+    pub fn with_potion(item: &str, potion: &str) -> Self {
+        Self {
+            item: item.to_owned(),
+            potion: Some(potion.to_owned()),
+        }
+    }
+}
+
+/// A generated canning row resolved at run time (the mojangtables gate): the same shape
+/// as a jar row in [`RECIPES`], built by the glue from the game's food components and
+/// fluid buckets instead of a shipped table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanningCandidate {
+    /// The candidate id the run saves (`generated:...`, see the id constructors below).
+    pub id: String,
+    /// EU a tick before the tier's base rate and the overclock.
+    pub eu: i32,
+    /// Ticks at `eu` before the overclock.
+    pub duration: i32,
+    /// What one run takes, at the start.
+    pub item_inputs: Vec<(OwnedSpec, u32)>,
+    /// What it takes from the input tank, at the start.
+    pub fluid_inputs: Vec<(String, i32)>,
+    /// What it puts in the output tank, at the end.
+    pub fluid_outputs: Vec<(String, i32)>,
+    /// What one run gives, at the end.
+    pub item_outputs: Vec<(OwnedSpec, u32)>,
+}
+
+impl CanningCandidate {
+    /// The energy one run costs, `eu * duration`, overclock or not.
+    pub fn total_eu(&self) -> i64 {
+        i64::from(self.eu) * i64::from(self.duration)
+    }
+
+    /// Whether one run can start: inputs present, every output has room.
+    pub fn can_start(
+        &self,
+        ports: &dyn Ports,
+        in_tank: usize,
+        out_tank: usize,
+        max_eu: i32,
+    ) -> bool {
+        self.eu <= max_eu
+            && self.item_inputs.iter().all(|(item, amount)| {
+                ports.count_named(&item.item, item.potion.as_deref()) >= *amount
+            })
+            && self
+                .fluid_inputs
+                .iter()
+                .all(|(fluid, amount)| ports.fluid(in_tank, fluid) >= *amount)
+            && self.item_outputs.iter().all(|(item, amount)| {
+                ports.room_named(&item.item, item.potion.as_deref(), *amount) >= *amount
+            })
+            && self
+                .fluid_outputs
+                .iter()
+                .all(|(fluid, amount)| ports.fluid_room(out_tank, fluid, *amount) >= *amount)
+    }
+
+    /// Takes one run's inputs at the start.
+    pub fn take_inputs(&self, ports: &mut dyn Ports, in_tank: usize) {
+        for (item, amount) in &self.item_inputs {
+            ports.take_named(&item.item, item.potion.as_deref(), *amount);
+        }
+        for (fluid, amount) in &self.fluid_inputs {
+            ports.take_fluid(in_tank, fluid, *amount);
+        }
+    }
+
+    /// Gives one run's outputs at the end.
+    pub fn apply_outputs(&self, ports: &mut dyn Ports, out_tank: usize) {
+        for (item, amount) in &self.item_outputs {
+            let leftover = ports.put_named(&item.item, item.potion.as_deref(), *amount);
+            debug_assert_eq!(leftover, 0, "an item output without room is lost");
+        }
+        for (fluid, amount) in &self.fluid_outputs {
+            let leftover = ports.put_fluid(out_tank, fluid, *amount);
+            debug_assert_eq!(leftover, 0, "a fluid output without room is lost");
+        }
+    }
+}
+
+/// A generated composter row resolved at run time: `amount` of item `item` in, two bone
+/// meal out, 2 EU x 100 ticks, no fluids (`ComposterMachineRecipeType.generate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompostCandidate {
+    /// The candidate id the run saves.
+    pub id: String,
+    /// The compostable item it takes.
+    pub item: String,
+    /// How many of it one run takes.
+    pub amount: u32,
+}
+
+/// A generated brewery row resolved at run time from the brewing recipes in force: four
+/// of the base potion and one reagent in, four of the brewed potion out, 1 mB of
+/// blazing essence in, 4 EU x 100 ticks (`BreweryMachineRecipeType.generate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreweryCandidate {
+    /// The candidate id the run saves (it names the brewing recipe it came from).
+    pub id: String,
+    /// The base potion one run takes four of.
+    pub input: OwnedSpec,
+    /// The reagent one run takes.
+    pub reagent: String,
+    /// The potion one run gives four of.
+    pub output: OwnedSpec,
+}
+
+impl BreweryCandidate {
+    /// The energy one run costs, `eu * duration`, overclock or not.
+    pub fn total_eu(&self) -> i64 {
+        i64::from(BREWERY_EU) * i64::from(BREWERY_DURATION)
+    }
+
+    /// Whether one run can start on `ports` at `tier`.
+    pub fn can_start(&self, ports: &dyn Ports, tier: BreweryTier) -> bool {
+        ports.count_named(&self.input.item, self.input.potion.as_deref()) >= BREWERY_INPUT_COUNT
+            && ports.count_named(&self.reagent, None) >= 1
+            && ports.fluid(tier.in_tank(), BLAZING_ESSENCE) >= BREWERY_ESSENCE_MB
+            && ports.room_named(
+                &self.output.item,
+                self.output.potion.as_deref(),
+                BREWERY_OUTPUT_COUNT,
+            ) >= BREWERY_OUTPUT_COUNT
+    }
+
+    /// Takes one run's inputs at the start.
+    pub fn take_inputs(&self, ports: &mut dyn Ports, tier: BreweryTier) {
+        ports.take_named(
+            &self.input.item,
+            self.input.potion.as_deref(),
+            BREWERY_INPUT_COUNT,
+        );
+        ports.take_named(&self.reagent, None, 1);
+        ports.take_fluid(tier.in_tank(), BLAZING_ESSENCE, BREWERY_ESSENCE_MB);
+    }
+
+    /// Gives one run's outputs at the end.
+    pub fn apply_outputs(&self, ports: &mut dyn Ports) {
+        let leftover = ports.put_named(
+            &self.output.item,
+            self.output.potion.as_deref(),
+            BREWERY_OUTPUT_COUNT,
+        );
+        debug_assert_eq!(leftover, 0, "an item output without room is lost");
+    }
+}
+
+/// A smelting row resolved at run time from the smelting recipes in force, at MI's
+/// conversion (2 EU x the recipe's cooking time): the candidate form of a
+/// [`BatchRecipe`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchCandidate {
+    /// The candidate id the run saves (it names the smelting recipe and the input item).
+    pub id: String,
+    /// The item one run takes.
+    pub input: String,
+    /// How many of it one run takes (a smelting recipe takes one).
+    pub input_amount: u32,
+    /// The item one run gives.
+    pub output: String,
+    /// How many of it one run gives.
+    pub output_amount: u32,
+    /// EU a tick before the batch transform (MI's flat 2, see [`SMELTING_EU`]).
+    pub eu: i32,
+    /// Ticks at `eu` before the transform (the cooking time).
+    pub duration: i32,
+}
+
+impl BatchCandidate {
+    /// The energy one run costs before the batch transform, `eu * duration`.
+    pub fn total_eu(&self) -> i64 {
+        i64::from(self.eu) * i64::from(self.duration)
+    }
+}
+
+/// The saved id prefix every runtime-resolved candidate carries, so a run in progress is
+/// told from a jar row at a glance (and told apart across families by the kind word).
+pub const GENERATED_ID_PREFIX: &str = "generated:";
+
+/// The jar's `generated_recipes_blacklist/canning_food` tag: neither item generates a
+/// canned-food row upstream. EI's own data file (its blacklist, not Mojang's), read by
+/// the glue before it derives a canned candidate from a food component.
+pub const CANNED_FOOD_BLACKLIST: [&str; 2] = [
+    "extended_industrialization:canned_food",
+    "minecraft:ominous_bottle",
+];
+
+/// The candidate id a canned-food run saves, naming its food item.
+pub fn canned_candidate_id(food: &str) -> String {
+    format!("{GENERATED_ID_PREFIX}canned_food|{food}")
+}
+
+/// The candidate id a bucket-filling run saves, naming its fluid.
+pub fn bucket_fill_candidate_id(fluid: &str) -> String {
+    format!("{GENERATED_ID_PREFIX}bucket_fill|{fluid}")
+}
+
+/// The candidate id a bucket-emptying run saves, naming its filled bucket item.
+pub fn bucket_empty_candidate_id(bucket_item: &str) -> String {
+    format!("{GENERATED_ID_PREFIX}bucket_empty|{bucket_item}")
+}
+
+/// The candidate id a generated composter run saves, naming its compostable item.
+pub fn compost_candidate_id(item: &str) -> String {
+    format!("{GENERATED_ID_PREFIX}compost|{item}")
+}
+
+/// The candidate id a generated brewery run saves, naming its brewing recipe.
+pub fn brewing_candidate_id(recipe_id: &str) -> String {
+    format!("{GENERATED_ID_PREFIX}brewing|{recipe_id}")
+}
+
+/// The candidate id a smelting run saves, naming its smelting recipe and its input item.
+pub fn smelting_candidate_id(recipe_id: &str, input: &str) -> String {
+    format!("{GENERATED_ID_PREFIX}smelting|{recipe_id}|{input}")
+}
+
+/// The suffix after `generated:<kind>|` in a candidate id, if the id is of that kind.
+pub fn generated_candidate_suffix<'a>(id: &'a str, kind: &str) -> Option<&'a str> {
+    id.strip_prefix(&format!("{GENERATED_ID_PREFIX}{kind}|"))
+}
+
+/// How many tin cans one canned-food run takes for a food of `nutrition`:
+/// `ceil(nutrition / 2)` (`CanningMachineRecipeType`), `None` for a non-food.
+pub fn canned_tin_count(nutrition: i32) -> Option<u32> {
+    if nutrition <= 0 {
+        return None;
+    }
+    Some(u32::try_from(nutrition).ok()?.div_ceil(2))
+}
+
+/// How many of a compostable item one generated run takes, from its resolved composting
+/// chance: upstream's `max(1, floor((8 / chance) / 2))`, `None` where the chance cannot
+/// name an amount (not compostable, zero, negative or non-finite).
+pub fn compost_candidate_amount(chance: f32) -> Option<u32> {
+    if !(chance > 0.0 && chance.is_finite()) {
+        return None;
+    }
+    Some(compost_amount_needed(chance))
+}
+
+/// The fluid id a filled bucket item *candidate* names: `minecraft:water_bucket`
+/// becomes `minecraft:water`. A search key only: the glue confirms it against the
+/// game's own fluid-to-bucket read before any row forms from it.
+pub fn bucket_fluid_candidate(item_id: &str) -> Option<String> {
+    let stem = item_id.strip_suffix("_bucket")?;
+    (!stem.is_empty()).then(|| stem.to_owned())
+}
+
+/// The EU a tick a smelting row asks for at the furnace tiers: MI's conversion of a
+/// vanilla smelting recipe is a flat 2 EU a tick for the recipe's cooking time, so a
+/// run totals `2 * cooking_time` EU (see [`BatchCandidate::total_eu`]).
+pub const SMELTING_EU: i32 = 2;
 
 /// What the block entity saves, so a reload resumes the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -232,7 +561,7 @@ pub struct Tick {
 
 /// The electric canning machine's state: the buffer, the run in progress and the overclock
 /// ticks. The slots and tanks belong to the block entity, not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Canning {
     /// Stored FE (the block entity's saved `energy`).
     pub energy: i32,
@@ -248,6 +577,10 @@ pub struct Canning {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id, when the run came from the game's
+    /// data instead of the jar table. The glue persists it beside the saved state and
+    /// restores it with [`restore_generated`](Self::restore_generated) before a tick.
+    pub active_generated: Option<String>,
 }
 
 impl Canning {
@@ -276,7 +609,29 @@ impl Canning {
             efficiency: saved.efficiency.max(0),
             max_efficiency: saved.max_efficiency.max(0),
             active,
+            active_generated: None,
         }
+    }
+
+    /// Restores a runtime-resolved run the glue persisted beside the saved state: its
+    /// candidate id and the run's EU counters, clamped as `from_saved` clamps them.
+    pub fn restore_generated(
+        &mut self,
+        id: String,
+        used_eu: i64,
+        recipe_energy: i64,
+        recipe_max_eu: i64,
+    ) {
+        self.active = None;
+        self.active_generated = Some(id);
+        self.used_eu = used_eu.max(0);
+        self.recipe_energy = recipe_energy.max(0);
+        self.recipe_max_eu = recipe_max_eu.max(0);
+    }
+
+    /// The active recipe's id, jar row or runtime-resolved candidate.
+    pub fn active_id(&self) -> Option<&str> {
+        self.active.or(self.active_generated.as_deref())
     }
 
     /// What to save.
@@ -333,25 +688,52 @@ impl Canning {
             } else {
                 None
             };
-            let candidate = locked.or_else(|| {
-                RECIPES
-                    .iter()
-                    .find(|recipe| recipe.eu <= MAX_EU && can_start(recipe, ports))
-            });
-            if let Some(found) = candidate
-                && can_start(found, ports)
-            {
-                if self.active != Some(found.id) || self.efficiency == 0 {
-                    self.max_efficiency = max_efficiency_ticks(found);
+            let locked_candidate = if self.efficiency > 0 {
+                self.active_generated
+                    .as_deref()
+                    .and_then(|id| ports.generated_canning_by_id(id))
+                    .filter(|found| found.can_start(ports, INPUT_TANK, OUTPUT_TANK, MAX_EU))
+            } else {
+                None
+            };
+            let candidate = locked
+                .filter(|found| can_start(found, ports))
+                .map(FoundCanning::Jar)
+                .or_else(|| locked_candidate.map(FoundCanning::Candidate))
+                .or_else(|| {
+                    RECIPES
+                        .iter()
+                        .find(|recipe| recipe.eu <= MAX_EU && can_start(recipe, ports))
+                        .map(FoundCanning::Jar)
+                })
+                .or_else(|| {
+                    ports
+                        .generated_canning()
+                        .filter(|found| found.can_start(ports, INPUT_TANK, OUTPUT_TANK, MAX_EU))
+                        .map(FoundCanning::Candidate)
+                });
+            if let Some(found) = candidate {
+                let (found_id, found_eu, found_total) = found.summary();
+                if self.active_id() != Some(found_id.as_str()) || self.efficiency == 0 {
+                    self.max_efficiency = max_efficiency_ticks_eu(found_eu, found_total);
                     // `CrafterComponent` clamps the earned ticks to the new recipe's own maximum
                     // when the tier or recipe changes.
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
-                take_inputs(found, ports);
-                self.active = Some(found.id);
+                found.take_inputs(ports);
+                match found {
+                    FoundCanning::Jar(recipe) => {
+                        self.active = Some(recipe.id);
+                        self.active_generated = None;
+                    }
+                    FoundCanning::Candidate(candidate) => {
+                        self.active = None;
+                        self.active_generated = Some(candidate.id);
+                    }
+                }
                 self.used_eu = 0;
-                self.recipe_energy = found.total_eu();
-                self.recipe_max_eu = recipe_max_eu(found.eu, self.recipe_energy, self.efficiency);
+                self.recipe_energy = found_total;
+                self.recipe_max_eu = recipe_max_eu(found_eu, self.recipe_energy, self.efficiency);
                 started = true;
             }
         }
@@ -360,8 +742,34 @@ impl Canning {
         let mut energy_used_eu = 0;
         let mut finished = false;
         let mut crafted = None;
-        if let Some(found) = self.active.and_then(recipe) {
-            self.recipe_max_eu = recipe_max_eu(found.eu, self.recipe_energy, self.efficiency);
+        let jar_found = self.active.and_then(recipe);
+        let candidate_found = if jar_found.is_none() {
+            self.active_generated
+                .as_deref()
+                .and_then(|id| ports.generated_canning_by_id(id))
+        } else {
+            None
+        };
+        if jar_found.is_none()
+            && candidate_found.is_none()
+            && (self.active.is_some() || self.active_generated.is_some())
+        {
+            // The recipe is no longer in force (a datapack removed it): upstream resets
+            // `usedEnergy` for a lost recipe.
+            self.active = None;
+            self.active_generated = None;
+            self.used_eu = 0;
+            self.recipe_energy = 0;
+            self.recipe_max_eu = 0;
+        }
+        let found = match (jar_found, &candidate_found) {
+            (Some(recipe), _) => Some(FoundCanning::Jar(recipe)),
+            (None, Some(candidate)) => Some(FoundCanning::Candidate(candidate.clone())),
+            (None, None) => None,
+        };
+        if let Some(found) = found {
+            let found_eu = found.summary().1;
+            self.recipe_max_eu = recipe_max_eu(found_eu, self.recipe_energy, self.efficiency);
             if self.used_eu > 0 || started {
                 let needed_eu = (self.recipe_energy - self.used_eu)
                     .max(0)
@@ -372,10 +780,18 @@ impl Canning {
                 self.used_eu += moved_eu;
                 energy_used_eu = moved_eu;
                 if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
-                    apply_outputs(found, ports);
+                    match &found {
+                        FoundCanning::Jar(recipe) => apply_outputs(recipe, ports),
+                        FoundCanning::Candidate(candidate) => {
+                            candidate.apply_outputs(ports, OUTPUT_TANK)
+                        }
+                    }
                     self.used_eu = 0;
                     finished = true;
-                    crafted = Some(found.id);
+                    crafted = match &found {
+                        FoundCanning::Jar(recipe) => Some(recipe.id),
+                        FoundCanning::Candidate(_) => None,
+                    };
                 }
             }
         }
@@ -391,6 +807,7 @@ impl Canning {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
 
         Tick {
@@ -2469,6 +2886,47 @@ pub fn max_efficiency_ticks(recipe: &CanningRecipe) -> i32 {
     i32::try_from(ticks).unwrap_or(i32::MAX)
 }
 
+/// `max_efficiency_ticks` over a candidate's own numbers (the same formula).
+pub fn max_efficiency_ticks_eu(recipe_eu: i32, total_eu: i64) -> i32 {
+    let target = total_eu.min(i64::from(MAX_EU));
+    if recipe_max_eu(recipe_eu, total_eu, 0) >= target {
+        return 0;
+    }
+    let base = i64::from(BASE_EU).max(i64::from(recipe_eu));
+    let product = (target - base) * OVERCLOCK_DIVISOR;
+    let ticks = (product + total_eu - 1) / total_eu;
+    i32::try_from(ticks).unwrap_or(i32::MAX)
+}
+
+/// A canning run's recipe, found at the start: a jar row from [`RECIPES`], or a
+/// runtime-resolved candidate the glue derived from the game's data.
+enum FoundCanning<'a> {
+    /// A jar row.
+    Jar(&'a CanningRecipe),
+    /// A runtime-resolved candidate.
+    Candidate(CanningCandidate),
+}
+
+impl FoundCanning<'_> {
+    /// The found row's id, per-tick EU and total EU.
+    fn summary(&self) -> (String, i32, i64) {
+        match self {
+            Self::Jar(recipe) => (recipe.id.to_owned(), recipe.eu, recipe.total_eu()),
+            Self::Candidate(candidate) => {
+                (candidate.id.clone(), candidate.eu, candidate.total_eu())
+            }
+        }
+    }
+
+    /// Takes the found row's inputs.
+    fn take_inputs(&self, ports: &mut dyn Ports) {
+        match self {
+            Self::Jar(recipe) => take_inputs(recipe, ports),
+            Self::Candidate(candidate) => candidate.take_inputs(ports, INPUT_TANK),
+        }
+    }
+}
+
 /// The canning recipes this slice carries: the jar's two water recipes and its two honey
 /// recipes, plus the generated families (slice 23).
 ///
@@ -2562,28 +3020,10 @@ pub const RECIPES: &[CanningRecipe] = &[
             amount: 250,
         }],
     },
-    // GENERATED_CANNING_BEGIN
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:crystallized_honey"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
+    // EI's own mulch canned row (EIItems.java:100, nutrition 2): the mulch item
+    // this package registers carries no food component (deviation 23), so this one
+    // generated row stays jar data beside the jar's own rows; every other generated
+    // canning row resolves at run time (mojangtables gate).
     CanningRecipe {
         id: "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/mulch",
         eu: 2,
@@ -2605,1321 +3045,6 @@ pub const RECIPES: &[CanningRecipe] = &[
         }],
         fluid_outputs: &[],
     },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/apple",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:apple"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/baked_potato",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:baked_potato"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/beef",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:beef"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/beetroot",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:beetroot"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/beetroot_soup",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:beetroot_soup"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[
-            ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 3,
-            },
-            ItemOutput {
-                item: ItemSpec::plain("minecraft:bowl"),
-                amount: 1,
-            },
-        ],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/bread",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:bread"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/carrot",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:carrot"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/chicken",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:chicken"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/chorus_fruit",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:chorus_fruit"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cod",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cod"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cod_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cod_bucket"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_beef",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 4,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_beef"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 4,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_chicken",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_chicken"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_cod",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_cod"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_mutton",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_mutton"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_porkchop",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 4,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_porkchop"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 4,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_rabbit",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_rabbit"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cooked_salmon",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cooked_salmon"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/cookie",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:cookie"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/dried_kelp",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:dried_kelp"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/enchanted_golden_apple",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:enchanted_golden_apple"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/glow_berries",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:glow_berries"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/golden_apple",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:golden_apple"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/golden_carrot",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:golden_carrot"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 3,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/honey_bottle",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:honey_bottle"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[
-            ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 3,
-            },
-            ItemOutput {
-                item: ItemSpec::plain("minecraft:glass_bottle"),
-                amount: 1,
-            },
-        ],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/melon_slice",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:melon_slice"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/mushroom_stew",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:mushroom_stew"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[
-            ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 3,
-            },
-            ItemOutput {
-                item: ItemSpec::plain("minecraft:bowl"),
-                amount: 1,
-            },
-        ],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/mutton",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:mutton"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/poisonous_potato",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:poisonous_potato"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/porkchop",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:porkchop"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/potato",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:potato"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/pufferfish",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:pufferfish"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/pufferfish_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:pufferfish_bucket"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/pumpkin_pie",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 4,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:pumpkin_pie"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 4,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/rabbit",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:rabbit"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/rabbit_stew",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 5,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:rabbit_stew"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[
-            ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 5,
-            },
-            ItemOutput {
-                item: ItemSpec::plain("minecraft:bowl"),
-                amount: 1,
-            },
-        ],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/rotten_flesh",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 2,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:rotten_flesh"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 2,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/salmon",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:salmon"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/salmon_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:salmon_bucket"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/spider_eye",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:spider_eye"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/suspicious_stew",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 3,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:suspicious_stew"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[
-            ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 3,
-            },
-            ItemOutput {
-                item: ItemSpec::plain("minecraft:bowl"),
-                amount: 1,
-            },
-        ],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/sweet_berries",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:sweet_berries"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/tropical_fish",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:tropical_fish"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/canned_food/minecraft/tropical_fish_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[
-            ItemInput {
-                item: ItemSpec::plain("extended_industrialization:tin_can"),
-                amount: 1,
-            },
-            ItemInput {
-                item: ItemSpec::plain("minecraft:tropical_fish_bucket"),
-                amount: 1,
-            },
-        ],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:canned_food"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/minecraft/lava_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "minecraft:lava",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:lava_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/minecraft/lava_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:lava_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "minecraft:lava",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/minecraft/water_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: WATER,
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:water_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/minecraft/water_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:water_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: WATER,
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/honey_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:honey",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:honey_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/honey_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:honey_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:honey",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:distilled_water",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/distilled_water_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:distilled_water",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/manure_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:manure",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:manure_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/manure_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:manure_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:manure",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/composted_manure_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:composted_manure",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:composted_manure_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/composted_manure_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:composted_manure_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:composted_manure",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/phosphoric_acid_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:phosphoric_acid",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:phosphoric_acid_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/phosphoric_acid_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:phosphoric_acid_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:phosphoric_acid",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/potassium_chloride_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:potassium_chloride",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:potassium_chloride_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/potassium_chloride_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:potassium_chloride_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:potassium_chloride",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/potassium_hydroxide_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:potassium_hydroxide",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:potassium_hydroxide_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/potassium_hydroxide_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:potassium_hydroxide_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:potassium_hydroxide",
-            amount: 1_000,
-        }],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/filling/extended_industrialization/npk_fertilizer_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[FluidInput {
-            fluid: "extended_industrialization:npk_fertilizer",
-            amount: 1_000,
-        }],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("extended_industrialization:npk_fertilizer_bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[],
-    },
-    CanningRecipe {
-        id: "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/npk_fertilizer_bucket",
-        eu: 2,
-        duration: 100,
-        item_inputs: &[ItemInput {
-            item: ItemSpec::plain("extended_industrialization:npk_fertilizer_bucket"),
-            amount: 1,
-        }],
-        fluid_inputs: &[],
-        item_outputs: &[ItemOutput {
-            item: ItemSpec::plain("minecraft:bucket"),
-            amount: 1,
-        }],
-        fluid_outputs: &[FluidOutput {
-            fluid: "extended_industrialization:npk_fertilizer",
-            amount: 1_000,
-        }],
-    },
-    // GENERATED_CANNING_END
 ];
 
 // ---------------------------------------------------------------------------
@@ -4001,7 +3126,7 @@ pub struct SteelCanningTick {
 
 /// The steel canning machine's state: the run in progress and the overclock ticks. The slots
 /// and tanks belong to the block entity, not here; the tier has no FE buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SteelCanning {
     /// EU the active run has used.
     pub used_eu: i64,
@@ -4015,6 +3140,9 @@ pub struct SteelCanning {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id, when the run came from the game's
+    /// data instead of the jar table (restored by the glue, as on [`Canning`]).
+    pub active_generated: Option<String>,
 }
 
 /// `CrafterComponent.getRecipeMaxEu` at the steel tier's base and ceiling.
@@ -4075,7 +3203,28 @@ impl SteelCanning {
             efficiency: saved.efficiency.max(0),
             max_efficiency: saved.max_efficiency.max(0),
             active,
+            active_generated: None,
         }
+    }
+
+    /// Restores a runtime-resolved run the glue persisted beside the saved state.
+    pub fn restore_generated(
+        &mut self,
+        id: String,
+        used_eu: i64,
+        recipe_energy: i64,
+        recipe_max_eu: i64,
+    ) {
+        self.active = None;
+        self.active_generated = Some(id);
+        self.used_eu = used_eu.max(0);
+        self.recipe_energy = recipe_energy.max(0);
+        self.recipe_max_eu = recipe_max_eu.max(0);
+    }
+
+    /// The active recipe's id, jar row or runtime-resolved candidate.
+    pub fn active_id(&self) -> Option<&str> {
+        self.active.or(self.active_generated.as_deref())
     }
 
     /// What to save.
@@ -4122,29 +3271,77 @@ impl SteelCanning {
             } else {
                 None
             };
+            let locked_candidate = if self.efficiency > 0 {
+                self.active_generated
+                    .as_deref()
+                    .and_then(|id| ports.generated_canning_by_id(id))
+                    .filter(|found| {
+                        found.can_start(
+                            ports,
+                            STEEL_CANNING_IN_TANK,
+                            STEEL_CANNING_OUT_TANK,
+                            STEEL_CANNING_MAX_EU,
+                        )
+                    })
+            } else {
+                None
+            };
             let candidate = locked
                 .filter(|found| steel_canning_can_start(found, ports))
+                .map(FoundCanning::Jar)
+                .or_else(|| locked_candidate.map(FoundCanning::Candidate))
                 .or_else(|| {
                     RECIPES
                         .iter()
                         .find(|found| steel_canning_can_start(found, ports))
+                        .map(FoundCanning::Jar)
+                })
+                .or_else(|| {
+                    ports
+                        .generated_canning()
+                        .filter(|found| {
+                            found.can_start(
+                                ports,
+                                STEEL_CANNING_IN_TANK,
+                                STEEL_CANNING_OUT_TANK,
+                                STEEL_CANNING_MAX_EU,
+                            )
+                        })
+                        .map(FoundCanning::Candidate)
                 });
             if let Some(found) = candidate {
-                if self.active != Some(found.id) || self.efficiency == 0 {
+                let (found_id, found_eu, found_total) = found.summary();
+                if self.active_id() != Some(found_id.as_str()) || self.efficiency == 0 {
                     self.max_efficiency = 0;
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
-                for input in found.item_inputs {
-                    ports.take(&input.item, input.amount);
+                match &found {
+                    FoundCanning::Jar(recipe) => {
+                        for input in recipe.item_inputs {
+                            ports.take(&input.item, input.amount);
+                        }
+                        for input in recipe.fluid_inputs {
+                            ports.take_fluid(STEEL_CANNING_IN_TANK, input.fluid, input.amount);
+                        }
+                    }
+                    FoundCanning::Candidate(candidate) => {
+                        candidate.take_inputs(ports, STEEL_CANNING_IN_TANK)
+                    }
                 }
-                for input in found.fluid_inputs {
-                    ports.take_fluid(STEEL_CANNING_IN_TANK, input.fluid, input.amount);
+                match found {
+                    FoundCanning::Jar(recipe) => {
+                        self.active = Some(recipe.id);
+                        self.active_generated = None;
+                    }
+                    FoundCanning::Candidate(candidate) => {
+                        self.active = None;
+                        self.active_generated = Some(candidate.id);
+                    }
                 }
-                self.active = Some(found.id);
                 self.used_eu = 0;
-                self.recipe_energy = found.total_eu();
+                self.recipe_energy = found_total;
                 self.recipe_max_eu =
-                    steel_canning_recipe_max_eu(found.eu, self.recipe_energy, self.efficiency);
+                    steel_canning_recipe_max_eu(found_eu, self.recipe_energy, self.efficiency);
                 started = true;
             }
         }
@@ -4153,9 +3350,33 @@ impl SteelCanning {
         let mut energy_used_eu = 0;
         let mut finished = false;
         let mut crafted = None;
-        if let Some(found) = self.active.and_then(recipe) {
+        let jar_found = self.active.and_then(recipe);
+        let candidate_found = if jar_found.is_none() {
+            self.active_generated
+                .as_deref()
+                .and_then(|id| ports.generated_canning_by_id(id))
+        } else {
+            None
+        };
+        if jar_found.is_none()
+            && candidate_found.is_none()
+            && (self.active.is_some() || self.active_generated.is_some())
+        {
+            self.active = None;
+            self.active_generated = None;
+            self.used_eu = 0;
+            self.recipe_energy = 0;
+            self.recipe_max_eu = 0;
+        }
+        let found = match (jar_found, &candidate_found) {
+            (Some(recipe), _) => Some(FoundCanning::Jar(recipe)),
+            (None, Some(candidate)) => Some(FoundCanning::Candidate(candidate.clone())),
+            (None, None) => None,
+        };
+        if let Some(found) = found {
+            let found_eu = found.summary().1;
             self.recipe_max_eu =
-                steel_canning_recipe_max_eu(found.eu, self.recipe_energy, self.efficiency);
+                steel_canning_recipe_max_eu(found_eu, self.recipe_energy, self.efficiency);
             if self.used_eu > 0 || started {
                 let needed_eu = (self.recipe_energy - self.used_eu)
                     .max(0)
@@ -4169,18 +3390,37 @@ impl SteelCanning {
                 self.used_eu += moved_eu;
                 energy_used_eu = moved_eu;
                 if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
-                    for output in found.item_outputs {
-                        let leftover = ports.put(&output.item, output.amount);
-                        debug_assert_eq!(leftover, 0, "an item output without room is lost");
-                    }
-                    for output in found.fluid_outputs {
-                        let leftover =
-                            ports.put_fluid(STEEL_CANNING_OUT_TANK, output.fluid, output.amount);
-                        debug_assert_eq!(leftover, 0, "a fluid output without room is lost");
+                    match &found {
+                        FoundCanning::Jar(recipe) => {
+                            for output in recipe.item_outputs {
+                                let leftover = ports.put(&output.item, output.amount);
+                                debug_assert_eq!(
+                                    leftover, 0,
+                                    "an item output without room is lost"
+                                );
+                            }
+                            for output in recipe.fluid_outputs {
+                                let leftover = ports.put_fluid(
+                                    STEEL_CANNING_OUT_TANK,
+                                    output.fluid,
+                                    output.amount,
+                                );
+                                debug_assert_eq!(
+                                    leftover, 0,
+                                    "a fluid output without room is lost"
+                                );
+                            }
+                        }
+                        FoundCanning::Candidate(candidate) => {
+                            candidate.apply_outputs(ports, STEEL_CANNING_OUT_TANK)
+                        }
                     }
                     self.used_eu = 0;
                     finished = true;
-                    crafted = Some(found.id);
+                    crafted = match &found {
+                        FoundCanning::Jar(recipe) => Some(recipe.id),
+                        FoundCanning::Candidate(_) => None,
+                    };
                 }
             }
         }
@@ -4196,6 +3436,7 @@ impl SteelCanning {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
 
         SteelCanningTick {
@@ -4331,8 +3572,8 @@ impl ComposterTier {
     }
 }
 
-/// One composter recipe, as the jar holds it (the manager family; the generated family is
-/// [`GeneratedCompost`] with its fixed 2 EU × 100 ticks and two bone meal out).
+/// One composter recipe, as the jar holds it (the manager family; the generated family
+/// resolves at run time as a [`CompostCandidate`], 2 EU × 100 ticks and two bone meal out).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposterRecipe {
     /// The jar's recipe id, saved in the block entity's compound.
@@ -4394,680 +3635,44 @@ pub fn compost_amount_needed(chance: f32) -> u32 {
     if amount < 1.0 { 1 } else { amount as u32 }
 }
 
-/// One runtime-generated composter recipe (`ComposterMachineRecipeType.generate`): `amount` of
-/// one compostable item in, two bone meal out, 2 EU × 100 ticks, no fluids.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GeneratedCompost {
-    /// The generated recipe's id.
-    pub id: &'static str,
-    /// The compostable item it takes.
-    pub item: &'static str,
-    /// How many of it one run takes (`compost_amount_needed` of its chance).
-    pub amount: u32,
-}
-
 /// The EU a generated run asks for (`new MIMachineRecipeBuilder(this, 2, 5 * 20)`).
 pub const GENERATED_EU: i32 = 2;
 /// The ticks a generated run asks for at that EU.
 pub const GENERATED_DURATION: i32 = 100;
 
-/// The generated family: every vanilla compostable item at 26.3 and the amount upstream's
-/// formula gives its chance (30% → 13, 50% → 8, 65% → 6, 85% → 4, 100% → 4), regenerated from
-/// the prepared resources' `minecraft:compostable` components by
-/// `tools/gen_composter_recipes.py --check`. Items other mods make compostable are not in this
-/// table (a deviation recorded in `notes.md`): the upstream list is the whole item registry.
-pub const GENERATED_COMPOST: &[GeneratedCompost] = &[
-    // GENERATED_COMPOST_BEGIN
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/acacia_leaves_to_bonemeal",
-        item: "minecraft:acacia_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/acacia_sapling_to_bonemeal",
-        item: "minecraft:acacia_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/allium_to_bonemeal",
-        item: "minecraft:allium",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/apple_to_bonemeal",
-        item: "minecraft:apple",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/azalea_to_bonemeal",
-        item: "minecraft:azalea",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/azalea_leaves_to_bonemeal",
-        item: "minecraft:azalea_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/azure_bluet_to_bonemeal",
-        item: "minecraft:azure_bluet",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/baked_potato_to_bonemeal",
-        item: "minecraft:baked_potato",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/beetroot_to_bonemeal",
-        item: "minecraft:beetroot",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/beetroot_seeds_to_bonemeal",
-        item: "minecraft:beetroot_seeds",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/big_dripleaf_to_bonemeal",
-        item: "minecraft:big_dripleaf",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/birch_leaves_to_bonemeal",
-        item: "minecraft:birch_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/birch_sapling_to_bonemeal",
-        item: "minecraft:birch_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/blue_orchid_to_bonemeal",
-        item: "minecraft:blue_orchid",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/bread_to_bonemeal",
-        item: "minecraft:bread",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/brown_mushroom_to_bonemeal",
-        item: "minecraft:brown_mushroom",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/brown_mushroom_block_to_bonemeal",
-        item: "minecraft:brown_mushroom_block",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/bush_to_bonemeal",
-        item: "minecraft:bush",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cactus_to_bonemeal",
-        item: "minecraft:cactus",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cactus_flower_to_bonemeal",
-        item: "minecraft:cactus_flower",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cake_to_bonemeal",
-        item: "minecraft:cake",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/carrot_to_bonemeal",
-        item: "minecraft:carrot",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/carved_pumpkin_to_bonemeal",
-        item: "minecraft:carved_pumpkin",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cherry_leaves_to_bonemeal",
-        item: "minecraft:cherry_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cherry_sapling_to_bonemeal",
-        item: "minecraft:cherry_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/closed_eyeblossom_to_bonemeal",
-        item: "minecraft:closed_eyeblossom",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cocoa_beans_to_bonemeal",
-        item: "minecraft:cocoa_beans",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cookie_to_bonemeal",
-        item: "minecraft:cookie",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/cornflower_to_bonemeal",
-        item: "minecraft:cornflower",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/crimson_fungus_to_bonemeal",
-        item: "minecraft:crimson_fungus",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/crimson_roots_to_bonemeal",
-        item: "minecraft:crimson_roots",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/dandelion_to_bonemeal",
-        item: "minecraft:dandelion",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/dark_oak_leaves_to_bonemeal",
-        item: "minecraft:dark_oak_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/dark_oak_sapling_to_bonemeal",
-        item: "minecraft:dark_oak_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/dried_kelp_to_bonemeal",
-        item: "minecraft:dried_kelp",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/dried_kelp_block_to_bonemeal",
-        item: "minecraft:dried_kelp_block",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/fern_to_bonemeal",
-        item: "minecraft:fern",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/firefly_bush_to_bonemeal",
-        item: "minecraft:firefly_bush",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/flowering_azalea_to_bonemeal",
-        item: "minecraft:flowering_azalea",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/flowering_azalea_leaves_to_bonemeal",
-        item: "minecraft:flowering_azalea_leaves",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/glow_berries_to_bonemeal",
-        item: "minecraft:glow_berries",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/glow_lichen_to_bonemeal",
-        item: "minecraft:glow_lichen",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/hanging_roots_to_bonemeal",
-        item: "minecraft:hanging_roots",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/hay_block_to_bonemeal",
-        item: "minecraft:hay_block",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/jungle_leaves_to_bonemeal",
-        item: "minecraft:jungle_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/jungle_sapling_to_bonemeal",
-        item: "minecraft:jungle_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/kelp_to_bonemeal",
-        item: "minecraft:kelp",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/large_fern_to_bonemeal",
-        item: "minecraft:large_fern",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/leaf_litter_to_bonemeal",
-        item: "minecraft:leaf_litter",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/lilac_to_bonemeal",
-        item: "minecraft:lilac",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/lily_of_the_valley_to_bonemeal",
-        item: "minecraft:lily_of_the_valley",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/lily_pad_to_bonemeal",
-        item: "minecraft:lily_pad",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/mangrove_leaves_to_bonemeal",
-        item: "minecraft:mangrove_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/mangrove_propagule_to_bonemeal",
-        item: "minecraft:mangrove_propagule",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/mangrove_roots_to_bonemeal",
-        item: "minecraft:mangrove_roots",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/melon_to_bonemeal",
-        item: "minecraft:melon",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/melon_seeds_to_bonemeal",
-        item: "minecraft:melon_seeds",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/melon_slice_to_bonemeal",
-        item: "minecraft:melon_slice",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/moss_block_to_bonemeal",
-        item: "minecraft:moss_block",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/moss_carpet_to_bonemeal",
-        item: "minecraft:moss_carpet",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/mushroom_stem_to_bonemeal",
-        item: "minecraft:mushroom_stem",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/nether_sprouts_to_bonemeal",
-        item: "minecraft:nether_sprouts",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/nether_wart_to_bonemeal",
-        item: "minecraft:nether_wart",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/nether_wart_block_to_bonemeal",
-        item: "minecraft:nether_wart_block",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/oak_leaves_to_bonemeal",
-        item: "minecraft:oak_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/oak_sapling_to_bonemeal",
-        item: "minecraft:oak_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/open_eyeblossom_to_bonemeal",
-        item: "minecraft:open_eyeblossom",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/orange_poplar_leaves_to_bonemeal",
-        item: "minecraft:orange_poplar_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/orange_tulip_to_bonemeal",
-        item: "minecraft:orange_tulip",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/oxeye_daisy_to_bonemeal",
-        item: "minecraft:oxeye_daisy",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pale_hanging_moss_to_bonemeal",
-        item: "minecraft:pale_hanging_moss",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pale_moss_block_to_bonemeal",
-        item: "minecraft:pale_moss_block",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pale_moss_carpet_to_bonemeal",
-        item: "minecraft:pale_moss_carpet",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pale_oak_leaves_to_bonemeal",
-        item: "minecraft:pale_oak_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pale_oak_sapling_to_bonemeal",
-        item: "minecraft:pale_oak_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/peony_to_bonemeal",
-        item: "minecraft:peony",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pink_petals_to_bonemeal",
-        item: "minecraft:pink_petals",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pink_tulip_to_bonemeal",
-        item: "minecraft:pink_tulip",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pitcher_plant_to_bonemeal",
-        item: "minecraft:pitcher_plant",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pitcher_pod_to_bonemeal",
-        item: "minecraft:pitcher_pod",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/poplar_sapling_to_bonemeal",
-        item: "minecraft:poplar_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/poppy_to_bonemeal",
-        item: "minecraft:poppy",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/potato_to_bonemeal",
-        item: "minecraft:potato",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pumpkin_to_bonemeal",
-        item: "minecraft:pumpkin",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pumpkin_pie_to_bonemeal",
-        item: "minecraft:pumpkin_pie",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/pumpkin_seeds_to_bonemeal",
-        item: "minecraft:pumpkin_seeds",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/red_mushroom_to_bonemeal",
-        item: "minecraft:red_mushroom",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/red_mushroom_block_to_bonemeal",
-        item: "minecraft:red_mushroom_block",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/red_poplar_leaves_to_bonemeal",
-        item: "minecraft:red_poplar_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/red_shrub_to_bonemeal",
-        item: "minecraft:red_shrub",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/red_tulip_to_bonemeal",
-        item: "minecraft:red_tulip",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/rose_bush_to_bonemeal",
-        item: "minecraft:rose_bush",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/sea_pickle_to_bonemeal",
-        item: "minecraft:sea_pickle",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/seagrass_to_bonemeal",
-        item: "minecraft:seagrass",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/shelf_mushroom_to_bonemeal",
-        item: "minecraft:shelf_mushroom",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/short_dry_grass_to_bonemeal",
-        item: "minecraft:short_dry_grass",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/short_grass_to_bonemeal",
-        item: "minecraft:short_grass",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/shroomlight_to_bonemeal",
-        item: "minecraft:shroomlight",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/small_dripleaf_to_bonemeal",
-        item: "minecraft:small_dripleaf",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/spore_blossom_to_bonemeal",
-        item: "minecraft:spore_blossom",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/spruce_leaves_to_bonemeal",
-        item: "minecraft:spruce_leaves",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/spruce_sapling_to_bonemeal",
-        item: "minecraft:spruce_sapling",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/straw_bed_to_bonemeal",
-        item: "minecraft:straw_bed",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/sugar_cane_to_bonemeal",
-        item: "minecraft:sugar_cane",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/sunflower_to_bonemeal",
-        item: "minecraft:sunflower",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/sweet_berries_to_bonemeal",
-        item: "minecraft:sweet_berries",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/tall_dry_grass_to_bonemeal",
-        item: "minecraft:tall_dry_grass",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/tall_grass_to_bonemeal",
-        item: "minecraft:tall_grass",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/torchflower_to_bonemeal",
-        item: "minecraft:torchflower",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/torchflower_seeds_to_bonemeal",
-        item: "minecraft:torchflower_seeds",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/twisting_vines_to_bonemeal",
-        item: "minecraft:twisting_vines",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/vine_to_bonemeal",
-        item: "minecraft:vine",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/warped_fungus_to_bonemeal",
-        item: "minecraft:warped_fungus",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/warped_roots_to_bonemeal",
-        item: "minecraft:warped_roots",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/warped_wart_block_to_bonemeal",
-        item: "minecraft:warped_wart_block",
-        amount: 4,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/weeping_vines_to_bonemeal",
-        item: "minecraft:weeping_vines",
-        amount: 8,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/wheat_to_bonemeal",
-        item: "minecraft:wheat",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/wheat_seeds_to_bonemeal",
-        item: "minecraft:wheat_seeds",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/white_tulip_to_bonemeal",
-        item: "minecraft:white_tulip",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/wildflowers_to_bonemeal",
-        item: "minecraft:wildflowers",
-        amount: 13,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/wither_rose_to_bonemeal",
-        item: "minecraft:wither_rose",
-        amount: 6,
-    },
-    GeneratedCompost {
-        id: "extended_industrialization:composter/generated/minecraft/yellow_poplar_leaves_to_bonemeal",
-        item: "minecraft:yellow_poplar_leaves",
-        amount: 13,
-    },
-    // GENERATED_COMPOST_END
-];
-
-/// The recipe (either family) with this id, if the tables hold it.
+/// The manager row's id, if the id is the manager row's: the only composter row this
+/// package ships as data. The generated family resolves at run time from each item's
+/// composting chance (the mojangtables gate), so no generated id resolves here.
 pub fn composter_recipe_id(id: &str) -> Option<&'static str> {
     if id == COMPOSTED_MANURE_RECIPE.id {
         return Some(COMPOSTED_MANURE_RECIPE.id);
     }
-    GENERATED_COMPOST
-        .iter()
-        .find(|row| row.id == id)
-        .map(|row| row.id)
+    None
 }
 
-/// Which recipe a run is: the manager row, or one generated row.
+/// Which recipe a run is: the manager row. (The generated family is a
+/// [`CompostCandidate`] the glue resolves; it never enters this enum.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComposterRecipeRef {
     Manager(&'static ComposterRecipe),
-    Generated(&'static GeneratedCompost),
 }
 
 impl ComposterRecipeRef {
     fn id(self) -> &'static str {
         match self {
             Self::Manager(recipe) => recipe.id,
-            Self::Generated(row) => row.id,
         }
     }
 
     fn eu(self) -> i32 {
         match self {
             Self::Manager(recipe) => recipe.eu,
-            Self::Generated(_) => GENERATED_EU,
         }
     }
 
     fn total_eu(self) -> i64 {
         match self {
             Self::Manager(recipe) => recipe.total_eu(),
-            Self::Generated(_) => i64::from(GENERATED_EU) * i64::from(GENERATED_DURATION),
         }
     }
 
@@ -5091,10 +3696,6 @@ impl ComposterRecipeRef {
                             >= output.amount
                     })
             }
-            Self::Generated(row) => {
-                ports.count(&ItemSpec::plain(row.item)) >= row.amount
-                    && ports.room(&ItemSpec::plain(BONE_MEAL), 2) >= 2
-            }
         }
     }
 
@@ -5107,9 +3708,6 @@ impl ComposterRecipeRef {
                 for input in recipe.fluid_inputs {
                     ports.take_fluid(tier.in_tank(), input.fluid, input.amount);
                 }
-            }
-            Self::Generated(row) => {
-                ports.take(&ItemSpec::plain(row.item), row.amount);
             }
         }
     }
@@ -5126,10 +3724,6 @@ impl ComposterRecipeRef {
                     debug_assert_eq!(leftover, 0, "a fluid output without room is lost");
                 }
             }
-            Self::Generated(_) => {
-                let leftover = ports.put(&ItemSpec::plain(BONE_MEAL), 2);
-                debug_assert_eq!(leftover, 0, "an item output without room is lost");
-            }
         }
     }
 }
@@ -5138,23 +3732,30 @@ fn composter_recipe_ref(id: &str) -> Option<ComposterRecipeRef> {
     if id == COMPOSTED_MANURE_RECIPE.id {
         return Some(ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE));
     }
-    GENERATED_COMPOST
-        .iter()
-        .find(|row| row.id == id)
-        .map(ComposterRecipeRef::Generated)
+    None
 }
 
-/// First recipe (manager family first, as upstream's list orders it) a tier at `max_eu` may run
-/// whose inputs are present.
+/// The manager row, when a tier at `max_eu` may run it and its inputs are present
+/// (manager family first, as upstream's list orders it; the generated family follows
+/// through the ports).
 fn composter_candidate(ports: &dyn Ports, tier: ComposterTier) -> Option<ComposterRecipeRef> {
     let manager = ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE);
     if manager.eu() <= tier.max_eu() && manager.can_start(ports, tier) {
         return Some(manager);
     }
-    GENERATED_COMPOST
-        .iter()
-        .map(ComposterRecipeRef::Generated)
-        .find(|found| found.eu() <= tier.max_eu() && found.can_start(ports, tier))
+    None
+}
+
+/// Whether a generated composter candidate can start at `tier`: its amount is in the
+/// input slots and two bone meal fit the outputs.
+fn compost_candidate_can_start(
+    candidate: &CompostCandidate,
+    ports: &dyn Ports,
+    tier: ComposterTier,
+) -> bool {
+    GENERATED_EU <= tier.max_eu()
+        && ports.count_named(&candidate.item, None) >= candidate.amount
+        && ports.room_named(BONE_MEAL, None, 2) >= 2
 }
 
 /// `CrafterComponent.getRecipeMaxEu` at a tier's own base and ceiling.
@@ -5235,7 +3836,7 @@ pub struct ComposterTick {
 
 /// A composter's state: its tier, its FE buffer (electric only), the run in progress and the
 /// overclock ticks. The slots and tanks belong to the block entity, not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Composter {
     /// The tier this machine was built at.
     pub tier: ComposterTier,
@@ -5253,6 +3854,9 @@ pub struct Composter {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id, when the run came from the game's
+    /// data instead of the manager row (restored by the glue, as on [`Canning`]).
+    pub active_generated: Option<String>,
 }
 
 impl Default for Composter {
@@ -5273,6 +3877,7 @@ impl Composter {
             efficiency: 0,
             max_efficiency: 0,
             active: None,
+            active_generated: None,
         }
     }
 
@@ -5297,7 +3902,28 @@ impl Composter {
             efficiency: saved.efficiency.max(0),
             max_efficiency: saved.max_efficiency.max(0),
             active,
+            active_generated: None,
         }
+    }
+
+    /// Restores a runtime-resolved run the glue persisted beside the saved state.
+    pub fn restore_generated(
+        &mut self,
+        id: String,
+        used_eu: i64,
+        recipe_energy: i64,
+        recipe_max_eu: i64,
+    ) {
+        self.active = None;
+        self.active_generated = Some(id);
+        self.used_eu = used_eu.max(0);
+        self.recipe_energy = recipe_energy.max(0);
+        self.recipe_max_eu = recipe_max_eu.max(0);
+    }
+
+    /// The active recipe's id, manager row or runtime-resolved candidate.
+    pub fn active_id(&self) -> Option<&str> {
+        self.active.or(self.active_generated.as_deref())
     }
 
     /// What to save.
@@ -5362,21 +3988,56 @@ impl Composter {
             } else {
                 None
             };
-            let candidate = locked
+            let locked_candidate = if self.efficiency > 0 {
+                self.active_generated
+                    .as_deref()
+                    .and_then(|id| ports.generated_compost_by_id(id))
+                    .filter(|found| compost_candidate_can_start(found, ports, tier))
+            } else {
+                None
+            };
+            let manager_candidate = locked
                 .filter(|found| found.can_start(ports, tier))
                 .or_else(|| composter_candidate(ports, tier));
-            if let Some(found) = candidate {
-                if self.active != Some(found.id()) || self.efficiency == 0 {
+            let generated_candidate = locked_candidate.or_else(|| {
+                ports
+                    .generated_compost()
+                    .filter(|found| compost_candidate_can_start(found, ports, tier))
+            });
+            // Manager family first, as upstream's list orders it, then the generated one.
+            let (found_eu, found_total, found_id) = match (manager_candidate, &generated_candidate)
+            {
+                (Some(found), _) => (found.eu(), found.total_eu(), found.id().to_owned()),
+                (None, Some(found)) => (
+                    GENERATED_EU,
+                    i64::from(GENERATED_EU) * i64::from(GENERATED_DURATION),
+                    found.id.clone(),
+                ),
+                (None, None) => (0, 0, String::new()),
+            };
+            if found_total > 0 {
+                if self.active_id() != Some(found_id.as_str()) || self.efficiency == 0 {
                     self.max_efficiency =
-                        composter_max_efficiency_ticks(tier, found.eu(), found.total_eu());
+                        composter_max_efficiency_ticks(tier, found_eu, found_total);
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
-                found.take_inputs(ports, tier);
-                self.active = Some(found.id());
+                match (manager_candidate, &generated_candidate) {
+                    (Some(found), _) => {
+                        found.take_inputs(ports, tier);
+                        self.active = Some(found.id());
+                        self.active_generated = None;
+                    }
+                    (None, Some(found)) => {
+                        ports.take_named(&found.item, None, found.amount);
+                        self.active = None;
+                        self.active_generated = Some(found.id.clone());
+                    }
+                    (None, None) => unreachable!("found_total > 0 above"),
+                }
                 self.used_eu = 0;
-                self.recipe_energy = found.total_eu();
+                self.recipe_energy = found_total;
                 self.recipe_max_eu =
-                    composter_recipe_max_eu(tier, found.eu(), self.recipe_energy, self.efficiency);
+                    composter_recipe_max_eu(tier, found_eu, self.recipe_energy, self.efficiency);
                 started = true;
             }
         }
@@ -5385,9 +4046,32 @@ impl Composter {
         let mut energy_used_eu = 0;
         let mut finished = false;
         let mut crafted = None;
-        if let Some(found) = self.active.and_then(composter_recipe_ref) {
+        let manager_found = self.active.and_then(composter_recipe_ref);
+        let candidate_found = if manager_found.is_none() {
+            self.active_generated
+                .as_deref()
+                .and_then(|id| ports.generated_compost_by_id(id))
+        } else {
+            None
+        };
+        if manager_found.is_none()
+            && candidate_found.is_none()
+            && (self.active.is_some() || self.active_generated.is_some())
+        {
+            self.active = None;
+            self.active_generated = None;
+            self.used_eu = 0;
+            self.recipe_energy = 0;
+            self.recipe_max_eu = 0;
+        }
+        let found_eu = match (manager_found, &candidate_found) {
+            (Some(found), _) => Some(found.eu()),
+            (None, Some(_)) => Some(GENERATED_EU),
+            (None, None) => None,
+        };
+        if let Some(found_eu) = found_eu {
             self.recipe_max_eu =
-                composter_recipe_max_eu(tier, found.eu(), self.recipe_energy, self.efficiency);
+                composter_recipe_max_eu(tier, found_eu, self.recipe_energy, self.efficiency);
             if self.used_eu > 0 || started {
                 let needed_eu = (self.recipe_energy - self.used_eu)
                     .max(0)
@@ -5409,10 +4093,19 @@ impl Composter {
                 self.used_eu += moved_eu;
                 energy_used_eu = moved_eu;
                 if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
-                    found.apply_outputs(ports, tier);
+                    match (manager_found, &candidate_found) {
+                        (Some(found), _) => {
+                            found.apply_outputs(ports, tier);
+                            crafted = Some(found.id());
+                        }
+                        (None, Some(_)) => {
+                            let leftover = ports.put(&ItemSpec::plain(BONE_MEAL), 2);
+                            debug_assert_eq!(leftover, 0, "an item output without room is lost");
+                        }
+                        (None, None) => unreachable!("found_eu.is_some() above"),
+                    }
                     self.used_eu = 0;
                     finished = true;
-                    crafted = Some(found.id());
                 }
             }
         }
@@ -5428,6 +4121,7 @@ impl Composter {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
 
         ComposterTick {
@@ -5559,1778 +4253,6 @@ impl BreweryTier {
     }
 }
 
-/// One runtime-generated brewery recipe (`BreweryMachineRecipeType.generate`): four of a
-/// base potion (an item and the potion it carries) and one reagent in, four of the brewed
-/// potion out, 1 mB of blazing essence in, 4 EU × 100 ticks, no fluid out. Every row is a
-/// vanilla brewing recipe at 26.3 (`data/minecraft/recipe/brewing/*.json` in the prepared
-/// resources); the jar holds no brewery data recipes of its own, only the machine's craft
-/// and assembler recipes. Regenerated by `tools/gen_brewery_recipes.py`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BreweryRecipe {
-    /// The generated recipe's id.
-    pub id: &'static str,
-    /// The base potion one run takes four of.
-    pub input: ItemSpec,
-    /// The reagent one run takes (`addItemInput(reagent, 1, 1f)` upstream).
-    pub reagent: &'static str,
-    /// The potion one run gives four of.
-    pub output: ItemSpec,
-}
-
-impl BreweryRecipe {
-    /// The energy one run costs, `eu * duration`, overclock or not.
-    pub fn total_eu(&self) -> i64 {
-        i64::from(BREWERY_EU) * i64::from(BREWERY_DURATION)
-    }
-
-    /// Whether one run can start on `ports` at `tier`.
-    fn can_start(self, ports: &dyn Ports, tier: BreweryTier) -> bool {
-        ports.count(&self.input) >= BREWERY_INPUT_COUNT
-            && ports.count(&ItemSpec::plain(self.reagent)) >= 1
-            && ports.fluid(tier.in_tank(), BLAZING_ESSENCE) >= BREWERY_ESSENCE_MB
-            && ports.room(&self.output, BREWERY_OUTPUT_COUNT) >= BREWERY_OUTPUT_COUNT
-    }
-
-    /// Takes one run's inputs at the start.
-    fn take_inputs(self, ports: &mut dyn Ports, tier: BreweryTier) {
-        ports.take(&self.input, BREWERY_INPUT_COUNT);
-        ports.take(&ItemSpec::plain(self.reagent), 1);
-        ports.take_fluid(tier.in_tank(), BLAZING_ESSENCE, BREWERY_ESSENCE_MB);
-    }
-
-    /// Gives one run's outputs at the end.
-    fn apply_outputs(self, ports: &mut dyn Ports) {
-        let leftover = ports.put(&self.output, BREWERY_OUTPUT_COUNT);
-        debug_assert_eq!(leftover, 0, "an item output without room is lost");
-    }
-}
-
-/// The vanilla brewing graph at 26.3, as `BreweryMachineRecipeType` generates it: every
-/// `data/minecraft/recipe/brewing/*.json` row of the prepared resources, regenerated by
-/// `tools/gen_brewery_recipes.py --check`. Brewing recipes other mods add are the recorded
-/// deviation below (the pure runtime has no brewing registry to enumerate).
-pub const GENERATED_BREWERY: &[BreweryRecipe] = &[
-    // GENERATED_BREWERY_BEGIN
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_blaze_powder",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:blaze_powder",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_breeze_rod",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:breeze_rod",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:wind_charged"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_cobweb",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:cobweb",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weaving"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_ghast_tear",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:ghast_tear",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_glistering_melon_slice",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:glistering_melon_slice",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_golden_carrot",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:golden_carrot",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_magma_cream",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:magma_cream",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_phantom_membrane",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:phantom_membrane",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_pufferfish",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:pufferfish",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_rabbit_foot",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:rabbit_foot",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_slime_block",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:slime_block",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:oozing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_stone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:stone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:infested"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_sugar",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:sugar",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_awkward_turtle_helmet",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-        reagent: "minecraft:turtle_helmet",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_fire_resistance_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:fire_resistance"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:long_fire_resistance",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_harming_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_healing_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_healing_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_invisibility_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:invisibility"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_leaping_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_leaping_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_leaping_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_leaping_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_leaping"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_night_vision_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_night_vision"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_long_swiftness_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_swiftness"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_night_vision_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_night_vision_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_poison_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_poison_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_regeneration_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:strong_regeneration",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_regeneration_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_slow_falling_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slow_falling"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_slowness_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_slowness_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strength_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strength_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strong_healing_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_healing"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_strong_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_swiftness_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_swiftness_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_swiftness_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_turtle_master_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:strong_turtle_master",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_turtle_master_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_blaze_powder",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:blaze_powder",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_breathing_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water_breathing"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:long_water_breathing",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_breeze_rod",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:breeze_rod",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_cobweb",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:cobweb",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_ghast_tear",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:ghast_tear",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_glistering_melon_slice",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:glistering_melon_slice",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:thick"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_magma_cream",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:magma_cream",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_nether_wart",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:nether_wart",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_rabbit_foot",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:rabbit_foot",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_slime_block",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:slime_block",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_spider_eye",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:spider_eye",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_stone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:stone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_water_sugar",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-        reagent: "minecraft:sugar",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/lingering_potion_weakness_redstone",
-        input: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weakness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_blaze_powder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:blaze_powder",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_breeze_rod",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:breeze_rod",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:wind_charged"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_cobweb",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:cobweb",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:weaving"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_ghast_tear",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:ghast_tear",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_glistering_melon_slice",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:glistering_melon_slice",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_golden_carrot",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:golden_carrot",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_magma_cream",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:magma_cream",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_phantom_membrane",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:phantom_membrane",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_pufferfish",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:pufferfish",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_rabbit_foot",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:rabbit_foot",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_slime_block",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:slime_block",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:oozing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_stone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:stone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:infested"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_sugar",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:sugar",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_awkward_turtle_helmet",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-        reagent: "minecraft:turtle_helmet",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_fire_resistance_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:fire_resistance"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_fire_resistance_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:fire_resistance"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_harming_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_harming_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_healing_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_healing_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_healing_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:healing"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_infested_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:infested"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:infested"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_invisibility_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:invisibility"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_invisibility_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:invisibility"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_leaping_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:leaping"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_fire_resistance_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_fire_resistance"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_invisibility_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_invisibility"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_leaping_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_leaping"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_leaping_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_leaping"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_night_vision_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_night_vision"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_night_vision_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_night_vision"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_poison_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_poison"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_regeneration_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_regeneration"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_slow_falling_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slow_falling"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_slowness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_strength_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_strength"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_swiftness_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_swiftness"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_swiftness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_swiftness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_turtle_master_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_turtle_master"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_water_breathing_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_water_breathing"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_long_weakness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:long_weakness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_mundane_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_night_vision_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_night_vision_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_night_vision_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:night_vision"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_oozing_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:oozing"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:oozing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_poison_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:poison"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_regeneration_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_regeneration_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_regeneration_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:regeneration"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_slow_falling_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slow_falling"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_slow_falling_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slow_falling"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_slowness_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_slowness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_slowness_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strength_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strength_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strength_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strength"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_harming_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_healing_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_healing"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_healing_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_healing"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_leaping_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_leaping"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_poison_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_poison"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_regeneration_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_regeneration"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_slowness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_slowness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_strength_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_strength"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_swiftness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_swiftness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_strong_turtle_master_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_turtle_master"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_swiftness_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:swiftness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_thick_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:thick"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:thick"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_turtle_master_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:strong_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_turtle_master_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_turtle_master_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:turtle_master"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_blaze_powder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:blaze_powder",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_breathing_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water_breathing"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_breathing_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water_breathing"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_breeze_rod",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:breeze_rod",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_cobweb",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:cobweb",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_ghast_tear",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:ghast_tear",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_glistering_melon_slice",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:glistering_melon_slice",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:thick"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_magma_cream",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:magma_cream",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:nether_wart",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:awkward"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_rabbit_foot",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:rabbit_foot",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_slime_block",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:slime_block",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_spider_eye",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:spider_eye",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_stone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:stone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_water_sugar",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:water"),
-        reagent: "minecraft:sugar",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_weakness_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:weakness"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_weakness_redstone",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:weakness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:potion", "minecraft:long_weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_weaving_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:weaving"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weaving"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/potion_wind_charged_gunpowder",
-        input: ItemSpec::with_potion("minecraft:potion", "minecraft:wind_charged"),
-        reagent: "minecraft:gunpowder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:wind_charged"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_blaze_powder",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:blaze_powder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_breeze_rod",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:breeze_rod",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:wind_charged"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_cobweb",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:cobweb",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weaving"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:awkward"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_ghast_tear",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:ghast_tear",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_glistering_melon_slice",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:glistering_melon_slice",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_golden_carrot",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:golden_carrot",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_magma_cream",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:magma_cream",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_phantom_membrane",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:phantom_membrane",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_pufferfish",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:pufferfish",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_rabbit_foot",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:rabbit_foot",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_slime_block",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:slime_block",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:oozing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_stone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:stone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:infested"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_sugar",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:sugar",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_awkward_turtle_helmet",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-        reagent: "minecraft:turtle_helmet",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_fire_resistance_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_fire_resistance_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:fire_resistance"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_fire_resistance"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_harming_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_harming_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_healing_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_healing_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_healing_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:healing"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_infested_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:infested"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:infested"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_invisibility_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_invisibility_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_leaping_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:leaping"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_fire_resistance_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_fire_resistance"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:long_fire_resistance",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_invisibility_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_leaping_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_leaping_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_leaping"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_night_vision_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_night_vision_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_poison_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_regeneration_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_regeneration"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_slow_falling_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slow_falling"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_slowness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_strength_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_strength"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_swiftness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_swiftness_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_turtle_master_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_turtle_master"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_water_breathing_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_water_breathing"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:long_water_breathing",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_long_weakness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_weakness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:long_weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_mundane_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_night_vision_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_night_vision_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:invisibility"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_night_vision_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:night_vision"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_night_vision"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_oozing_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:oozing"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:oozing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_poison_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:poison"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_regeneration_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_regeneration_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_regeneration_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:regeneration"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_regeneration"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slow_falling_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slow_falling_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slow_falling"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slow_falling"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slowness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slowness_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_slowness_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strength_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strength_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strength_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strength"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_harming_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_healing_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_healing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_healing_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_healing"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_leaping_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_leaping"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_leaping"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_poison_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_poison"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_poison_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_poison"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_harming"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_regeneration_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_regeneration"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:strong_regeneration",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_slowness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_slowness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_strength_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_strength"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_strength"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_swiftness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_swiftness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:strong_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_strong_turtle_master_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_turtle_master"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion(
-            "minecraft:lingering_potion",
-            "minecraft:strong_turtle_master",
-        ),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:slowness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_swiftness_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:swiftness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_swiftness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_thick_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:thick"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:thick"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_turtle_master_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_turtle_master_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:strong_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_turtle_master_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:turtle_master"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_turtle_master"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_blaze_powder",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:blaze_powder",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_breathing_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_breathing_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water_breathing"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_water_breathing"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_breeze_rod",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:breeze_rod",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_cobweb",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:cobweb",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:water"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_fermented_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:fermented_spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_ghast_tear",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:ghast_tear",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_glistering_melon_slice",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:glistering_melon_slice",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_glowstone_dust",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:glowstone_dust",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:thick"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_magma_cream",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:magma_cream",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_nether_wart",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:nether_wart",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:awkward"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_rabbit_foot",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:rabbit_foot",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_slime_block",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:slime_block",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_spider_eye",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:spider_eye",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_stone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:stone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_water_sugar",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:water"),
-        reagent: "minecraft:sugar",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:mundane"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_weakness_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_weakness_redstone",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weakness"),
-        reagent: "minecraft:redstone",
-        output: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:long_weakness"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_weaving_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:weaving"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:weaving"),
-    },
-    BreweryRecipe {
-        id: "extended_industrialization:brewery/generated/minecraft/splash_potion_wind_charged_dragon_breath",
-        input: ItemSpec::with_potion("minecraft:splash_potion", "minecraft:wind_charged"),
-        reagent: "minecraft:dragon_breath",
-        output: ItemSpec::with_potion("minecraft:lingering_potion", "minecraft:wind_charged"),
-    },
-    // GENERATED_BREWERY_END
-];
-
-/// The recipe with this generated id, if the table holds it.
-pub fn brewery_recipe_id(id: &str) -> Option<&'static str> {
-    GENERATED_BREWERY
-        .iter()
-        .find(|row| row.id == id)
-        .map(|row| row.id)
-}
-
-fn brewery_recipe_ref(id: &str) -> Option<&'static BreweryRecipe> {
-    GENERATED_BREWERY.iter().find(|row| row.id == id)
-}
-
-/// First generated recipe a tier at `max_eu` may run whose inputs are present.
-fn brewery_candidate(ports: &dyn Ports, tier: BreweryTier) -> Option<&'static BreweryRecipe> {
-    GENERATED_BREWERY
-        .iter()
-        .find(|found| BREWERY_EU <= tier.max_eu() && found.can_start(ports, tier))
-}
-
 /// `CrafterComponent.getRecipeMaxEu` at a tier's own base and ceiling.
 pub fn brewery_recipe_max_eu(
     tier: BreweryTier,
@@ -7409,7 +4331,7 @@ pub struct BreweryTick {
 
 /// A brewery's state: its tier, its FE buffer (electric only), the run in progress and the
 /// overclock ticks. The slots and tanks belong to the block entity, not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Brewery {
     /// The tier this machine was built at.
     pub tier: BreweryTier,
@@ -7425,8 +4347,11 @@ pub struct Brewery {
     pub efficiency: i32,
     /// The most overclock ticks this machine can hold.
     pub max_efficiency: i32,
-    /// The active recipe's id; a warm machine stays locked to it.
+    /// The active recipe's id; a warm machine stays locked to it. Every brewery row is
+    /// runtime-resolved now, so this stays `None` and the run's id rides the next field.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id (restored by the glue, as on [`Canning`]).
+    pub active_generated: Option<String>,
 }
 
 impl Default for Brewery {
@@ -7447,21 +4372,17 @@ impl Brewery {
             efficiency: 0,
             max_efficiency: 0,
             active: None,
+            active_generated: None,
         }
     }
 
     /// The brewery a saved compound describes; a recipe the table no longer holds resets
     /// the run, as upstream resets `usedEnergy` for a lost recipe.
     pub fn from_saved(tier: BreweryTier, saved: &BrewerySaved) -> Self {
-        let active = saved.active.and_then(brewery_recipe_id);
-        let (used_eu, recipe_energy, recipe_max_eu) = match active {
-            Some(_) => (
-                saved.used_eu.max(0),
-                saved.recipe_energy.max(0),
-                saved.recipe_max_eu.max(0),
-            ),
-            None => (0, 0, 0),
-        };
+        // Every brewery row is runtime-resolved now: a saved jar id (none ships) or a
+        // pre-gate generated id resets the run, as upstream resets `usedEnergy` for a
+        // lost recipe. The glue restores a live candidate run instead (below).
+        let (used_eu, recipe_energy, recipe_max_eu) = (0, 0, 0);
         Self {
             tier,
             energy: saved.energy.clamp(0, tier.capacity_fe()),
@@ -7470,8 +4391,29 @@ impl Brewery {
             recipe_max_eu,
             efficiency: saved.efficiency.max(0),
             max_efficiency: saved.max_efficiency.max(0),
-            active,
+            active: None,
+            active_generated: None,
         }
+    }
+
+    /// Restores a runtime-resolved run the glue persisted beside the saved state.
+    pub fn restore_generated(
+        &mut self,
+        id: String,
+        used_eu: i64,
+        recipe_energy: i64,
+        recipe_max_eu: i64,
+    ) {
+        self.active = None;
+        self.active_generated = Some(id);
+        self.used_eu = used_eu.max(0);
+        self.recipe_energy = recipe_energy.max(0);
+        self.recipe_max_eu = recipe_max_eu.max(0);
+    }
+
+    /// The active recipe's id, jar row or runtime-resolved candidate.
+    pub fn active_id(&self) -> Option<&str> {
+        self.active.or(self.active_generated.as_deref())
     }
 
     /// What to save.
@@ -7533,21 +4475,28 @@ impl Brewery {
         // START (the canning machine's tick, at this tier's numbers).
         if self.used_eu == 0 && self.has_one_eu(ports) {
             let locked = if self.efficiency > 0 {
-                self.active.and_then(brewery_recipe_ref)
+                self.active_generated
+                    .as_deref()
+                    .and_then(|id| ports.generated_brewery_by_id(id))
             } else {
                 None
             };
             let candidate = locked
                 .filter(|found| found.can_start(ports, tier))
-                .or_else(|| brewery_candidate(ports, tier));
+                .or_else(|| {
+                    ports
+                        .generated_brewery()
+                        .filter(|found| found.can_start(ports, tier))
+                });
             if let Some(found) = candidate {
-                if self.active != Some(found.id) || self.efficiency == 0 {
+                if self.active_id() != Some(found.id.as_str()) || self.efficiency == 0 {
                     self.max_efficiency =
                         brewery_max_efficiency_ticks(tier, BREWERY_EU, found.total_eu());
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
                 found.take_inputs(ports, tier);
-                self.active = Some(found.id);
+                self.active = None;
+                self.active_generated = Some(found.id.clone());
                 self.used_eu = 0;
                 self.recipe_energy = found.total_eu();
                 self.recipe_max_eu =
@@ -7559,8 +4508,18 @@ impl Brewery {
         // PROCESS.
         let mut energy_used_eu = 0;
         let mut finished = false;
-        let mut crafted = None;
-        if let Some(found) = self.active.and_then(brewery_recipe_ref) {
+        let crafted = None;
+        let found = self
+            .active_generated
+            .as_deref()
+            .and_then(|id| ports.generated_brewery_by_id(id));
+        if found.is_none() && self.active_generated.is_some() {
+            self.active_generated = None;
+            self.used_eu = 0;
+            self.recipe_energy = 0;
+            self.recipe_max_eu = 0;
+        }
+        if let Some(found) = found {
             self.recipe_max_eu =
                 brewery_recipe_max_eu(tier, BREWERY_EU, self.recipe_energy, self.efficiency);
             if self.used_eu > 0 || started {
@@ -7587,7 +4546,6 @@ impl Brewery {
                     found.apply_outputs(ports);
                     self.used_eu = 0;
                     finished = true;
-                    crafted = Some(found.id);
                 }
             }
         }
@@ -7603,6 +4561,7 @@ impl Brewery {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
 
         BreweryTick {
@@ -7938,618 +4897,6 @@ impl BatchRecipe {
     }
 }
 
-/// The furnace family: every vanilla smelting recipe at 26.3 converted at 2 EU with the
-/// smelting cooking time (`RecipeConversions.ofSmelting`, MI's `FurnaceMachineRecipeType`
-/// list is its own machine recipes — none in the jar — plus these rows), regenerated by
-/// `tools/gen_furnace_recipes.py`. Tag-ingredient smelting rows are not carried.
-pub const GENERATED_FURNACE: &[BatchRecipe] = &[
-    // GENERATED_FURNACE_BEGIN
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/baked_potato",
-        input: "minecraft:potato",
-        input_amount: 1,
-        output: "minecraft:baked_potato",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/black_glazed_terracotta",
-        input: "minecraft:black_terracotta",
-        input_amount: 1,
-        output: "minecraft:black_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/blue_glazed_terracotta",
-        input: "minecraft:blue_terracotta",
-        input_amount: 1,
-        output: "minecraft:blue_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/brick",
-        input: "minecraft:clay_ball",
-        input_amount: 1,
-        output: "minecraft:brick",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/brown_glazed_terracotta",
-        input: "minecraft:brown_terracotta",
-        input_amount: 1,
-        output: "minecraft:brown_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/coal_from_smelting_coal_ore",
-        input: "minecraft:coal_ore",
-        input_amount: 1,
-        output: "minecraft:coal",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/coal_from_smelting_deepslate_coal_ore",
-        input: "minecraft:deepslate_coal_ore",
-        input_amount: 1,
-        output: "minecraft:coal",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_beef",
-        input: "minecraft:beef",
-        input_amount: 1,
-        output: "minecraft:cooked_beef",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_chicken",
-        input: "minecraft:chicken",
-        input_amount: 1,
-        output: "minecraft:cooked_chicken",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_cod",
-        input: "minecraft:cod",
-        input_amount: 1,
-        output: "minecraft:cooked_cod",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_mutton",
-        input: "minecraft:mutton",
-        input_amount: 1,
-        output: "minecraft:cooked_mutton",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_porkchop",
-        input: "minecraft:porkchop",
-        input_amount: 1,
-        output: "minecraft:cooked_porkchop",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_rabbit",
-        input: "minecraft:rabbit",
-        input_amount: 1,
-        output: "minecraft:cooked_rabbit",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cooked_salmon",
-        input: "minecraft:salmon",
-        input_amount: 1,
-        output: "minecraft:cooked_salmon",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/copper_ingot_from_smelting_copper_ore",
-        input: "minecraft:copper_ore",
-        input_amount: 1,
-        output: "minecraft:copper_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/copper_ingot_from_smelting_deepslate_copper_ore",
-        input: "minecraft:deepslate_copper_ore",
-        input_amount: 1,
-        output: "minecraft:copper_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/copper_ingot_from_smelting_raw_copper",
-        input: "minecraft:raw_copper",
-        input_amount: 1,
-        output: "minecraft:copper_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cracked_deepslate_bricks",
-        input: "minecraft:deepslate_bricks",
-        input_amount: 1,
-        output: "minecraft:cracked_deepslate_bricks",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cracked_deepslate_tiles",
-        input: "minecraft:deepslate_tiles",
-        input_amount: 1,
-        output: "minecraft:cracked_deepslate_tiles",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cracked_nether_bricks",
-        input: "minecraft:nether_bricks",
-        input_amount: 1,
-        output: "minecraft:cracked_nether_bricks",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cracked_polished_blackstone_bricks",
-        input: "minecraft:polished_blackstone_bricks",
-        input_amount: 1,
-        output: "minecraft:cracked_polished_blackstone_bricks",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cracked_stone_bricks",
-        input: "minecraft:stone_bricks",
-        input_amount: 1,
-        output: "minecraft:cracked_stone_bricks",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/cyan_glazed_terracotta",
-        input: "minecraft:cyan_terracotta",
-        input_amount: 1,
-        output: "minecraft:cyan_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/deepslate",
-        input: "minecraft:cobbled_deepslate",
-        input_amount: 1,
-        output: "minecraft:deepslate",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/diamond_from_smelting_deepslate_diamond_ore",
-        input: "minecraft:deepslate_diamond_ore",
-        input_amount: 1,
-        output: "minecraft:diamond",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/diamond_from_smelting_diamond_ore",
-        input: "minecraft:diamond_ore",
-        input_amount: 1,
-        output: "minecraft:diamond",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/dried_kelp_from_smelting",
-        input: "minecraft:kelp",
-        input_amount: 1,
-        output: "minecraft:dried_kelp",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/emerald_from_smelting_deepslate_emerald_ore",
-        input: "minecraft:deepslate_emerald_ore",
-        input_amount: 1,
-        output: "minecraft:emerald",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/emerald_from_smelting_emerald_ore",
-        input: "minecraft:emerald_ore",
-        input_amount: 1,
-        output: "minecraft:emerald",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_deepslate_gold_ore",
-        input: "minecraft:deepslate_gold_ore",
-        input_amount: 1,
-        output: "minecraft:gold_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_gold_ore",
-        input: "minecraft:gold_ore",
-        input_amount: 1,
-        output: "minecraft:gold_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_nether_gold_ore",
-        input: "minecraft:nether_gold_ore",
-        input_amount: 1,
-        output: "minecraft:gold_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/gold_ingot_from_smelting_raw_gold",
-        input: "minecraft:raw_gold",
-        input_amount: 1,
-        output: "minecraft:gold_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/gray_glazed_terracotta",
-        input: "minecraft:gray_terracotta",
-        input_amount: 1,
-        output: "minecraft:gray_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/green_dye",
-        input: "minecraft:cactus",
-        input_amount: 1,
-        output: "minecraft:green_dye",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/green_glazed_terracotta",
-        input: "minecraft:green_terracotta",
-        input_amount: 1,
-        output: "minecraft:green_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/iron_ingot_from_smelting_deepslate_iron_ore",
-        input: "minecraft:deepslate_iron_ore",
-        input_amount: 1,
-        output: "minecraft:iron_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/iron_ingot_from_smelting_iron_ore",
-        input: "minecraft:iron_ore",
-        input_amount: 1,
-        output: "minecraft:iron_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/iron_ingot_from_smelting_raw_iron",
-        input: "minecraft:raw_iron",
-        input_amount: 1,
-        output: "minecraft:iron_ingot",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/lapis_lazuli_from_smelting_deepslate_lapis_ore",
-        input: "minecraft:deepslate_lapis_ore",
-        input_amount: 1,
-        output: "minecraft:lapis_lazuli",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/lapis_lazuli_from_smelting_lapis_ore",
-        input: "minecraft:lapis_ore",
-        input_amount: 1,
-        output: "minecraft:lapis_lazuli",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/light_blue_glazed_terracotta",
-        input: "minecraft:light_blue_terracotta",
-        input_amount: 1,
-        output: "minecraft:light_blue_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/light_gray_glazed_terracotta",
-        input: "minecraft:light_gray_terracotta",
-        input_amount: 1,
-        output: "minecraft:light_gray_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/lime_dye_from_smelting",
-        input: "minecraft:sea_pickle",
-        input_amount: 1,
-        output: "minecraft:lime_dye",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/lime_glazed_terracotta",
-        input: "minecraft:lime_terracotta",
-        input_amount: 1,
-        output: "minecraft:lime_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/magenta_glazed_terracotta",
-        input: "minecraft:magenta_terracotta",
-        input_amount: 1,
-        output: "minecraft:magenta_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/nether_brick",
-        input: "minecraft:netherrack",
-        input_amount: 1,
-        output: "minecraft:nether_brick",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/netherite_scrap",
-        input: "minecraft:ancient_debris",
-        input_amount: 1,
-        output: "minecraft:netherite_scrap",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/orange_glazed_terracotta",
-        input: "minecraft:orange_terracotta",
-        input_amount: 1,
-        output: "minecraft:orange_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/pink_glazed_terracotta",
-        input: "minecraft:pink_terracotta",
-        input_amount: 1,
-        output: "minecraft:pink_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/popped_chorus_fruit",
-        input: "minecraft:chorus_fruit",
-        input_amount: 1,
-        output: "minecraft:popped_chorus_fruit",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/purple_glazed_terracotta",
-        input: "minecraft:purple_terracotta",
-        input_amount: 1,
-        output: "minecraft:purple_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/quartz",
-        input: "minecraft:nether_quartz_ore",
-        input_amount: 1,
-        output: "minecraft:quartz",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/red_glazed_terracotta",
-        input: "minecraft:red_terracotta",
-        input_amount: 1,
-        output: "minecraft:red_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/redstone_from_smelting_deepslate_redstone_ore",
-        input: "minecraft:deepslate_redstone_ore",
-        input_amount: 1,
-        output: "minecraft:redstone",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/redstone_from_smelting_redstone_ore",
-        input: "minecraft:redstone_ore",
-        input_amount: 1,
-        output: "minecraft:redstone",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/resin_brick",
-        input: "minecraft:resin_clump",
-        input_amount: 1,
-        output: "minecraft:resin_brick",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/smooth_basalt",
-        input: "minecraft:basalt",
-        input_amount: 1,
-        output: "minecraft:smooth_basalt",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/smooth_quartz",
-        input: "minecraft:quartz_block",
-        input_amount: 1,
-        output: "minecraft:smooth_quartz",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/smooth_red_sandstone",
-        input: "minecraft:red_sandstone",
-        input_amount: 1,
-        output: "minecraft:smooth_red_sandstone",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/smooth_sandstone",
-        input: "minecraft:sandstone",
-        input_amount: 1,
-        output: "minecraft:smooth_sandstone",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/smooth_stone",
-        input: "minecraft:stone",
-        input_amount: 1,
-        output: "minecraft:smooth_stone",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/sponge",
-        input: "minecraft:wet_sponge",
-        input_amount: 1,
-        output: "minecraft:sponge",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/stone",
-        input: "minecraft:cobblestone",
-        input_amount: 1,
-        output: "minecraft:stone",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/terracotta",
-        input: "minecraft:clay",
-        input_amount: 1,
-        output: "minecraft:terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/white_glazed_terracotta",
-        input: "minecraft:white_terracotta",
-        input_amount: 1,
-        output: "minecraft:white_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    BatchRecipe {
-        id: "extended_industrialization:furnace/generated/minecraft/yellow_glazed_terracotta",
-        input: "minecraft:yellow_terracotta",
-        input_amount: 1,
-        output: "minecraft:yellow_glazed_terracotta",
-        output_amount: 1,
-        eu: 2,
-        duration: 200,
-    },
-    // GENERATED_FURNACE_END
-];
-
 /// The macerator rows carried: the MI jar's `vanilla_recipes/macerator/` set over plain
 /// vanilla items (2 EU a run; 100 ticks, the ancient-debris row 800), every output certain.
 /// Tag-input rows (`c:dusts/lapis`, `minecraft:wool`) and the rows over this mod's own
@@ -8683,10 +5030,12 @@ pub const MACERATOR_RECIPES: &[BatchRecipe] = &[
     },
 ];
 
-/// The recipe table of one family.
+/// The recipe table of one family. The furnace family's rows resolve at run time from
+/// the smelting recipes in force (the mojangtables gate), so its table is empty; the
+/// macerator rows stay MI jar data (see [`MACERATOR_RECIPES`]).
 pub fn batch_recipes(kind: BatchKind) -> &'static [BatchRecipe] {
     match kind {
-        BatchKind::Furnace => GENERATED_FURNACE,
+        BatchKind::Furnace => &[],
         BatchKind::Macerator => MACERATOR_RECIPES,
     }
 }
@@ -8700,12 +5049,49 @@ pub fn batch_recipe_id(kind: BatchKind, id: &str) -> Option<&'static BatchRecipe
 /// capped by the inputs present and by the largest batch whose outputs all fit, never
 /// above the shape's maximum. `None` when no batch can start (no input, or nothing fits).
 fn batch_multiplier(recipe: &BatchRecipe, ports: &dyn Ports, max_multiplier: u32) -> Option<u32> {
+    batch_multiplier_parts(
+        recipe.input,
+        recipe.input_amount,
+        recipe.output,
+        recipe.output_amount,
+        ports,
+        max_multiplier,
+    )
+}
+
+/// The batch multiplier over a runtime-resolved candidate's parts, as
+/// [`batch_multiplier`] computes it over a table row's.
+fn batch_multiplier_candidate(
+    candidate: &BatchCandidate,
+    ports: &dyn Ports,
+    max_multiplier: u32,
+) -> Option<u32> {
+    batch_multiplier_parts(
+        &candidate.input,
+        candidate.input_amount,
+        &candidate.output,
+        candidate.output_amount,
+        ports,
+        max_multiplier,
+    )
+}
+
+/// The shared multiplier maths: the largest batch the inputs present and the outputs
+/// fit, capped at `max_multiplier`, with upstream's floor of 1 still passing the
+/// output simulation.
+fn batch_multiplier_parts(
+    input: &str,
+    input_amount: u32,
+    output: &str,
+    output_amount: u32,
+    ports: &dyn Ports,
+    max_multiplier: u32,
+) -> Option<u32> {
     if max_multiplier <= 1 {
         return Some(1);
     }
-    let input_multiplier = (ports.count(&ItemSpec::plain(recipe.input))
-        / recipe.input_amount.max(1))
-    .min(max_multiplier);
+    let input_multiplier =
+        (ports.count_named(input, None) / input_amount.max(1)).min(max_multiplier);
     if input_multiplier == 0 {
         return None;
     }
@@ -8714,8 +5100,8 @@ fn batch_multiplier(recipe: &BatchRecipe, ports: &dyn Ports, max_multiplier: u32
     let mut maximum = max_multiplier;
     while multiplier < maximum {
         let middle = (multiplier + maximum).div_ceil(2);
-        let wanted = recipe.output_amount.saturating_mul(middle);
-        if ports.room(&ItemSpec::plain(recipe.output), wanted) >= wanted {
+        let wanted = output_amount.saturating_mul(middle);
+        if ports.room_named(output, None, wanted) >= wanted {
             multiplier = middle;
         } else {
             maximum = middle - 1;
@@ -8724,8 +5110,8 @@ fn batch_multiplier(recipe: &BatchRecipe, ports: &dyn Ports, max_multiplier: u32
     let chosen = input_multiplier.min(multiplier).max(1);
     // Upstream's floor of 1 still has to pass `canStartRecipe`'s output simulation: a batch
     // whose outputs do not fit even once does not start.
-    let wanted = recipe.output_amount.saturating_mul(chosen);
-    if ports.room(&ItemSpec::plain(recipe.output), wanted) < wanted {
+    let wanted = output_amount.saturating_mul(chosen);
+    if ports.room_named(output, None, wanted) < wanted {
         return None;
     }
     Some(chosen)
@@ -8824,7 +5210,7 @@ pub struct BatchTick {
 /// A batch machine's state: its tier, its FE buffer (electric only), the run in progress
 /// with its multiplier, and the overclock ticks. The slots and tanks belong to the block
 /// entity, not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchMachine {
     /// The tier this machine was built at.
     pub tier: BatchTier,
@@ -8842,6 +5228,9 @@ pub struct BatchMachine {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id, when the run came from the game's
+    /// smelting recipes instead of the macerator table (restored by the glue).
+    pub active_generated: Option<String>,
     /// The active run's batch multiplier.
     pub multiplier: u32,
 }
@@ -8864,6 +5253,7 @@ impl BatchMachine {
             efficiency: 0,
             max_efficiency: 0,
             active: None,
+            active_generated: None,
             multiplier: 0,
         }
     }
@@ -8892,8 +5282,31 @@ impl BatchMachine {
             efficiency: saved.efficiency.max(0),
             max_efficiency: saved.max_efficiency.max(0),
             active: active.map(|recipe| recipe.id),
+            active_generated: None,
             multiplier,
         }
+    }
+
+    /// Restores a runtime-resolved run the glue persisted beside the saved state.
+    pub fn restore_generated(
+        &mut self,
+        id: String,
+        used_eu: i64,
+        recipe_energy: i64,
+        recipe_max_eu: i64,
+        multiplier: u32,
+    ) {
+        self.active = None;
+        self.active_generated = Some(id);
+        self.used_eu = used_eu.max(0);
+        self.recipe_energy = recipe_energy.max(0);
+        self.recipe_max_eu = recipe_max_eu.max(0);
+        self.multiplier = multiplier.max(1);
+    }
+
+    /// The active recipe's id, table row or runtime-resolved candidate.
+    pub fn active_id(&self) -> Option<&str> {
+        self.active.or(self.active_generated.as_deref())
     }
 
     /// What to save.
@@ -8958,6 +5371,7 @@ impl BatchMachine {
             }
             if self.efficiency == 0 && self.used_eu == 0 {
                 self.active = None;
+                self.active_generated = None;
             }
             return BatchTick::default();
         };
@@ -8971,37 +5385,91 @@ impl BatchMachine {
             } else {
                 None
             };
-            let candidate = locked
-                .and_then(|recipe| {
+            let locked_candidate = if self.efficiency > 0 {
+                self.active_generated
+                    .as_deref()
+                    .and_then(|id| ports.generated_batch_by_id(id))
+                    .filter(|found| found.eu <= tier.max_eu())
+                    .and_then(|found| {
+                        batch_multiplier_candidate(&found, ports, max_multiplier)
+                            .map(|multiplier| (found, multiplier))
+                    })
+            } else {
+                None
+            };
+            let locked_table = locked.and_then(|recipe| {
+                batch_multiplier(recipe, ports, max_multiplier)
+                    .map(|multiplier| (recipe, multiplier))
+            });
+            let table_find = batch_recipes(tier.kind())
+                .iter()
+                .filter(|recipe| recipe.eu <= tier.max_eu())
+                .find_map(|recipe| {
                     batch_multiplier(recipe, ports, max_multiplier)
                         .map(|multiplier| (recipe, multiplier))
-                })
-                .or_else(|| {
-                    batch_recipes(tier.kind())
-                        .iter()
-                        .filter(|recipe| recipe.eu <= tier.max_eu())
-                        .find_map(|recipe| {
-                            batch_multiplier(recipe, ports, max_multiplier)
-                                .map(|multiplier| (recipe, multiplier))
-                        })
                 });
-            if let Some((found, multiplier)) = candidate {
-                let total = batch_transform(found.total_eu(), multiplier);
-                if self.active != Some(found.id) || self.efficiency == 0 {
+            let generated_new = ports
+                .generated_batch()
+                .filter(|found| found.eu <= tier.max_eu())
+                .and_then(|found| {
+                    batch_multiplier_candidate(&found, ports, max_multiplier)
+                        .map(|multiplier| (found, multiplier))
+                });
+            // Locked row first (warm machine), then the table, then a fresh candidate.
+            let (table_candidate, generated_candidate) =
+                if locked_table.is_some() || locked_candidate.is_some() {
+                    (locked_table, locked_candidate)
+                } else {
+                    (table_find, generated_new)
+                };
+            // (id, eu, untransformed total, multiplier)
+            let found_summary = match (&table_candidate, &generated_candidate) {
+                (Some((recipe, multiplier)), _) => Some((
+                    recipe.id.to_owned(),
+                    recipe.eu,
+                    recipe.total_eu(),
+                    *multiplier,
+                )),
+                (None, Some((candidate, multiplier))) => Some((
+                    candidate.id.clone(),
+                    candidate.eu,
+                    candidate.total_eu(),
+                    *multiplier,
+                )),
+                (None, None) => None,
+            };
+            if let Some((found_id, found_eu, found_total_raw, multiplier)) = found_summary {
+                let total = batch_transform(found_total_raw, multiplier);
+                if self.active_id() != Some(found_id.as_str()) || self.efficiency == 0 {
                     self.max_efficiency =
-                        batch_max_efficiency_ticks(tier, found.eu, total, multiplier);
+                        batch_max_efficiency_ticks(tier, found_eu, total, multiplier);
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
-                ports.take(
-                    &ItemSpec::plain(found.input),
-                    found.input_amount.saturating_mul(multiplier),
-                );
-                self.active = Some(found.id);
+                match (&table_candidate, &generated_candidate) {
+                    (Some((recipe, _)), _) => {
+                        ports.take(
+                            &ItemSpec::plain(recipe.input),
+                            recipe.input_amount.saturating_mul(multiplier),
+                        );
+                        self.active = Some(recipe.id);
+                        self.active_generated = None;
+                    }
+                    (None, Some((candidate, _))) => {
+                        ports.take_named(
+                            &candidate.input,
+                            None,
+                            candidate.input_amount.saturating_mul(multiplier),
+                        );
+                        self.active = None;
+                        self.active_generated = Some(candidate.id.clone());
+                    }
+                    (None, None) => unreachable!("found_summary.is_some() above"),
+                }
                 self.used_eu = 0;
                 self.multiplier = multiplier;
                 self.recipe_energy = total;
                 self.recipe_max_eu =
-                    batch_recipe_max_eu(tier, found.eu, total, self.efficiency, multiplier);
+                    batch_recipe_max_eu(tier, found_eu, total, self.efficiency, multiplier);
                 started = true;
             }
         }
@@ -9010,10 +5478,38 @@ impl BatchMachine {
         let mut energy_used_eu = 0;
         let mut finished = false;
         let mut crafted = None;
-        if let Some(found) = self.active.and_then(|id| batch_recipe_id(tier.kind(), id)) {
+        let jar_found = self.active.and_then(|id| batch_recipe_id(tier.kind(), id));
+        let candidate_found = if jar_found.is_none() {
+            self.active_generated
+                .as_deref()
+                .and_then(|id| ports.generated_batch_by_id(id))
+        } else {
+            None
+        };
+        if jar_found.is_none()
+            && candidate_found.is_none()
+            && (self.active.is_some() || self.active_generated.is_some())
+        {
+            self.active = None;
+            self.active_generated = None;
+            self.used_eu = 0;
+            self.recipe_energy = 0;
+            self.recipe_max_eu = 0;
+        }
+        // (eu, output item, output amount) of the run in progress, table row or candidate.
+        let found_parts = match (jar_found, &candidate_found) {
+            (Some(recipe), _) => Some((recipe.eu, recipe.output.to_owned(), recipe.output_amount)),
+            (None, Some(candidate)) => Some((
+                candidate.eu,
+                candidate.output.clone(),
+                candidate.output_amount,
+            )),
+            (None, None) => None,
+        };
+        if let Some((found_eu, found_output, found_output_amount)) = found_parts {
             self.recipe_max_eu = batch_recipe_max_eu(
                 tier,
-                found.eu,
+                found_eu,
                 self.recipe_energy,
                 self.efficiency,
                 self.multiplier,
@@ -9038,14 +5534,15 @@ impl BatchMachine {
                 self.used_eu += moved_eu;
                 energy_used_eu = moved_eu;
                 if self.recipe_energy > 0 && self.used_eu == self.recipe_energy {
-                    let leftover = ports.put(
-                        &ItemSpec::plain(found.output),
-                        found.output_amount.saturating_mul(self.multiplier),
+                    let leftover = ports.put_named(
+                        &found_output,
+                        None,
+                        found_output_amount.saturating_mul(self.multiplier),
                     );
                     debug_assert_eq!(leftover, 0, "a batch output without room is lost");
                     self.used_eu = 0;
                     finished = true;
-                    crafted = Some(found.id);
+                    crafted = jar_found.map(|recipe| recipe.id);
                 }
             }
         }
@@ -9061,6 +5558,7 @@ impl BatchMachine {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
 
         BatchTick {
@@ -9272,7 +5770,6 @@ pub fn array_formed_shape(
 enum ArrayRecipeRef {
     Canning(&'static CanningRecipe),
     Composter(ComposterRecipeRef),
-    Brewery(&'static BreweryRecipe),
 }
 
 impl ArrayRecipeRef {
@@ -9280,7 +5777,6 @@ impl ArrayRecipeRef {
         match self {
             Self::Canning(recipe) => recipe.id,
             Self::Composter(recipe) => recipe.id(),
-            Self::Brewery(recipe) => recipe.id,
         }
     }
 
@@ -9288,7 +5784,6 @@ impl ArrayRecipeRef {
         match self {
             Self::Canning(recipe) => recipe.eu,
             Self::Composter(recipe) => recipe.eu(),
-            Self::Brewery(_) => BREWERY_EU,
         }
     }
 
@@ -9297,7 +5792,6 @@ impl ArrayRecipeRef {
         match self {
             Self::Canning(recipe) => recipe.total_eu(),
             Self::Composter(recipe) => recipe.total_eu(),
-            Self::Brewery(recipe) => recipe.total_eu(),
         }
     }
 
@@ -9434,13 +5928,8 @@ impl ArrayRecipeRef {
                 .iter()
                 .map(|input| (input.item, input.amount))
                 .collect(),
-            Self::Composter(ComposterRecipeRef::Generated(row)) => {
-                vec![(ItemSpec::plain(row.item), row.amount)]
-            }
-            Self::Brewery(recipe) => vec![
-                (recipe.input, BREWERY_INPUT_COUNT),
-                (ItemSpec::plain(recipe.reagent), 1),
-            ],
+            // The generated composter and brewery families are deferred in the array
+            // (mojangtables gate): no generated row enters this enum.
         }
     }
 
@@ -9457,10 +5946,7 @@ impl ArrayRecipeRef {
                 .iter()
                 .map(|output| (output.item, output.amount))
                 .collect(),
-            Self::Composter(ComposterRecipeRef::Generated(_)) => {
-                vec![(ItemSpec::plain(BONE_MEAL), 2)]
-            }
-            Self::Brewery(recipe) => vec![(recipe.output, BREWERY_OUTPUT_COUNT)],
+            // Generated rows are deferred in the array (see item_inputs).
         }
     }
 
@@ -9477,8 +5963,7 @@ impl ArrayRecipeRef {
                 .iter()
                 .map(|input| (input.fluid, input.amount))
                 .collect(),
-            Self::Composter(ComposterRecipeRef::Generated(_)) => Vec::new(),
-            Self::Brewery(_) => vec![(BLAZING_ESSENCE, BREWERY_ESSENCE_MB)],
+            // Generated rows are deferred in the array (see item_inputs).
         }
     }
 
@@ -9495,7 +5980,7 @@ impl ArrayRecipeRef {
                 .iter()
                 .map(|output| (output.fluid, output.amount))
                 .collect(),
-            Self::Composter(ComposterRecipeRef::Generated(_)) | Self::Brewery(_) => Vec::new(),
+            // Generated rows are deferred in the array (see item_inputs).
         }
     }
 }
@@ -9508,10 +5993,9 @@ fn array_recipe_ref(family: ArrayFamily, id: &str) -> Option<ArrayRecipeRef> {
             .find(|recipe| recipe.id == id)
             .map(ArrayRecipeRef::Canning),
         ArrayFamily::Composter => composter_recipe_ref(id).map(ArrayRecipeRef::Composter),
-        ArrayFamily::Brewery => GENERATED_BREWERY
-            .iter()
-            .find(|recipe| recipe.id == id)
-            .map(ArrayRecipeRef::Brewery),
+        // Brewery rows are all runtime-resolved now; the array's generated-family
+        // half is deferred (mojangtables gate), so no brewery row resolves here.
+        ArrayFamily::Brewery => None,
     }
 }
 
@@ -9546,16 +6030,10 @@ fn array_candidate(
             {
                 return Some(found);
             }
-            GENERATED_COMPOST.iter().find_map(|row| {
-                try_recipe(ArrayRecipeRef::Composter(ComposterRecipeRef::Generated(
-                    row,
-                )))
-            })
+            // The generated composter family is deferred in the array (gate).
+            None
         }
-        ArrayFamily::Brewery => GENERATED_BREWERY
-            .iter()
-            .filter(|_| BREWERY_EU <= MAX_EU)
-            .find_map(|recipe| try_recipe(ArrayRecipeRef::Brewery(recipe))),
+        ArrayFamily::Brewery => None,
     }
 }
 
@@ -9873,9 +6351,6 @@ pub const BEACON_SHAPE_COUNT: usize = 4;
 pub const BEACON_MAX_EFFECTS: usize = 3;
 /// Ticks between effect applications (`tick`'s `gameTime % (4 * 20)`).
 pub const BEACON_APPLY_INTERVAL_TICKS: i64 = 80;
-/// An infinite potion effect counts as this many ticks before the halving
-/// (`calculateEffectResult`: 10 minutes).
-const BEACON_INFINITE_TICKS: i32 = 10 * 60 * 20;
 /// The casing the shape's bottom layer is built from, in this package's namespace
 /// (upstream MI's `steel_machine_casing`; a package may only own its namespace, slice 11).
 pub const BEACON_CASING_ID: &str = "extended_industrialization:steel_machine_casing";
@@ -9997,454 +6472,6 @@ pub const fn beacon_player_duration(layers: i32) -> i32 {
     (9 + layers * 2) * 20
 }
 
-/// One effect a vanilla potion carries: its id, amplifier and duration in ticks
-/// (-1 is infinite, as vanilla spells it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BeaconPotionEffect {
-    /// The effect id, namespaced.
-    pub id: &'static str,
-    /// The amplifier, from 0.
-    pub amplifier: i32,
-    /// The duration in ticks, -1 for infinite.
-    pub duration: i32,
-}
-
-/// One vanilla potion and the effects it carries (`Potions` at the pin).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BeaconPotion {
-    /// The potion id, namespaced (`minecraft:potion_contents.potion`).
-    pub id: &'static str,
-    /// Its effects.
-    pub effects: &'static [BeaconPotionEffect],
-}
-
-/// The vanilla potions (`tools/gen_beacon_potions.py` regenerates these rows from the
-/// pin's own potion table; modded potions are not carried — see `notes.md`).
-pub const BEACON_POTIONS: &[BeaconPotion] = &[
-    // GENERATED_BEACON_BEGIN
-    BeaconPotion {
-        id: "minecraft:water",
-        effects: &[],
-    },
-    BeaconPotion {
-        id: "minecraft:mundane",
-        effects: &[],
-    },
-    BeaconPotion {
-        id: "minecraft:thick",
-        effects: &[],
-    },
-    BeaconPotion {
-        id: "minecraft:awkward",
-        effects: &[],
-    },
-    BeaconPotion {
-        id: "minecraft:night_vision",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:night_vision",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_night_vision",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:night_vision",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:invisibility",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:invisibility",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_invisibility",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:invisibility",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:leaping",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:jump_boost",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_leaping",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:jump_boost",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_leaping",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:jump_boost",
-            amplifier: 1,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:fire_resistance",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:fire_resistance",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_fire_resistance",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:fire_resistance",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:swiftness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:speed",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_swiftness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:speed",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_swiftness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:speed",
-            amplifier: 1,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:slowness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:slowness",
-            amplifier: 0,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_slowness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:slowness",
-            amplifier: 0,
-            duration: 4800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_slowness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:slowness",
-            amplifier: 3,
-            duration: 400,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:turtle_master",
-        effects: &[
-            BeaconPotionEffect {
-                id: "minecraft:slowness",
-                amplifier: 3,
-                duration: 400,
-            },
-            BeaconPotionEffect {
-                id: "minecraft:resistance",
-                amplifier: 2,
-                duration: 400,
-            },
-        ],
-    },
-    BeaconPotion {
-        id: "minecraft:long_turtle_master",
-        effects: &[
-            BeaconPotionEffect {
-                id: "minecraft:slowness",
-                amplifier: 3,
-                duration: 800,
-            },
-            BeaconPotionEffect {
-                id: "minecraft:resistance",
-                amplifier: 2,
-                duration: 800,
-            },
-        ],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_turtle_master",
-        effects: &[
-            BeaconPotionEffect {
-                id: "minecraft:slowness",
-                amplifier: 5,
-                duration: 400,
-            },
-            BeaconPotionEffect {
-                id: "minecraft:resistance",
-                amplifier: 3,
-                duration: 400,
-            },
-        ],
-    },
-    BeaconPotion {
-        id: "minecraft:water_breathing",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:water_breathing",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_water_breathing",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:water_breathing",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:healing",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:instant_health",
-            amplifier: 0,
-            duration: 1,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_healing",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:instant_health",
-            amplifier: 1,
-            duration: 1,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:harming",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:instant_damage",
-            amplifier: 0,
-            duration: 1,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_harming",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:instant_damage",
-            amplifier: 1,
-            duration: 1,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:poison",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:poison",
-            amplifier: 0,
-            duration: 900,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_poison",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:poison",
-            amplifier: 0,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_poison",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:poison",
-            amplifier: 1,
-            duration: 432,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:regeneration",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:regeneration",
-            amplifier: 0,
-            duration: 900,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_regeneration",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:regeneration",
-            amplifier: 0,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_regeneration",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:regeneration",
-            amplifier: 1,
-            duration: 450,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strength",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:strength",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_strength",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:strength",
-            amplifier: 0,
-            duration: 9600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:strong_strength",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:strength",
-            amplifier: 1,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:weakness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:weakness",
-            amplifier: 0,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_weakness",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:weakness",
-            amplifier: 0,
-            duration: 4800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:luck",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:luck",
-            amplifier: 0,
-            duration: 6000,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:slow_falling",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:slow_falling",
-            amplifier: 0,
-            duration: 1800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:long_slow_falling",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:slow_falling",
-            amplifier: 0,
-            duration: 4800,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:wind_charged",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:wind_charged",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:weaving",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:weaving",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:oozing",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:oozing",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    BeaconPotion {
-        id: "minecraft:infested",
-        effects: &[BeaconPotionEffect {
-            id: "minecraft:infested",
-            amplifier: 0,
-            duration: 3600,
-        }],
-    },
-    // GENERATED_BEACON_END
-];
-
-/// The vanilla potion with this id (bare and namespaced spellings both resolve), if
-/// the table holds it.
-pub fn beacon_potion(id: &str) -> Option<&'static BeaconPotion> {
-    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
-    BEACON_POTIONS
-        .iter()
-        .find(|potion| potion.id == format!("minecraft:{bare}"))
-}
-
-/// Whether an effect is instantaneous (`MobEffect.isInstantenous`, the pin's table
-/// marks `instant_health`, `instant_damage` and `saturation`): the beacon skips
-/// those (`calculateEffectResult`).
-pub fn is_beacon_instant_effect(id: &str) -> bool {
-    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
-    matches!(bare, "instant_health" | "instant_damage" | "saturation")
-}
-
-/// What a potion gives the beacon (`calculateEffectResult`): its non-instantous,
-/// non-blacklisted effects (this mod's `electric_beacon/blacklist` tag ships no file
-/// in the jar, so the blacklist is empty) and the run length in ticks — half the
-/// shortest effect's duration (`durationMultiplier` 0.5), an infinite effect counting
-/// as ten minutes. `None` when nothing usable remains or there are more than
-/// [`BEACON_MAX_EFFECTS`] effects, in which case the potion is not consumed.
-fn beacon_effects_of(potion: &BeaconPotion) -> Option<(Vec<(&'static str, i32)>, i32)> {
-    let mut effects: Vec<(&'static str, i32)> = Vec::new();
-    let mut ticks = 0;
-    for effect in potion.effects {
-        if is_beacon_instant_effect(effect.id) {
-            continue;
-        }
-        effects.push((effect.id, effect.amplifier));
-        let duration = if effect.duration < 0 {
-            BEACON_INFINITE_TICKS
-        } else {
-            effect.duration
-        };
-        if ticks == 0 || duration < ticks {
-            ticks = duration;
-        }
-    }
-    if effects.is_empty() || effects.len() > BEACON_MAX_EFFECTS {
-        return None;
-    }
-    // ceil(ticks * 0.5) for ticks >= 0.
-    Some((effects, (ticks + 1) / 2))
-}
-
 /// What a beacon's tick reads and writes outside its own state: whether its shape
 /// holds and the beam reaches the sky, the world time, the potion in its input slot
 /// and the emptied bottle's way out, and the players it applies effects to.
@@ -10475,6 +6502,10 @@ pub trait BeaconPorts {
 pub struct BeaconTick {
     /// Whether the tick consumed a potion.
     pub consumed_potion: bool,
+    /// Whether the tick refused a potion in the input slot because no runtime read at
+    /// this pin resolves a named potion's effects (the mojangtables gate): nothing was
+    /// consumed, spent or applied.
+    pub blocked_potion: bool,
     /// EU the tick consumed (its buffer drained by that much FE).
     pub eu_used: i64,
     /// Whether the tick applied its effects to the players in range.
@@ -10585,24 +6616,17 @@ impl Beacon {
             return tick;
         }
         if self.remaining_ticks <= 0 {
-            let loaded = ports
-                .potion()
-                .and_then(|id| beacon_potion(&id).copied())
-                .and_then(|potion| beacon_effects_of(&potion));
-            match loaded {
-                Some((effects, ticks)) if ports.glass_room() => {
-                    ports.take_potion();
-                    ports.put_glass_bottle();
-                    self.effects = effects;
-                    self.total_ticks = ticks;
-                    self.remaining_ticks = ticks;
-                    tick.consumed_potion = true;
-                }
-                _ => {
-                    self.effects.clear();
-                    self.total_ticks = 0;
-                    self.remaining_ticks = 0;
-                }
+            // GATE (mojangtables slice): no runtime read at this pin resolves a named
+            // potion's effects, so a potion in the input slot is refused outright -
+            // not consumed, not spent on, nothing applied - instead of resolving it
+            // from a shipped vanilla table. A run already loaded (its effects saved by
+            // id) still counts down below.
+            self.effects.clear();
+            self.total_ticks = 0;
+            self.remaining_ticks = 0;
+            if ports.potion().is_some() {
+                tick.blocked_potion = true;
+                return tick;
             }
         }
         let cost_eu = i64::from(self.eu_per_tick());
@@ -13100,6 +9124,15 @@ mod tests {
         inputs: Vec<(ItemSpec, u32)>,
         outputs: Vec<(ItemSpec, u32)>,
         tanks: Vec<(Option<String>, i32)>,
+        /// Outputs a runtime-resolved candidate put, by name (the bench's static
+        /// `outputs` cannot hold a name the test did not spell statically).
+        named_outputs: Vec<(String, Option<String>, u32)>,
+        /// The runtime-resolved candidates this bench hands the machine, as the glue
+        /// would resolve them from the game's data.
+        canning_candidate: Option<CanningCandidate>,
+        compost_candidate: Option<CompostCandidate>,
+        brewery_candidate: Option<BreweryCandidate>,
+        batch_candidate: Option<BatchCandidate>,
     }
 
     impl Bench {
@@ -13141,6 +9174,47 @@ mod tests {
                 .filter(|(held, _)| *held == item)
                 .map(|(_, count)| *count)
                 .sum()
+        }
+
+        /// How many of the named item the output slots hold, for the assertions.
+        fn output_count_named(&self, item: &str, potion: Option<&str>) -> u32 {
+            self.outputs
+                .iter()
+                .filter(|(held, _)| held.id == item && held.potion == potion)
+                .map(|(_, count)| *count)
+                .sum::<u32>()
+                + self
+                    .named_outputs
+                    .iter()
+                    .filter(|(held, held_potion, _)| {
+                        held == item && held_potion.as_deref() == potion
+                    })
+                    .map(|(_, _, count)| *count)
+                    .sum::<u32>()
+        }
+
+        /// A bench whose glue resolves this canning candidate.
+        fn with_canning(mut self, candidate: CanningCandidate) -> Self {
+            self.canning_candidate = Some(candidate);
+            self
+        }
+
+        /// A bench whose glue resolves this composter candidate.
+        fn with_compost(mut self, candidate: CompostCandidate) -> Self {
+            self.compost_candidate = Some(candidate);
+            self
+        }
+
+        /// A bench whose glue resolves this brewery candidate.
+        fn with_brewery(mut self, candidate: BreweryCandidate) -> Self {
+            self.brewery_candidate = Some(candidate);
+            self
+        }
+
+        /// A bench whose glue resolves this smelting candidate.
+        fn with_batch(mut self, candidate: BatchCandidate) -> Self {
+            self.batch_candidate = Some(candidate);
+            self
         }
     }
 
@@ -13249,6 +9323,169 @@ mod tests {
             }
             amount - fits
         }
+
+        fn count_named(&self, item: &str, potion: Option<&str>) -> u32 {
+            self.inputs
+                .iter()
+                .filter(|(held, _)| held.id == item && held.potion == potion)
+                .map(|(_, count)| *count)
+                .sum()
+        }
+
+        fn take_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+            let mut left = amount;
+            let mut taken = 0;
+            self.inputs.retain_mut(|(held, count)| {
+                if left == 0 || held.id != item || held.potion != potion {
+                    return true;
+                }
+                let moved = (*count).min(left);
+                *count -= moved;
+                left -= moved;
+                taken += moved;
+                *count > 0
+            });
+            taken
+        }
+
+        fn room_named(&self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+            let mut room = 0;
+            for (held, count) in &self.outputs {
+                if held.id == item && held.potion == potion {
+                    room += STACK_SIZE.saturating_sub(*count);
+                }
+            }
+            for (held, held_potion, count) in &self.named_outputs {
+                if held == item && held_potion.as_deref() == potion {
+                    room += STACK_SIZE.saturating_sub(*count);
+                }
+            }
+            let used_slots = self.outputs.len() + self.named_outputs.len();
+            room += STACK_SIZE * (OUTPUT_SLOTS - used_slots.min(OUTPUT_SLOTS)) as u32;
+            room.min(amount)
+        }
+
+        fn put_named(&mut self, item: &str, potion: Option<&str>, amount: u32) -> u32 {
+            let mut left = amount;
+            for (held, held_potion, count) in &mut self.named_outputs {
+                if left == 0 {
+                    break;
+                }
+                if held != item || held_potion.as_deref() != potion {
+                    continue;
+                }
+                let fits = STACK_SIZE.saturating_sub(*count).min(left);
+                *count += fits;
+                left -= fits;
+            }
+            while left > 0 {
+                let fits = STACK_SIZE.min(left);
+                self.named_outputs
+                    .push((item.to_owned(), potion.map(ToOwned::to_owned), fits));
+                left -= fits;
+            }
+            left
+        }
+
+        fn generated_canning(&self) -> Option<CanningCandidate> {
+            self.canning_candidate.clone()
+        }
+
+        fn generated_canning_by_id(&self, id: &str) -> Option<CanningCandidate> {
+            self.canning_candidate
+                .clone()
+                .filter(|candidate| candidate.id == id)
+        }
+
+        fn generated_compost(&self) -> Option<CompostCandidate> {
+            self.compost_candidate.clone()
+        }
+
+        fn generated_compost_by_id(&self, id: &str) -> Option<CompostCandidate> {
+            self.compost_candidate
+                .clone()
+                .filter(|candidate| candidate.id == id)
+        }
+
+        fn generated_brewery(&self) -> Option<BreweryCandidate> {
+            self.brewery_candidate.clone()
+        }
+
+        fn generated_brewery_by_id(&self, id: &str) -> Option<BreweryCandidate> {
+            self.brewery_candidate
+                .clone()
+                .filter(|candidate| candidate.id == id)
+        }
+
+        fn generated_batch(&self) -> Option<BatchCandidate> {
+            self.batch_candidate.clone()
+        }
+
+        fn generated_batch_by_id(&self, id: &str) -> Option<BatchCandidate> {
+            self.batch_candidate
+                .clone()
+                .filter(|candidate| candidate.id == id)
+        }
+    }
+
+    /// Ticks a canning machine `ticks` times (a runtime-resolved run reports no jar
+    /// `crafted` id, so the run helpers that wait on one cannot drive it).
+    fn tick_n(machine: &mut Canning, bench: &mut Bench, ticks: usize) {
+        for _ in 0..ticks {
+            machine.tick(bench);
+        }
+    }
+
+    /// The canned-food candidate the glue derives for `food` at `nutrition`, with its
+    /// using-converts-to remainder item if it has one: tin cans x `canned_tin_count`.
+    fn canned_candidate(food: &str, nutrition: i32, remainder: Option<&str>) -> CanningCandidate {
+        let tin = canned_tin_count(nutrition).expect("a food");
+        let mut item_outputs = vec![(
+            OwnedSpec::plain("extended_industrialization:canned_food"),
+            tin,
+        )];
+        if let Some(remainder) = remainder {
+            item_outputs.push((OwnedSpec::plain(remainder), 1));
+        }
+        CanningCandidate {
+            id: canned_candidate_id(food),
+            eu: 2,
+            duration: 100,
+            item_inputs: vec![
+                (OwnedSpec::plain("extended_industrialization:tin_can"), tin),
+                (OwnedSpec::plain(food), 1),
+            ],
+            fluid_inputs: Vec::new(),
+            item_outputs,
+            fluid_outputs: Vec::new(),
+        }
+    }
+
+    /// The bucket-filling candidate the glue derives for `fluid` (its bucket item is
+    /// `bucket`, whose empty side is `empty`).
+    fn bucket_fill_candidate(fluid: &str, bucket: &str, empty: &str) -> CanningCandidate {
+        CanningCandidate {
+            id: bucket_fill_candidate_id(fluid),
+            eu: 2,
+            duration: 100,
+            item_inputs: vec![(OwnedSpec::plain(empty), 1)],
+            fluid_inputs: vec![(fluid.to_owned(), 1_000)],
+            item_outputs: vec![(OwnedSpec::plain(bucket), 1)],
+            fluid_outputs: Vec::new(),
+        }
+    }
+
+    /// The bucket-emptying candidate the glue derives for a filled bucket item.
+    fn bucket_empty_candidate(bucket: &str, fluid: &str, empty: &str) -> CanningCandidate {
+        CanningCandidate {
+            id: bucket_empty_candidate_id(bucket),
+            eu: 2,
+            duration: 100,
+            item_inputs: vec![(OwnedSpec::plain(bucket), 1)],
+            fluid_inputs: Vec::new(),
+            item_outputs: vec![(OwnedSpec::plain(empty), 1)],
+            fluid_outputs: vec![(fluid.to_owned(), 1_000)],
+        }
     }
 
     /// How many ticks the machine takes to finish one run, the crafting tick included.
@@ -13290,8 +9527,8 @@ mod tests {
     fn the_table_holds_the_jars_two_water_recipes() {
         assert_eq!(
             RECIPES.len(),
-            70,
-            "four manager recipes plus 66 generated rows (slices 23, 25, 26, 27 and 28)"
+            5,
+            "the jar's four rows plus EI's own mulch row; every other generated row              resolves at run time (the mojangtables gate)"
         );
         let fill =
             recipe("extended_industrialization:canning_machine/filling/minecraft/water_bottle")
@@ -13407,105 +9644,69 @@ mod tests {
     }
 
     #[test]
-    fn the_table_holds_the_generated_canned_food_rows() {
-        let apple = recipe(
-            "extended_industrialization:canning_machine/generated/canned_food/minecraft/apple",
-        )
-        .expect("the generated canned apple row");
+    fn the_canned_candidate_rules_follow_upstreams_generator() {
+        // ceil(nutrition/2) tin cans: apple 4 -> 2, rabbit stew 10 -> 5, crystallized 3 -> 2.
+        assert_eq!(canned_tin_count(4), Some(2));
+        assert_eq!(canned_tin_count(10), Some(5));
+        assert_eq!(canned_tin_count(3), Some(2));
+        assert_eq!(canned_tin_count(2), Some(1));
+        assert_eq!(canned_tin_count(1), Some(1));
+        assert_eq!(canned_tin_count(0), None, "a non-food names no row");
+        assert_eq!(canned_tin_count(-1), None);
+
+        let apple = canned_candidate("minecraft:apple", 4, None);
         assert_eq!((apple.eu, apple.duration), (2, 100));
+        assert_eq!(apple.id, "generated:canned_food|minecraft:apple");
+        assert_eq!(
+            generated_candidate_suffix(&apple.id, "canned_food"),
+            Some("minecraft:apple")
+        );
+        assert_eq!(generated_candidate_suffix(&apple.id, "compost"), None);
         assert_eq!(
             apple.item_inputs,
-            &[
-                ItemInput {
-                    item: ItemSpec::plain("extended_industrialization:tin_can"),
-                    amount: 2
-                },
-                ItemInput {
-                    item: ItemSpec::plain("minecraft:apple"),
-                    amount: 1
-                },
+            vec![
+                (OwnedSpec::plain("extended_industrialization:tin_can"), 2),
+                (OwnedSpec::plain("minecraft:apple"), 1),
             ]
         );
-        assert!(apple.fluid_inputs.is_empty());
         assert_eq!(
             apple.item_outputs,
-            &[ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 2
-            }]
+            vec![(
+                OwnedSpec::plain("extended_industrialization:canned_food"),
+                2
+            )]
         );
-        assert!(apple.fluid_outputs.is_empty());
 
-        let stew = recipe(
-            "extended_industrialization:canning_machine/generated/canned_food/minecraft/rabbit_stew",
-        )
-        .expect("the generated canned rabbit stew row");
+        let stew = canned_candidate("minecraft:rabbit_stew", 10, Some("minecraft:bowl"));
         assert_eq!(
             stew.item_outputs,
-            &[
-                ItemOutput {
-                    item: ItemSpec::plain("extended_industrialization:canned_food"),
-                    amount: 5
-                },
-                ItemOutput {
-                    item: ItemSpec::plain("minecraft:bowl"),
-                    amount: 1
-                },
+            vec![
+                (
+                    OwnedSpec::plain("extended_industrialization:canned_food"),
+                    5
+                ),
+                (OwnedSpec::plain("minecraft:bowl"), 1),
             ],
-            "the stew's bowl comes back as its usingConvertsTo remainder"
+            "the stew's bowl comes back as its remainder"
         );
 
+        // Mulch keeps its jar row: the item this package registers carries no food
+        // component (deviation 23), so the glue cannot derive its row.
         let mulch = recipe(
             "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/mulch",
         )
-        .expect("the generated canned mulch row");
+        .expect("the jar canned mulch row");
         assert_eq!(mulch.item_outputs[0].amount, 1);
 
-        assert!(
-            recipe(
-                "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/canned_food"
-            )
-            .is_none(),
-            "canned food itself is blacklisted upstream"
-        );
-        assert!(
-            recipe(
-                "extended_industrialization:canning_machine/generated/canned_food/minecraft/ominous_bottle"
-            )
-            .is_none(),
-            "the ominous bottle is blacklisted upstream"
-        );
-        let crystallized = recipe(
-            "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey",
-        )
-        .expect("the generated canned crystallized honey row");
-        assert_eq!((crystallized.eu, crystallized.duration), (2, 100));
+        // The jar blacklist stays EI's own two-id data for the glue's derivation.
         assert_eq!(
-            crystallized.item_inputs,
-            &[
-                ItemInput {
-                    item: ItemSpec::plain("extended_industrialization:tin_can"),
-                    amount: 2
-                },
-                ItemInput {
-                    item: ItemSpec::plain("extended_industrialization:crystallized_honey"),
-                    amount: 1
-                },
-            ],
-            "EIItems.java:102 nutrition 3 takes ceil(3/2) = 2 tin cans"
+            CANNED_FOOD_BLACKLIST,
+            [
+                "extended_industrialization:canned_food",
+                "minecraft:ominous_bottle"
+            ]
         );
-        assert!(crystallized.fluid_inputs.is_empty());
-        assert_eq!(
-            crystallized.item_outputs,
-            &[ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:canned_food"),
-                amount: 2
-            }],
-            "no remainder: upstream's food builder has no usingConvertsTo"
-        );
-        assert!(crystallized.fluid_outputs.is_empty());
     }
-
     #[test]
     fn a_crystallized_honey_run_takes_two_tin_cans_and_the_honey() {
         let mut machine = charged();
@@ -13514,16 +9715,15 @@ mod tests {
             .with_input(
                 ItemSpec::plain("extended_industrialization:crystallized_honey"),
                 1,
-            );
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey"
             )
-        );
+            .with_canning(canned_candidate(
+                "extended_industrialization:crystallized_honey",
+                3,
+                None,
+            ));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(
-            bench.output_count(ItemSpec::plain("extended_industrialization:canned_food")),
+            bench.output_count_named("extended_industrialization:canned_food", None),
             2
         );
         assert_eq!(
@@ -13537,6 +9737,7 @@ mod tests {
             0
         );
         assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
+        assert_eq!(machine.active_generated, None, "the run finished");
 
         // Wrong container: glass bottles instead of tin cans run nothing.
         let mut machine = charged();
@@ -13545,8 +9746,13 @@ mod tests {
             .with_input(
                 ItemSpec::plain("extended_industrialization:crystallized_honey"),
                 1,
-            );
-        assert_eq!(run_to_completion(&mut machine, &mut bench, 40), None);
+            )
+            .with_canning(canned_candidate(
+                "extended_industrialization:crystallized_honey",
+                3,
+                None,
+            ));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 2);
         assert_eq!(
             bench.count(&ItemSpec::plain(
@@ -13556,22 +9762,16 @@ mod tests {
         );
         assert_eq!(machine.energy, CAPACITY_FE, "nothing spent");
     }
-
     #[test]
     fn a_canned_food_run_takes_the_tin_cans_and_the_food() {
         let mut machine = charged();
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("extended_industrialization:tin_can"), 2)
-            .with_input(ItemSpec::plain("minecraft:apple"), 1);
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+            .with_input(ItemSpec::plain("minecraft:apple"), 1)
+            .with_canning(canned_candidate("minecraft:apple", 4, None));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/canned_food/minecraft/apple"
-            )
-        );
-        assert_eq!(
-            bench.output_count(ItemSpec::plain("extended_industrialization:canned_food")),
+            bench.output_count_named("extended_industrialization:canned_food", None),
             2
         );
         assert_eq!(
@@ -13585,196 +9785,80 @@ mod tests {
         let mut machine = charged();
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain(GLASS_BOTTLE), 2)
-            .with_input(ItemSpec::plain("minecraft:apple"), 1);
-        assert_eq!(run_to_completion(&mut machine, &mut bench, 40), None);
+            .with_input(ItemSpec::plain("minecraft:apple"), 1)
+            .with_canning(canned_candidate("minecraft:apple", 4, None));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(bench.count(&ItemSpec::plain(GLASS_BOTTLE)), 2);
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:apple")), 1);
         assert_eq!(machine.energy, CAPACITY_FE, "nothing spent");
     }
-
     #[test]
-    fn the_table_holds_the_generated_vanilla_bucket_rows() {
-        let fill = recipe(
-            "extended_industrialization:canning_machine/generated/filling/minecraft/water_bucket",
-        )
-        .expect("the generated water bucket filling row");
-        assert_eq!((fill.eu, fill.duration), (2, 100));
+    fn the_bucket_candidate_rules_follow_the_fluids_bucket() {
+        // The stem candidate the glue confirms against the game's fluid->bucket read.
         assert_eq!(
-            fill.fluid_inputs,
-            &[FluidInput {
-                fluid: WATER,
-                amount: 1_000
-            }]
+            bucket_fluid_candidate("minecraft:water_bucket").as_deref(),
+            Some("minecraft:water")
         );
         assert_eq!(
+            bucket_fluid_candidate("extended_industrialization:manure_bucket").as_deref(),
+            Some("extended_industrialization:manure")
+        );
+        assert_eq!(bucket_fluid_candidate("minecraft:bucket"), None);
+        assert_eq!(bucket_fluid_candidate("_bucket"), None);
+        assert_eq!(bucket_fluid_candidate("minecraft:stone"), None);
+
+        let fill = bucket_fill_candidate(WATER, "minecraft:water_bucket", "minecraft:bucket");
+        assert_eq!((fill.eu, fill.duration), (2, 100));
+        assert_eq!(fill.id, "generated:bucket_fill|minecraft:water");
+        assert_eq!(fill.fluid_inputs, vec![(WATER.to_owned(), 1_000)]);
+        assert_eq!(
             fill.item_inputs,
-            &[ItemInput {
-                item: ItemSpec::plain("minecraft:bucket"),
-                amount: 1
-            }]
+            vec![(OwnedSpec::plain("minecraft:bucket"), 1)]
         );
         assert_eq!(
             fill.item_outputs,
-            &[ItemOutput {
-                item: ItemSpec::plain("minecraft:water_bucket"),
-                amount: 1
-            }]
+            vec![(OwnedSpec::plain("minecraft:water_bucket"), 1)]
         );
 
-        let lava = recipe(
-            "extended_industrialization:canning_machine/generated/emptying/minecraft/lava_bucket",
-        )
-        .expect("the generated lava bucket emptying row");
+        let empty = bucket_empty_candidate(
+            "minecraft:lava_bucket",
+            "minecraft:lava",
+            "minecraft:bucket",
+        );
+        assert_eq!(empty.id, "generated:bucket_empty|minecraft:lava_bucket");
         assert_eq!(
-            lava.fluid_outputs,
-            &[FluidOutput {
-                fluid: "minecraft:lava",
-                amount: 1_000
-            }]
+            empty.fluid_outputs,
+            vec![("minecraft:lava".to_owned(), 1_000)]
         );
         assert_eq!(
-            lava.item_outputs,
-            &[ItemOutput {
-                item: ItemSpec::plain("minecraft:bucket"),
-                amount: 1
-            }]
+            empty.item_outputs,
+            vec![(OwnedSpec::plain("minecraft:bucket"), 1)]
         );
-        let honey_fill = recipe(
-            "extended_industrialization:canning_machine/generated/filling/extended_industrialization/honey_bucket",
-        )
-        .expect("the generated EI honey bucket filling row");
-        assert_eq!((honey_fill.eu, honey_fill.duration), (2, 100));
+
+        // EI's own fluids name their buckets the same way (slices 25-27).
+        let honey = bucket_fill_candidate(
+            HONEY,
+            "extended_industrialization:honey_bucket",
+            "minecraft:bucket",
+        );
+        assert_eq!(honey.fluid_inputs, vec![(HONEY.to_owned(), 1_000)]);
         assert_eq!(
-            honey_fill.fluid_inputs,
-            &[FluidInput {
-                fluid: HONEY,
-                amount: 1_000
-            }]
+            bucket_fluid_candidate("extended_industrialization:honey_bucket").as_deref(),
+            Some(HONEY)
         );
-        assert_eq!(
-            honey_fill.item_inputs,
-            &[ItemInput {
-                item: ItemSpec::plain("minecraft:bucket"),
-                amount: 1
-            }]
-        );
-        assert_eq!(
-            honey_fill.item_outputs,
-            &[ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:honey_bucket"),
-                amount: 1
-            }]
-        );
-        let distilled_fill = recipe(
-            "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket",
-        )
-        .expect("the generated EI distilled water bucket filling row");
-        assert_eq!((distilled_fill.eu, distilled_fill.duration), (2, 100));
-        assert_eq!(
-            distilled_fill.fluid_inputs,
-            &[FluidInput {
-                fluid: "extended_industrialization:distilled_water",
-                amount: 1_000
-            }]
-        );
-        assert_eq!(
-            distilled_fill.item_inputs,
-            &[ItemInput {
-                item: ItemSpec::plain("minecraft:bucket"),
-                amount: 1
-            }]
-        );
-        assert_eq!(
-            distilled_fill.item_outputs,
-            &[ItemOutput {
-                item: ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
-                amount: 1
-            }]
-        );
-        for (path, fluid, bucket) in [
-            (
-                "manure",
-                "extended_industrialization:manure",
-                "extended_industrialization:manure_bucket",
-            ),
-            (
-                "composted_manure",
-                "extended_industrialization:composted_manure",
-                "extended_industrialization:composted_manure_bucket",
-            ),
-            (
-                "phosphoric_acid",
-                "extended_industrialization:phosphoric_acid",
-                "extended_industrialization:phosphoric_acid_bucket",
-            ),
-            (
-                "potassium_chloride",
-                "extended_industrialization:potassium_chloride",
-                "extended_industrialization:potassium_chloride_bucket",
-            ),
-            (
-                "potassium_hydroxide",
-                "extended_industrialization:potassium_hydroxide",
-                "extended_industrialization:potassium_hydroxide_bucket",
-            ),
-            (
-                "npk_fertilizer",
-                "extended_industrialization:npk_fertilizer",
-                "extended_industrialization:npk_fertilizer_bucket",
-            ),
-        ] {
-            let fill = recipe(&format!(
-                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/{path}_bucket"
-            ))
-            .expect("the generated EI bucket filling row");
-            assert_eq!((fill.eu, fill.duration), (2, 100), "{path} filling");
-            assert_eq!(
-                fill.fluid_inputs,
-                &[FluidInput {
-                    fluid,
-                    amount: 1_000
-                }],
-                "{path} filling takes 1000 mB"
-            );
-            assert_eq!(
-                fill.item_outputs,
-                &[ItemOutput {
-                    item: ItemSpec::plain(bucket),
-                    amount: 1
-                }],
-                "{path} filling gives its bucket"
-            );
-            let empty = recipe(&format!(
-                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/{path}_bucket"
-            ))
-            .expect("the generated EI bucket emptying row");
-            assert_eq!(
-                empty.fluid_outputs,
-                &[FluidOutput {
-                    fluid,
-                    amount: 1_000
-                }],
-                "{path} emptying gives 1000 mB"
-            );
-            assert_eq!(
-                empty.item_inputs,
-                &[ItemInput {
-                    item: ItemSpec::plain(bucket),
-                    amount: 1
-                }],
-                "{path} emptying takes its bucket"
-            );
-        }
     }
-
     #[test]
     fn a_manure_bucket_run_takes_1000_mb_and_the_bucket() {
         let mut machine = charged();
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:bucket"), 1)
-            .with_fluid(INPUT_TANK, MANURE, 999);
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(crafted, None, "999 mB of manure cannot fill a bucket");
+            .with_fluid(INPUT_TANK, MANURE, 999)
+            .with_canning(bucket_fill_candidate(
+                MANURE,
+                "extended_industrialization:manure_bucket",
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:bucket")), 1);
         assert_eq!(bench.fluid(INPUT_TANK, MANURE), 999, "nothing spent");
         assert_eq!(machine.energy, CAPACITY_FE, "no run started, no FE spent");
@@ -13782,73 +9866,69 @@ mod tests {
         let mut machine = charged();
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:bucket"), 1)
-            .with_fluid(INPUT_TANK, MANURE, 1_000);
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+            .with_fluid(INPUT_TANK, MANURE, 1_000)
+            .with_canning(bucket_fill_candidate(
+                MANURE,
+                "extended_industrialization:manure_bucket",
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/manure_bucket"
-            )
-        );
-        assert_eq!(
-            bench.output_count(ItemSpec::plain("extended_industrialization:manure_bucket")),
+            bench.output_count_named("extended_industrialization:manure_bucket", None),
             1
         );
         assert_eq!(bench.fluid(INPUT_TANK, MANURE), 0, "1000 mB spent");
         assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
 
         let mut machine = charged();
-        let mut bench = Bench::new().with_input(
-            ItemSpec::plain("extended_industrialization:manure_bucket"),
-            1,
-        );
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/manure_bucket"
+        let mut bench = Bench::new()
+            .with_input(
+                ItemSpec::plain("extended_industrialization:manure_bucket"),
+                1,
             )
-        );
-        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+            .with_canning(bucket_empty_candidate(
+                "extended_industrialization:manure_bucket",
+                MANURE,
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
+        assert_eq!(bench.output_count_named("minecraft:bucket", None), 1);
         assert_eq!(bench.fluid(OUTPUT_TANK, MANURE), 1_000);
     }
-
     #[test]
     fn a_honey_bucket_run_takes_1000_mb_and_the_bucket() {
         let mut machine = charged();
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:bucket"), 1)
-            .with_fluid(INPUT_TANK, HONEY, 1_000);
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
+            .with_fluid(INPUT_TANK, HONEY, 1_000)
+            .with_canning(bucket_fill_candidate(
+                HONEY,
+                "extended_industrialization:honey_bucket",
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/honey_bucket"
-            )
-        );
-        assert_eq!(
-            bench.output_count(ItemSpec::plain("extended_industrialization:honey_bucket")),
+            bench.output_count_named("extended_industrialization:honey_bucket", None),
             1
         );
         assert_eq!(bench.fluid(INPUT_TANK, HONEY), 0, "1000 mB spent");
         assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
 
         let mut machine = charged();
-        let mut bench = Bench::new().with_input(
-            ItemSpec::plain("extended_industrialization:honey_bucket"),
-            1,
-        );
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/honey_bucket"
+        let mut bench = Bench::new()
+            .with_input(
+                ItemSpec::plain("extended_industrialization:honey_bucket"),
+                1,
             )
-        );
-        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+            .with_canning(bucket_empty_candidate(
+                "extended_industrialization:honey_bucket",
+                HONEY,
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
+        assert_eq!(bench.output_count_named("minecraft:bucket", None), 1);
         assert_eq!(bench.fluid(OUTPUT_TANK, HONEY), 1_000);
     }
-
     #[test]
     fn a_distilled_water_bucket_run_takes_1000_mb_and_the_bucket() {
         let mut machine = charged();
@@ -13858,18 +9938,15 @@ mod tests {
                 INPUT_TANK,
                 "extended_industrialization:distilled_water",
                 1_000,
-            );
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/filling/extended_industrialization/distilled_water_bucket"
             )
-        );
+            .with_canning(bucket_fill_candidate(
+                "extended_industrialization:distilled_water",
+                "extended_industrialization:distilled_water_bucket",
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
         assert_eq!(
-            bench.output_count(ItemSpec::plain(
-                "extended_industrialization:distilled_water_bucket"
-            )),
+            bench.output_count_named("extended_industrialization:distilled_water_bucket", None),
             1
         );
         assert_eq!(
@@ -13880,57 +9957,51 @@ mod tests {
         assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
 
         let mut machine = charged();
-        let mut bench = Bench::new().with_input(
-            ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
-            1,
-        );
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/emptying/extended_industrialization/distilled_water_bucket"
+        let mut bench = Bench::new()
+            .with_input(
+                ItemSpec::plain("extended_industrialization:distilled_water_bucket"),
+                1,
             )
-        );
-        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+            .with_canning(bucket_empty_candidate(
+                "extended_industrialization:distilled_water_bucket",
+                "extended_industrialization:distilled_water",
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
+        assert_eq!(bench.output_count_named("minecraft:bucket", None), 1);
         assert_eq!(
             bench.fluid(OUTPUT_TANK, "extended_industrialization:distilled_water"),
             1_000
         );
     }
-
     #[test]
     fn a_bucket_filling_run_takes_1000_mb_and_the_bucket() {
         let mut machine = charged();
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:bucket"), 1)
-            .with_fluid(INPUT_TANK, WATER, 1_000);
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/filling/minecraft/water_bucket"
-            )
-        );
-        assert_eq!(
-            bench.output_count(ItemSpec::plain("minecraft:water_bucket")),
-            1
-        );
+            .with_fluid(INPUT_TANK, WATER, 1_000)
+            .with_canning(bucket_fill_candidate(
+                WATER,
+                "minecraft:water_bucket",
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
+        assert_eq!(bench.output_count_named("minecraft:water_bucket", None), 1);
         assert_eq!(bench.fluid(INPUT_TANK, WATER), 0, "1000 mB spent");
         assert_eq!(machine.energy, CAPACITY_FE - 2_000, "200 EU spent");
 
         let mut machine = charged();
-        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:water_bucket"), 1);
-        let crafted = run_to_completion(&mut machine, &mut bench, 40);
-        assert_eq!(
-            crafted,
-            Some(
-                "extended_industrialization:canning_machine/generated/emptying/minecraft/water_bucket"
-            )
-        );
-        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:bucket")), 1);
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:water_bucket"), 1)
+            .with_canning(bucket_empty_candidate(
+                "minecraft:water_bucket",
+                WATER,
+                "minecraft:bucket",
+            ));
+        tick_n(&mut machine, &mut bench, 40);
+        assert_eq!(bench.output_count_named("minecraft:bucket", None), 1);
         assert_eq!(bench.fluid(OUTPUT_TANK, WATER), 1_000);
     }
-
     #[test]
     fn honey_filling_takes_the_bottle_and_250_mb_and_gives_a_honey_bottle() {
         let mut machine = charged();
@@ -15684,23 +11755,35 @@ mod tests {
         assert_eq!(compost_amount_needed(0.65), 6);
         assert_eq!(compost_amount_needed(0.85), 4);
         assert_eq!(compost_amount_needed(1.00), 4);
-        assert_eq!(GENERATED_COMPOST.len(), 122);
-        let cake = GENERATED_COMPOST
-            .iter()
-            .find(|row| row.item == "minecraft:cake")
-            .expect("cake is compostable");
+        // The runtime candidate amount: the same formula over a resolved chance,
+        // refused where no amount can be named.
+        assert_eq!(compost_candidate_amount(0.30), Some(13));
+        assert_eq!(compost_candidate_amount(1.00), Some(4));
+        assert_eq!(compost_candidate_amount(0.0), None);
+        assert_eq!(compost_candidate_amount(-0.5), None);
+        assert_eq!(compost_candidate_amount(f32::NAN), None);
+        assert_eq!(compost_candidate_amount(f32::INFINITY), None);
+        // Cake at 100% takes 4 (the old table's row), wheat seeds at 30% take 13.
+        let cake = CompostCandidate {
+            id: compost_candidate_id("minecraft:cake"),
+            item: "minecraft:cake".to_owned(),
+            amount: compost_candidate_amount(1.00).expect("cake chance"),
+        };
         assert_eq!(cake.amount, 4);
-        let seeds = GENERATED_COMPOST
-            .iter()
-            .find(|row| row.item == "minecraft:wheat_seeds")
-            .expect("wheat seeds are compostable");
-        assert_eq!(seeds.amount, 13);
+        assert_eq!(cake.id, "generated:compost|minecraft:cake");
         assert_eq!(
-            composter_recipe_id(cake.id),
-            Some("extended_industrialization:composter/generated/minecraft/cake_to_bonemeal")
+            compost_candidate_amount(0.30),
+            Some(13),
+            "wheat seeds at 30% take 13"
+        );
+        // No generated id resolves as a jar row any more.
+        assert_eq!(
+            composter_recipe_id(
+                "extended_industrialization:composter/generated/minecraft/cake_to_bonemeal"
+            ),
+            None
         );
     }
-
     #[test]
     fn the_electric_composter_makes_composted_manure_for_400_eu() {
         let mut bench = Bench::new()
@@ -15811,13 +11894,16 @@ mod tests {
     fn the_generated_recipe_makes_bone_meal_on_the_bronze_composter() {
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:cake"), 4)
-            .with_fluid(0, STEAM, 200);
+            .with_fluid(0, STEAM, 200)
+            .with_compost(CompostCandidate {
+                id: compost_candidate_id("minecraft:cake"),
+                item: "minecraft:cake".to_owned(),
+                amount: 4,
+            });
         let mut machine = Composter::new(ComposterTier::Bronze);
-        let done = run_composter(&mut machine, &mut bench, 300);
-        assert_eq!(
-            done,
-            Some("extended_industrialization:composter/generated/minecraft/cake_to_bonemeal")
-        );
+        for _ in 0..300 {
+            machine.tick(&mut bench);
+        }
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:cake")), 0);
         assert_eq!(
             bench.output_count(ItemSpec::plain(BONE_MEAL)),
@@ -15825,8 +11911,8 @@ mod tests {
             "two bone meal in the output slots"
         );
         assert_eq!(bench.fluid(0, STEAM), 0, "200 mB of steam paid");
+        assert_eq!(machine.active_generated, None, "the run finished");
     }
-
     #[test]
     fn a_composter_without_energy_or_inputs_runs_nothing() {
         // No FE: the cake stays.
@@ -15865,6 +11951,17 @@ mod tests {
         None
     }
 
+    /// The water + nether wart -> awkward candidate the glue resolves from the
+    /// brewing recipes in force.
+    fn awkward_candidate() -> BreweryCandidate {
+        BreweryCandidate {
+            id: brewing_candidate_id("minecraft:potion_water_nether_wart"),
+            input: OwnedSpec::with_potion("minecraft:potion", "minecraft:water"),
+            reagent: "minecraft:nether_wart".to_owned(),
+            output: OwnedSpec::with_potion("minecraft:potion", "minecraft:awkward"),
+        }
+    }
+
     /// Four water bottles and one nether wart beside `essence_mb` of blazing essence.
     fn water_and_wart(essence_mb: i32) -> Bench {
         Bench::new()
@@ -15874,6 +11971,7 @@ mod tests {
             )
             .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
             .with_fluid(0, BLAZING_ESSENCE, essence_mb)
+            .with_brewery(awkward_candidate())
     }
 
     #[test]
@@ -15898,44 +11996,34 @@ mod tests {
     }
 
     #[test]
-    fn the_generated_brewery_table_holds_the_vanilla_brewing_graph() {
-        assert_eq!(GENERATED_BREWERY.len(), 279);
+    fn the_brewery_candidate_comes_from_the_brewing_recipes_in_force() {
         assert_eq!((BREWERY_EU, BREWERY_DURATION), (4, 100));
         assert_eq!(BREWERY_INPUT_COUNT, 4);
         assert_eq!(BREWERY_OUTPUT_COUNT, 4);
         assert_eq!(BREWERY_ESSENCE_MB, 1);
-        let row = GENERATED_BREWERY
-            .iter()
-            .find(|row| {
-                row.id
-                    == "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"
-            })
-            .expect("water + nether wart brews awkward");
+        let candidate = awkward_candidate();
         assert_eq!(
-            row.id,
-            "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"
+            candidate.id,
+            "generated:brewing|minecraft:potion_water_nether_wart"
         );
         assert_eq!(
-            row.input,
-            ItemSpec::with_potion("minecraft:potion", "minecraft:water")
+            candidate.input,
+            OwnedSpec::with_potion("minecraft:potion", "minecraft:water")
         );
         assert_eq!(
-            row.output,
-            ItemSpec::with_potion("minecraft:potion", "minecraft:awkward")
+            candidate.output,
+            OwnedSpec::with_potion("minecraft:potion", "minecraft:awkward")
         );
-        assert_eq!(brewery_recipe_id(row.id), Some(row.id));
+        assert_eq!(candidate.total_eu(), 400);
     }
-
     #[test]
     fn the_electric_brewery_brews_four_awkward_potions_for_400_eu() {
         let mut bench = water_and_wart(10);
         let mut machine = Brewery::new(BreweryTier::Electric);
         assert_eq!(machine.insert_fe(4_000), 4_000);
-        let done = run_brewery(&mut machine, &mut bench, 200);
-        assert_eq!(
-            done,
-            Some("extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart")
-        );
+        for _ in 0..200 {
+            machine.tick(&mut bench);
+        }
         assert_eq!(
             bench.count(&ItemSpec::with_potion(
                 "minecraft:potion",
@@ -15951,16 +12039,13 @@ mod tests {
             "exactly 1 mB of blazing essence is consumed"
         );
         assert_eq!(
-            bench.output_count(ItemSpec::with_potion(
-                "minecraft:potion",
-                "minecraft:awkward"
-            )),
+            bench.output_count_named("minecraft:potion", Some("minecraft:awkward")),
             4,
             "exactly four potions come out"
         );
         assert_eq!(machine.energy, 0, "exactly 400 EU spent");
+        assert_eq!(machine.active_generated, None, "the run finished");
     }
-
     #[test]
     fn the_steel_brewery_brews_paying_steam() {
         let mut bench = Bench::new()
@@ -15970,24 +12055,19 @@ mod tests {
             )
             .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
             .with_fluid(0, STEAM, 400)
-            .with_fluid(1, BLAZING_ESSENCE, 10);
+            .with_fluid(1, BLAZING_ESSENCE, 10)
+            .with_brewery(awkward_candidate());
         let mut machine = Brewery::new(BreweryTier::Steel);
-        let done = run_brewery(&mut machine, &mut bench, 300);
-        assert_eq!(
-            done,
-            Some("extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart")
-        );
+        for _ in 0..300 {
+            machine.tick(&mut bench);
+        }
         assert_eq!(bench.fluid(0, STEAM), 0, "400 mB of steam paid");
         assert_eq!(bench.fluid(1, BLAZING_ESSENCE), 9);
         assert_eq!(
-            bench.output_count(ItemSpec::with_potion(
-                "minecraft:potion",
-                "minecraft:awkward"
-            )),
+            bench.output_count_named("minecraft:potion", Some("minecraft:awkward")),
             4
         );
     }
-
     #[test]
     fn a_steam_less_steel_brewery_runs_nothing() {
         let mut bench = Bench::new()
@@ -15996,7 +12076,8 @@ mod tests {
                 4,
             )
             .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
-            .with_fluid(1, BLAZING_ESSENCE, 10);
+            .with_fluid(1, BLAZING_ESSENCE, 10)
+            .with_brewery(awkward_candidate());
         let mut machine = Brewery::new(BreweryTier::Steel);
         assert_eq!(run_brewery(&mut machine, &mut bench, 40), None);
         assert_eq!(bench.fluid(1, BLAZING_ESSENCE), 10);
@@ -16030,7 +12111,8 @@ mod tests {
                 4,
             )
             .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
-            .with_fluid(0, BLAZING_ESSENCE, 10);
+            .with_fluid(0, BLAZING_ESSENCE, 10)
+            .with_brewery(awkward_candidate());
         let mut machine = Brewery::new(BreweryTier::Electric);
         machine.insert_fe(32_000);
         assert_eq!(run_brewery(&mut machine, &mut bench, 40), None);
@@ -16627,42 +12709,77 @@ mod tests {
         );
     }
 
+    /// The smelting candidate the glue resolves for one recipe at `cooking` ticks:
+    /// MI's conversion is 2 EU a tick for the cooking time.
+    fn smelting_candidate(
+        recipe: &str,
+        input: &str,
+        output: &str,
+        output_amount: u32,
+        cooking: u32,
+    ) -> BatchCandidate {
+        BatchCandidate {
+            id: smelting_candidate_id(recipe, input),
+            input: input.to_owned(),
+            input_amount: 1,
+            output: output.to_owned(),
+            output_amount,
+            eu: SMELTING_EU,
+            duration: i32::try_from(cooking).unwrap_or(i32::MAX),
+        }
+    }
+
     #[test]
     fn the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam() {
         // One smelting run: 2 EU x 200 ticks = 400 EU; batch 8 at 75% = 2,400 mB of steam,
         // 8 cobblestone out, inputs consumed.
+        let candidate = smelting_candidate(
+            "minecraft:cobblestone",
+            "minecraft:cobblestone",
+            "minecraft:stone",
+            1,
+            200,
+        );
+        assert_eq!(
+            (candidate.eu, candidate.duration),
+            (2, 200),
+            "2 EU a tick for the cooking time"
+        );
+        assert_eq!(candidate.total_eu(), 400, "2 EU x 200 ticks");
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:cobblestone"), 8)
-            .with_fluid(0, STEAM, 2400);
+            .with_fluid(0, STEAM, 2400)
+            .with_batch(candidate);
         let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
-        let mut crafted = None;
         for _ in 0..2000 {
-            let tick = machine.tick(&mut bench, Some(0));
-            if tick.crafted.is_some() {
-                crafted = tick.crafted;
-                break;
-            }
+            machine.tick(&mut bench, Some(0));
         }
-        assert!(crafted.is_some(), "the batch finished");
         assert_eq!(machine.multiplier, 8);
         assert_eq!(
             bench.fluid(0, STEAM),
             0,
             "exactly one batch cycle's steam spent"
         );
-        assert_eq!(bench.output_count(ItemSpec::plain("minecraft:stone")), 8);
+        assert_eq!(bench.output_count_named("minecraft:stone", None), 8);
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:cobblestone")), 0);
+        assert_eq!(machine.active_generated, None, "the run finished");
         // The readout after a reload still names the finished run's batch.
         let reloaded = BatchMachine::from_saved(BatchTier::SteamFurnace, &machine.saved());
         assert_eq!(reloaded.multiplier, 8);
     }
-
     #[test]
     fn the_batch_multiplier_is_capped_by_inputs_and_output_room() {
         // 3 cobblestone in: batch 3, total 400 x 3 x 75% = 900 mB.
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:cobblestone"), 3)
-            .with_fluid(0, STEAM, 900);
+            .with_fluid(0, STEAM, 900)
+            .with_batch(smelting_candidate(
+                "minecraft:cobblestone",
+                "minecraft:cobblestone",
+                "minecraft:stone",
+                1,
+                200,
+            ));
         let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
         machine.tick(&mut bench, Some(0));
         assert_eq!(machine.multiplier, 3);
@@ -16671,12 +12788,19 @@ mod tests {
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:cobblestone"), 8)
             .with_fluid(0, STEAM, 2400)
-            .with_output_full(ItemSpec::plain("minecraft:stone"), 64);
+            .with_output_full(ItemSpec::plain("minecraft:stone"), 64)
+            .with_batch(smelting_candidate(
+                "minecraft:cobblestone",
+                "minecraft:cobblestone",
+                "minecraft:stone",
+                1,
+                200,
+            ));
         let mut machine = BatchMachine::from_saved(BatchTier::SteamFurnace, &BatchSaved::default());
         for _ in 0..10 {
             machine.tick(&mut bench, Some(0));
         }
-        assert_eq!(machine.active, None);
+        assert_eq!(machine.active_id(), None);
         assert_eq!(bench.fluid(0, STEAM), 2400);
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:cobblestone")), 8);
     }
@@ -16703,8 +12827,9 @@ mod tests {
         assert_eq!(machine.multiplier, 16);
         assert_eq!(machine.energy, 0, "exactly one batch cycle's FE spent");
         assert_eq!(
-            bench.output_count(ItemSpec::plain("minecraft:cobblestone")),
-            16
+            bench.output_count_named("minecraft:cobblestone", None),
+            16,
+            "the batch output went through the named put"
         );
         assert_eq!(bench.count(&ItemSpec::plain("minecraft:stone")), 0);
     }
@@ -16735,7 +12860,15 @@ mod tests {
     fn the_electric_furnace_kanthal_tier_batches_thirty_two() {
         // Kanthal shape index 1: max multiplier 32; 32 raw iron start one run whose total is
         // 400 EU x 32 x 75% = 9,600 EU.
-        let mut bench = Bench::new().with_input(ItemSpec::plain("minecraft:raw_iron"), 32);
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:raw_iron"), 32)
+            .with_batch(smelting_candidate(
+                "minecraft:iron_ore",
+                "minecraft:raw_iron",
+                "minecraft:iron_ingot",
+                1,
+                200,
+            ));
         let mut machine = BatchMachine::from_saved(
             BatchTier::ElectricFurnace,
             &BatchSaved {
@@ -16752,7 +12885,6 @@ mod tests {
             "inputs taken at the start"
         );
     }
-
     #[test]
     fn only_this_machines_block_entity_is_answered() {
         assert!(Canning::is_machine(MACHINE_ID));
@@ -17027,9 +13159,10 @@ mod tests {
     }
 
     #[test]
-    fn the_array_runs_a_brewery_batch_on_the_same_surface() {
-        // One electric brewery: 4 water bottles + 1 nether wart + 1 mB of blazing essence
-        // (4 EU x 100 = 400 EU = 4,000 FE) for 4 awkward potions.
+    fn the_array_defers_the_generated_brewery_family() {
+        // The array's brewery family is deferred with the mojangtables gate: every
+        // brewery row is runtime-resolved, and the array has no batch candidate
+        // resolution, so a placed brewery runs nothing and spends nothing.
         let mut bench = Bench::new()
             .with_input(ItemSpec::potion(WATER_POTION), 4)
             .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
@@ -17042,21 +13175,26 @@ mod tests {
             Some(ArrayFamily::Brewery),
         );
         let placed = Some((ArrayFamily::Brewery, 1));
-        let mut crafted = None;
-        for _ in 0..2000 {
-            let tick = machine.tick(&mut bench, Some(0), placed);
-            if tick.crafted.is_some() {
-                crafted = tick.crafted;
-                break;
-            }
+        for _ in 0..200 {
+            machine.tick(&mut bench, Some(0), placed);
         }
-        assert!(crafted.is_some(), "the brewing batch finished");
-        assert_eq!(machine.multiplier, 1);
-        assert_eq!(machine.energy, 0);
-        assert_eq!(bench.output_count(ItemSpec::potion("minecraft:awkward")), 4);
-        assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 0);
+        assert_eq!(machine.energy, 4000, "the deferred family spends no FE");
+        assert_eq!(machine.active, None);
+        assert_eq!(
+            bench.count(&ItemSpec::potion(WATER_POTION)),
+            4,
+            "nothing was taken"
+        );
+        assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 1);
+        assert_eq!(
+            array_recipe_id(
+                ArrayFamily::Brewery,
+                "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"
+            ),
+            None,
+            "no brewery row resolves in the array"
+        );
     }
-
     #[test]
     fn a_misshaped_or_machineless_array_spends_nothing() {
         let bench_with_inputs = || {
@@ -17254,56 +13392,64 @@ mod tests {
     }
 
     #[test]
-    fn a_powered_beacon_consumes_one_potion_and_pays_256_eu_per_effect() {
-        // One effect: 256 EU a tick. The potion is taken and a glass bottle put out on
-        // the tick the run starts; the effect lands on players only on the 80-tick
-        // boundary, for the layer's duration, and that tick's payment decrements the
-        // remaining ticks.
+    fn a_potion_in_the_slot_is_refused_and_nothing_moves() {
+        // The mojangtables gate: no runtime read at this pin resolves a named potion's
+        // effects, so the beacon does not consume the potion, spend FE or apply
+        // anything - the shipped vanilla potion table is gone.
         let mut bench = BeaconBench::new(Some("minecraft:swiftness"));
         let mut beacon = Beacon::from_saved(&BeaconSaved {
             energy: 2_560,
             ..BeaconSaved::default()
         });
         let tick = beacon.tick(&mut bench);
-        assert!(tick.consumed_potion);
-        assert!(tick.active);
-        assert!(!tick.applied, "t=100 is no 80-tick boundary");
-        assert_eq!(tick.eu_used, 256);
-        assert_eq!(beacon.energy, 0, "one cycle's FE spent to 0");
-        assert_eq!(beacon.effects, vec![("minecraft:speed", 0)]);
+        assert!(tick.blocked_potion, "the potion is refused, recorded");
+        assert!(!tick.consumed_potion && !tick.active && !tick.applied);
+        assert_eq!(beacon.energy, 2_560, "nothing spent");
+        assert_eq!(bench.bottles, 0);
         assert_eq!(
-            beacon.total_ticks, 1_800,
-            "3600 halved (the 0.5 multiplier)"
+            bench.potion.as_deref(),
+            Some("minecraft:swiftness"),
+            "the potion stays in the slot"
         );
-        assert_eq!(beacon.remaining_ticks, 1_799, "the paid tick decrements");
-        assert_eq!(bench.bottles, 1, "the empty bottle comes back out");
-        assert_eq!(bench.potion, None, "the potion was taken");
         assert!(bench.applied.is_empty());
-        // The next payment, on a boundary tick, applies the effect for 220 ticks.
+
+        // A run loaded before the gate (its effects saved by id) still pays and
+        // applies: the countdown needs no table.
+        bench.potion = None;
         bench.time = 160;
-        beacon.energy = beacon.insert_fe(2_560);
-        let tick = beacon.tick(&mut bench);
-        assert!(!tick.consumed_potion, "the run is already fed");
-        assert!(tick.applied);
-        assert_eq!(beacon.energy, 0);
-        assert_eq!(beacon.remaining_ticks, 1_798);
+        let mut loaded = Beacon::from_saved(&BeaconSaved {
+            energy: 2_560,
+            effects: vec![("minecraft:speed", 0)],
+            total_ticks: 1_800,
+            remaining_ticks: 1_800,
+        });
+        let tick = loaded.tick(&mut bench);
+        assert!(!tick.blocked_potion);
+        assert!(tick.active);
+        assert!(tick.applied, "t=160 is an 80-tick boundary");
+        assert_eq!(tick.eu_used, 256);
+        assert_eq!(loaded.energy, 0);
+        assert_eq!(loaded.remaining_ticks, 1_799);
         assert_eq!(
             bench.applied,
             vec![(vec![("minecraft:speed", 0)], 220)],
             "shape 0 is one layer: (9 + 2) * 20 ticks on the player"
         );
     }
-
     #[test]
-    fn an_unpowered_beacon_takes_the_potion_but_spends_and_applies_nothing() {
-        // Upstream's tick order: consume the potion first, then try to pay. With no FE
-        // the potion is gone and the effect set, but nothing is spent, nothing is
-        // applied and the remaining ticks do not run down.
-        let mut bench = BeaconBench::new(Some("minecraft:swiftness"));
+    fn an_unpowered_loaded_beacon_spends_and_applies_nothing() {
+        // A loaded run with no FE: nothing is spent, nothing applied, the remaining
+        // ticks do not run down. A half payment is drained and still applies nothing
+        // (upstream consumes what it can and only counts the tick paid in full).
+        let mut bench = BeaconBench::new(None);
         bench.time = 160;
-        let mut beacon = Beacon::from_saved(&BeaconSaved::default());
+        let mut beacon = Beacon::from_saved(&BeaconSaved {
+            effects: vec![("minecraft:speed", 0)],
+            total_ticks: 1_800,
+            remaining_ticks: 1_800,
+            ..BeaconSaved::default()
+        });
         let tick = beacon.tick(&mut bench);
-        assert!(tick.consumed_potion);
         assert!(!tick.active);
         assert!(!tick.applied);
         assert_eq!(tick.eu_used, 0);
@@ -17313,8 +13459,6 @@ mod tests {
             "unpaid ticks do not count down"
         );
         assert!(bench.applied.is_empty());
-        // A half payment is drained and still applies nothing (upstream consumes what
-        // it can and only counts the tick paid when the full cost landed).
         beacon.energy = beacon.insert_fe(1_280);
         let tick = beacon.tick(&mut bench);
         assert_eq!(tick.eu_used, 128, "the partial payment was taken");
@@ -17322,7 +13466,6 @@ mod tests {
         assert!(!tick.applied);
         assert_eq!(beacon.remaining_ticks, 1_800);
     }
-
     #[test]
     fn a_blocked_or_unformed_beacon_takes_spends_and_applies_nothing() {
         // No shape, or a beam that does not reach the sky: the tick does nothing at
@@ -17353,56 +13496,42 @@ mod tests {
     }
 
     #[test]
-    fn the_beacon_refuses_water_and_instant_potions_and_charges_per_effect() {
-        // Water carries no effects and healing only an instantaneous one: neither is
-        // consumed (`BeaconEffectComponent.calculateEffectResult` filters both out).
-        for potion in ["minecraft:water", "minecraft:healing", "minecraft:awkward"] {
+    fn the_beacon_refuses_every_named_potion_and_charges_nothing() {
+        // With no potion-effects read, every named potion refuses the same way - water,
+        // healing, turtle master and a nonsense id alike - and no FE is charged.
+        for potion in [
+            "minecraft:water",
+            "minecraft:healing",
+            "minecraft:awkward",
+            "minecraft:turtle_master",
+            "minecraft:no_such_potion",
+        ] {
             let mut bench = BeaconBench::new(Some(potion));
             let mut beacon = Beacon::from_saved(&BeaconSaved {
                 energy: 5_120,
                 ..BeaconSaved::default()
             });
             let tick = beacon.tick(&mut bench);
+            assert!(tick.blocked_potion, "{potion} must be refused");
             assert!(!tick.consumed_potion, "{potion} must not be taken");
-            assert_eq!(beacon.energy, 5_120, "no effects, no cost");
+            assert_eq!(beacon.energy, 5_120, "nothing charged for {potion}");
             assert_eq!(bench.bottles, 0);
+            assert!(beacon.effects.is_empty());
         }
-        // Turtle master carries two effects: 512 EU a tick, and its run lasts half its
-        // shortest effect (400 ticks -> 200).
-        let mut bench = BeaconBench::new(Some("minecraft:turtle_master"));
+    }
+    #[test]
+    fn the_potion_table_is_gone_from_the_shipped_runtime() {
+        // The gate, stated as a test: no shipped table resolves a named potion, bare
+        // or namespaced - the refusal above is the whole behaviour now.
+        let mut bench = BeaconBench::new(Some("strong_poison"));
         let mut beacon = Beacon::from_saved(&BeaconSaved {
             energy: 5_120,
             ..BeaconSaved::default()
         });
         let tick = beacon.tick(&mut bench);
-        assert!(tick.consumed_potion);
-        assert_eq!(tick.eu_used, 512, "256 EU per effect");
-        assert_eq!(beacon.energy, 0);
-        assert_eq!(
-            beacon.effects,
-            vec![("minecraft:slowness", 3), ("minecraft:resistance", 2)]
-        );
-        assert_eq!(beacon.total_ticks, 200, "ceil(400 * 0.5)");
+        assert!(tick.blocked_potion);
+        assert_eq!(beacon.energy, 5_120);
     }
-
-    #[test]
-    fn the_potion_table_holds_the_pins_vanilla_potions() {
-        // Generated from the pin's own vanilla potion table
-        // (`horizon-client-core/src/potions.rs` `POTIONS`), effects and durations.
-        assert_eq!(BEACON_POTIONS.len(), 46);
-        let swiftness = beacon_potion("minecraft:swiftness").expect("swiftness");
-        assert_eq!(swiftness.effects.len(), 1);
-        assert_eq!(swiftness.effects[0].id, "minecraft:speed");
-        assert_eq!(swiftness.effects[0].amplifier, 0);
-        assert_eq!(swiftness.effects[0].duration, 3_600);
-        let strong = beacon_potion("strong_poison").expect("bare ids resolve too");
-        assert_eq!(strong.effects[0].duration, 432);
-        assert_eq!(strong.effects[0].amplifier, 1);
-        assert!(beacon_potion("minecraft:no_such_potion").is_none());
-        assert!(is_beacon_instant_effect("minecraft:instant_health"));
-        assert!(!is_beacon_instant_effect("minecraft:speed"));
-    }
-
     #[test]
     fn a_beacons_saved_state_round_trips_and_clamps() {
         let beacon = Beacon::from_saved(&BeaconSaved {

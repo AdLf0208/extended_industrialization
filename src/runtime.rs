@@ -8025,6 +8025,20 @@ pub fn lethal_placer_uuid(text: &str) -> Option<u128> {
     Some(uuid)
 }
 
+/// The fake player's name (`new GameProfile(ownerUUID, "Tesla")` in
+/// `EIDamageTypes.teslaFakePlayer`).
+pub const LETHAL_FAKE_PLAYER_NAME: &str = "Tesla";
+
+/// The fake-player identity a lethal hurt credits
+/// (`EIDamageTypes.teslaFakePlayer`): the recorded placer's UUID under
+/// [`LETHAL_FAKE_PLAYER_NAME`], or no fake source when no placer is
+/// recorded (a setblock/dispenser placement hurts with no causing entity,
+/// slice 33's differential shape).
+#[must_use]
+pub fn lethal_fake_player(placer_uuid: Option<u128>) -> Option<(u128, &'static str)> {
+    placer_uuid.map(|uuid| (uuid, LETHAL_FAKE_PLAYER_NAME))
+}
+
 /// What one lethal-coil tick decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LethalStep {
@@ -14976,6 +14990,22 @@ mod tests {
         );
         assert_eq!(lethal_placer_uuid("not-a-uuid"), None);
         assert_eq!(lethal_placer_uuid(""), None);
+    }
+
+    #[test]
+    fn a_recorded_placer_names_the_lethal_fake_player() {
+        // EIDamageTypes.teslaFakePlayer (slice 36): the fake player is built
+        // from the recorded placer UUID under the name "Tesla"; with no
+        // placer recorded (setblock/dispenser) there is no fake source and
+        // the hurt carries no causing entity, as slice 33's differential
+        // requires.
+        let placer: u128 = 0x1234_5678_9abc_def0_1234_5678_9abc_def0;
+        assert_eq!(LETHAL_FAKE_PLAYER_NAME, "Tesla");
+        assert_eq!(
+            lethal_fake_player(Some(placer)),
+            Some((placer, LETHAL_FAKE_PLAYER_NAME))
+        );
+        assert_eq!(lethal_fake_player(None), None);
     }
 
     #[test]

@@ -59,16 +59,16 @@ use crate::runtime::{
     chainer_scan, chest_extractable_slots, chest_face_offset, compost_candidate_amount,
     compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
     farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed,
-    generated_candidate_suffix, hive_pos, lethal_can_hurt, lethal_placer_string,
-    lethal_placer_uuid, panel, recipe, smelting_candidate_id, steam_break_speed,
-    stripped_candidate, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil,
-    tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
-    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
-    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts,
-    tool_break_speed, tool_default_mode, tool_flatten_result, tool_has_energy, tool_mine_charge,
-    tool_mode_enchantments, tool_mode_next, tool_of, tool_strip_result,
-    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
-    waste_area,
+    generated_candidate_suffix, hive_pos, lethal_can_hurt, lethal_fake_player,
+    lethal_placer_string, lethal_placer_uuid, panel, recipe, smelting_candidate_id,
+    steam_break_speed, stripped_candidate, suit_has_energy, suit_of, suit_tick_cost_fe,
+    tesla_check, tesla_coil, tesla_hatch_swap, tesla_hatch_tier, tesla_network_key,
+    tesla_offhand_link, tesla_parse_network_key, tesla_player_charge, tesla_player_check,
+    tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx,
+    tesla_upgrade_accepts, tool_break_speed, tool_default_mode, tool_flatten_result,
+    tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of,
+    tool_strip_result, transformer_capacity_fe_i32, transformer_neighbour_tier,
+    transformer_tier_from_word, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -5776,8 +5776,12 @@ fn lethal_placer_of(nbt: &Compound) -> Option<u128> {
 /// Hurt every living entity in the coil's damage box (`±2` around its
 /// centre, upstream's AABB) for [`LETHAL_DAMAGE`] from the `tesla` damage
 /// type, by the runtime's [`lethal_can_hurt`] rule: players only with the
-/// toggle on and never the recorded placer (slice 33); the hurt still
-/// carries no fake-player causing entity (deviation 39).
+/// toggle on and never the recorded placer (slice 33). With a placer
+/// recorded the hurt's direct and causing entity is the fake player built
+/// from that UUID (`EIDamageTypes.teslaFakePlayer`, slice 36; upstream's
+/// `DamageSource(tesla, damager, damager, origin)`), removed again once
+/// the hurt is spent; with no placer the hurt carries no source entity,
+/// as slice 33's setblock differential requires.
 fn lethal_hurt(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
@@ -5802,6 +5806,9 @@ fn lethal_hurt(
         .into_iter()
         .map(|player| (player.entity(), player.uuid()))
         .collect();
+    let fake = lethal_fake_player(placer_uuid)
+        .and_then(|(uuid, name)| host.fake_player(level, uuid, name));
+    let fake_entity = fake.map(|player| player.entity());
     for entity in entities {
         if host.living(entity).is_none() {
             continue;
@@ -5823,7 +5830,18 @@ fn lethal_hurt(
         if !lethal_can_hurt(is_player, damages_players, entity_uuid, placer_uuid) {
             continue;
         }
-        let _ = entity.hurt(host, LETHAL_DAMAGE_TYPE_ID, LETHAL_DAMAGE, None, None);
+        let _ = entity.hurt(
+            host,
+            LETHAL_DAMAGE_TYPE_ID,
+            LETHAL_DAMAGE,
+            fake_entity,
+            fake_entity,
+        );
+    }
+    // The credit is spent: the connectionless player has no other purpose
+    // than this hurt (the mob-crusher precedent at this pin).
+    if let Some(fake) = fake {
+        let _ = fake.remove_fake(host);
     }
 }
 
@@ -7111,14 +7129,18 @@ fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3])
         Some(Tag::Byte(byte)) if *byte != 0
     );
     let ticks = be_long(&nbt, "lethal_ticks");
-    let placer = if lethal_placer_of(&nbt).is_some() {
+    let placer_uuid = lethal_placer_of(&nbt);
+    let placer = if placer_uuid.is_some() {
         "recorded"
     } else {
         "none"
     };
+    let fake = lethal_fake_player(placer_uuid)
+        .map(|(uuid, name)| format!("{name} {}", lethal_placer_string(uuid)))
+        .unwrap_or_else(|| "none".to_owned());
     let now = level.game_time(host).unwrap_or(0);
     Some(format!(
-        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, placer {}, t={now}",
+        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, placer {}, fake {}, t={now}",
         LETHAL_TESLA_COIL_ID,
         pos[0],
         pos[1],
@@ -7133,6 +7155,7 @@ fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3])
         ticks,
         LETHAL_RANGE as i32,
         placer,
+        fake,
     ))
 }
 

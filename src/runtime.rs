@@ -5744,56 +5744,64 @@ pub fn array_formed_shape(
 }
 
 /// One recipe of any accepted family, seen alike: the multiplied tick computes its stages
-/// over the same four lists (items and fluids, in and out) for each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// over the same four lists (items and fluids, in and out) for each. The canning and
+/// composter rows are the jar/manager tables; the brewery row is the runtime-resolved
+/// candidate the glue derives from the brewing recipes in force (slice 32's route), carried
+/// by name because its items are not `static` specs.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ArrayRecipeRef {
     Canning(&'static CanningRecipe),
     Composter(ComposterRecipeRef),
+    Brewery(BreweryCandidate),
 }
 
 impl ArrayRecipeRef {
-    fn id(self) -> &'static str {
+    fn id(&self) -> &str {
         match self {
             Self::Canning(recipe) => recipe.id,
             Self::Composter(recipe) => recipe.id(),
+            Self::Brewery(candidate) => &candidate.id,
         }
     }
 
-    fn eu(self) -> i32 {
+    fn eu(&self) -> i32 {
         match self {
             Self::Canning(recipe) => recipe.eu,
             Self::Composter(recipe) => recipe.eu(),
+            Self::Brewery(_) => BREWERY_EU,
         }
     }
 
     /// One single run's EU before the multiplier and percentage.
-    fn total_eu(self) -> i64 {
+    fn total_eu(&self) -> i64 {
         match self {
             Self::Canning(recipe) => recipe.total_eu(),
             Self::Composter(recipe) => recipe.total_eu(),
+            Self::Brewery(candidate) => candidate.total_eu(),
         }
     }
 
     /// `calculateItemInputRecipeMultiplier`: the placed inputs divided by one run's amount,
     /// over every item input, capped at the placed machines' count.
-    fn item_input_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+    fn item_input_multiplier(&self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
         let mut multiplier = max_multiplier;
         for (item, amount) in self.item_inputs() {
-            multiplier = multiplier.min(ports.count(&item) / amount.max(1));
+            multiplier = multiplier
+                .min(ports.count_named(&item.item, item.potion.as_deref()) / amount.max(1));
         }
         multiplier
     }
 
     /// Every item output of `multiplier` runs fits in the output slots.
-    fn item_output_fits(self, ports: &dyn Ports, multiplier: u32) -> bool {
+    fn item_output_fits(&self, ports: &dyn Ports, multiplier: u32) -> bool {
         self.item_outputs().into_iter().all(|(item, amount)| {
             let wanted = amount.saturating_mul(multiplier);
-            ports.room(&item, wanted) >= wanted
+            ports.room_named(&item.item, item.potion.as_deref(), wanted) >= wanted
         })
     }
 
     /// `calculateItemOutputRecipeMultiplier`: the largest batch (from 1) whose outputs fit.
-    fn item_output_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+    fn item_output_multiplier(&self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
         let mut multiplier = 1u32;
         let mut maximum = max_multiplier;
         while multiplier < maximum {
@@ -5809,7 +5817,7 @@ impl ArrayRecipeRef {
 
     /// `calculateFluidInputRecipeMultiplier`: the input tank's millibuckets divided by one
     /// run's take, over every fluid input (the cap itself when the recipe takes none).
-    fn fluid_input_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+    fn fluid_input_multiplier(&self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
         let mut multiplier = max_multiplier;
         for (fluid, amount) in self.fluid_inputs() {
             multiplier = multiplier.min((ports.fluid(INPUT_TANK, fluid) / amount.max(1)) as u32);
@@ -5819,7 +5827,7 @@ impl ArrayRecipeRef {
 
     /// `calculateFluidOutputRecipeMultiplier`: the output tank's room divided by one run's
     /// give (the cap itself when the recipe gives no fluid).
-    fn fluid_output_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+    fn fluid_output_multiplier(&self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
         let mut multiplier = max_multiplier;
         for (fluid, amount) in self.fluid_outputs() {
             let room = ports.fluid_room(OUTPUT_TANK, fluid, i32::MAX);
@@ -5830,7 +5838,7 @@ impl ArrayRecipeRef {
 
     /// `MultipliedCrafterComponent.calculateMultiplier`: any stage at or below 1 yields a
     /// single run; otherwise the item and fluid stage minima, capped by the machines placed.
-    fn calculate_multiplier(self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
+    fn calculate_multiplier(&self, ports: &dyn Ports, max_multiplier: u32) -> u32 {
         if max_multiplier <= 1 {
             return 1;
         }
@@ -5857,14 +5865,13 @@ impl ArrayRecipeRef {
 
     /// Whether `multiplier` runs can start (`canStartRecipe` at that batch): every input
     /// multiplied is present and every output multiplied has room.
-    fn can_start_at(self, ports: &dyn Ports, multiplier: u32) -> bool {
-        self.item_inputs()
-            .into_iter()
-            .all(|(item, amount)| ports.count(&item) >= amount.saturating_mul(multiplier))
-            && self.fluid_inputs().into_iter().all(|(fluid, amount)| {
-                ports.fluid(INPUT_TANK, fluid) >= amount.saturating_mul(multiplier as i32)
-            })
-            && self.item_output_fits(ports, multiplier)
+    fn can_start_at(&self, ports: &dyn Ports, multiplier: u32) -> bool {
+        self.item_inputs().into_iter().all(|(item, amount)| {
+            ports.count_named(&item.item, item.potion.as_deref())
+                >= amount.saturating_mul(multiplier)
+        }) && self.fluid_inputs().into_iter().all(|(fluid, amount)| {
+            ports.fluid(INPUT_TANK, fluid) >= amount.saturating_mul(multiplier as i32)
+        }) && self.item_output_fits(ports, multiplier)
             && self.fluid_outputs().into_iter().all(|(fluid, amount)| {
                 ports.fluid_room(OUTPUT_TANK, fluid, amount.saturating_mul(multiplier as i32))
                     >= amount.saturating_mul(multiplier as i32)
@@ -5872,9 +5879,13 @@ impl ArrayRecipeRef {
     }
 
     /// Takes `multiplier` runs' inputs at the start.
-    fn take_inputs(self, ports: &mut dyn Ports, multiplier: u32) {
+    fn take_inputs(&self, ports: &mut dyn Ports, multiplier: u32) {
         for (item, amount) in self.item_inputs() {
-            ports.take(&item, amount.saturating_mul(multiplier));
+            ports.take_named(
+                &item.item,
+                item.potion.as_deref(),
+                amount.saturating_mul(multiplier),
+            );
         }
         for (fluid, amount) in self.fluid_inputs() {
             ports.take_fluid(INPUT_TANK, fluid, amount.saturating_mul(multiplier as i32));
@@ -5882,9 +5893,13 @@ impl ArrayRecipeRef {
     }
 
     /// Gives `multiplier` runs' outputs at the end.
-    fn apply_outputs(self, ports: &mut dyn Ports, multiplier: u32) {
+    fn apply_outputs(&self, ports: &mut dyn Ports, multiplier: u32) {
         for (item, amount) in self.item_outputs() {
-            let leftover = ports.put(&item, amount.saturating_mul(multiplier));
+            let leftover = ports.put_named(
+                &item.item,
+                item.potion.as_deref(),
+                amount.saturating_mul(multiplier),
+            );
             debug_assert_eq!(leftover, 0, "a batch item output without room is lost");
         }
         for (fluid, amount) in self.fluid_outputs() {
@@ -5894,43 +5909,48 @@ impl ArrayRecipeRef {
         }
     }
 
-    /// One run's item inputs as `(item, amount)` pairs.
-    fn item_inputs(self) -> Vec<(ItemSpec, u32)> {
+    /// One run's item inputs as `(item, amount)` pairs, by name: the static rows convert
+    /// their specs, the brewery candidate already names its items.
+    fn item_inputs(&self) -> Vec<(OwnedSpec, u32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .item_inputs
                 .iter()
-                .map(|input| (input.item, input.amount))
+                .map(|input| (owned_spec(input.item), input.amount))
                 .collect(),
             Self::Composter(ComposterRecipeRef::Manager(recipe)) => recipe
                 .item_inputs
                 .iter()
-                .map(|input| (input.item, input.amount))
+                .map(|input| (owned_spec(input.item), input.amount))
                 .collect(),
-            // The generated composter and brewery families are deferred in the array
-            // (mojangtables gate): no generated row enters this enum.
+            Self::Brewery(candidate) => vec![
+                (candidate.input.clone(), BREWERY_INPUT_COUNT),
+                (OwnedSpec::plain(&candidate.reagent), 1),
+            ],
         }
     }
 
-    /// One run's item outputs as `(item, amount)` pairs.
-    fn item_outputs(self) -> Vec<(ItemSpec, u32)> {
+    /// One run's item outputs as `(item, amount)` pairs, by name.
+    fn item_outputs(&self) -> Vec<(OwnedSpec, u32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .item_outputs
                 .iter()
-                .map(|output| (output.item, output.amount))
+                .map(|output| (owned_spec(output.item), output.amount))
                 .collect(),
             Self::Composter(ComposterRecipeRef::Manager(recipe)) => recipe
                 .item_outputs
                 .iter()
-                .map(|output| (output.item, output.amount))
+                .map(|output| (owned_spec(output.item), output.amount))
                 .collect(),
-            // Generated rows are deferred in the array (see item_inputs).
+            Self::Brewery(candidate) => {
+                vec![(candidate.output.clone(), BREWERY_OUTPUT_COUNT)]
+            }
         }
     }
 
     /// One run's fluid inputs as `(fluid, millibuckets)` pairs.
-    fn fluid_inputs(self) -> Vec<(&'static str, i32)> {
+    fn fluid_inputs(&self) -> Vec<(&'static str, i32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .fluid_inputs
@@ -5942,12 +5962,12 @@ impl ArrayRecipeRef {
                 .iter()
                 .map(|input| (input.fluid, input.amount))
                 .collect(),
-            // Generated rows are deferred in the array (see item_inputs).
+            Self::Brewery(_) => vec![(BLAZING_ESSENCE, BREWERY_ESSENCE_MB)],
         }
     }
 
     /// One run's fluid outputs as `(fluid, millibuckets)` pairs.
-    fn fluid_outputs(self) -> Vec<(&'static str, i32)> {
+    fn fluid_outputs(&self) -> Vec<(&'static str, i32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .fluid_outputs
@@ -5959,8 +5979,16 @@ impl ArrayRecipeRef {
                 .iter()
                 .map(|output| (output.fluid, output.amount))
                 .collect(),
-            // Generated rows are deferred in the array (see item_inputs).
+            Self::Brewery(_) => Vec::new(),
         }
+    }
+}
+
+/// The owned form of a static item spec, for the array's named stage lists.
+fn owned_spec(item: ItemSpec) -> OwnedSpec {
+    OwnedSpec {
+        item: item.id.to_owned(),
+        potion: item.potion.map(ToOwned::to_owned),
     }
 }
 
@@ -5972,15 +6000,39 @@ fn array_recipe_ref(family: ArrayFamily, id: &str) -> Option<ArrayRecipeRef> {
             .find(|recipe| recipe.id == id)
             .map(ArrayRecipeRef::Canning),
         ArrayFamily::Composter => composter_recipe_ref(id).map(ArrayRecipeRef::Composter),
-        // Brewery rows are all runtime-resolved now; the array's generated-family
-        // half is deferred (mojangtables gate), so no brewery row resolves here.
+        // Brewery rows are runtime-resolved; they resolve through the ports
+        // (`array_recipe_ref_for`), not a table.
         ArrayFamily::Brewery => None,
     }
 }
 
-/// The recipe of `family` with this id, if its table still holds it.
+/// The recipe of `family` with this id, resolving a brewery candidate through
+/// the glue's runtime read (`generated_brewery_by_id`) when the family is the
+/// brewery, so a run in progress finishes into the row it started from.
+fn array_recipe_ref_for(
+    ports: &dyn Ports,
+    family: ArrayFamily,
+    id: &str,
+) -> Option<ArrayRecipeRef> {
+    match family {
+        ArrayFamily::Brewery => ports
+            .generated_brewery_by_id(id)
+            .map(ArrayRecipeRef::Brewery),
+        _ => array_recipe_ref(family, id),
+    }
+}
+
+/// The static-table recipe id of `family` with this id, if its table still holds
+/// it. Brewery rows are runtime-resolved and have no static id.
 pub fn array_recipe_id(family: ArrayFamily, id: &str) -> Option<&'static str> {
-    array_recipe_ref(family, id).map(|recipe| recipe.id())
+    match family {
+        ArrayFamily::Canning => RECIPES
+            .iter()
+            .find(|recipe| recipe.id == id)
+            .map(|recipe| recipe.id),
+        ArrayFamily::Composter => composter_recipe_id(id),
+        ArrayFamily::Brewery => None,
+    }
 }
 
 /// The first recipe of `family` that can start at some batch no larger than the machines
@@ -6012,7 +6064,10 @@ fn array_candidate(
             // The generated composter family is deferred in the array (gate).
             None
         }
-        ArrayFamily::Brewery => None,
+        ArrayFamily::Brewery => ports
+            .generated_brewery()
+            .filter(|candidate| candidate.total_eu() > 0 && BREWERY_EU <= MAX_EU)
+            .and_then(|candidate| try_recipe(ArrayRecipeRef::Brewery(candidate))),
     }
 }
 
@@ -6040,7 +6095,7 @@ pub fn array_max_efficiency_ticks(recipe_eu: i32, total_eu: i64, multiplier: u32
 
 /// What an array saves, so a reload resumes the run (the multiplier upstream saves as
 /// `recipeMultiplier`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArraySaved {
     /// Stored FE.
     pub energy: i32,
@@ -6056,12 +6111,14 @@ pub struct ArraySaved {
     pub max_efficiency: i32,
     /// The active recipe's id.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id (a brewery row), if any.
+    pub active_generated: Option<String>,
     /// The active run's batch multiplier.
     pub multiplier: u32,
 }
 
 /// What `/extended_industrialization info` prints for an array.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrayStatus {
     /// Stored FE.
     pub energy: i32,
@@ -6077,6 +6134,8 @@ pub struct ArrayStatus {
     pub max_efficiency: i32,
     /// The active recipe's id.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id (a brewery row), if any.
+    pub active_generated: Option<String>,
     /// The active run's batch multiplier.
     pub multiplier: u32,
     /// Progress through the active run, in thousandths.
@@ -6084,12 +6143,13 @@ pub struct ArrayStatus {
 }
 
 /// What one array tick did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArrayTick {
     /// EU the tick consumed from the buffer.
     pub energy_used_eu: i64,
     /// The recipe that finished this tick, if one did.
-    pub crafted: Option<&'static str>,
+    pub crafted: Option<String>,
     /// Whether the machine ran this tick.
     pub active: bool,
 }
@@ -6097,7 +6157,7 @@ pub struct ArrayTick {
 /// The processing array's state: its FE buffer, the run in progress with its multiplier, and
 /// the overclock ticks. The family it runs is whatever machine block stands in its slot
 /// (passed each tick), the slots and tanks belong to the block entity, not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArrayMachine {
     /// Stored FE (the block entity's saved `energy`).
     pub energy: i32,
@@ -6113,6 +6173,9 @@ pub struct ArrayMachine {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
+    /// The active runtime-resolved candidate's id (a brewery row); a warm
+    /// machine stays locked to it the same way.
+    pub active_generated: Option<String>,
     /// The active run's batch multiplier.
     pub multiplier: u32,
 }
@@ -6130,16 +6193,26 @@ impl ArrayMachine {
         let active = saved
             .active
             .and_then(|id| family.and_then(|family| array_recipe_id(family, id)));
-        let (used_eu, recipe_energy, recipe_max_eu, multiplier) = match active {
-            Some(_) => (
+        // A runtime-resolved brewery run rides its generated id; the tick
+        // re-derives the row through the ports and clears it if the row (or the
+        // brewery family) is gone, as upstream resets a lost recipe.
+        let active_generated = if active.is_none() {
+            saved.active_generated.clone()
+        } else {
+            None
+        };
+        let has_run = active.is_some() || active_generated.is_some();
+        let (used_eu, recipe_energy, recipe_max_eu, multiplier) = if has_run {
+            (
                 saved.used_eu.max(0),
                 saved.recipe_energy.max(0),
                 saved.recipe_max_eu.max(0),
                 saved.multiplier.max(1),
-            ),
+            )
+        } else {
             // Keep the last finished run's multiplier for the readout; the next start
             // always recalculates it from the machines placed and inputs present.
-            None => (0, 0, 0, saved.multiplier),
+            (0, 0, 0, saved.multiplier)
         };
         Self {
             energy: saved.energy.clamp(0, CAPACITY_FE),
@@ -6149,8 +6222,14 @@ impl ArrayMachine {
             efficiency: saved.efficiency.max(0),
             max_efficiency: saved.max_efficiency.max(0),
             active,
+            active_generated,
             multiplier,
         }
+    }
+
+    /// The active recipe's id, jar/manager row or runtime-resolved candidate.
+    pub fn active_id(&self) -> Option<&str> {
+        self.active.or(self.active_generated.as_deref())
     }
 
     /// What to save.
@@ -6163,6 +6242,7 @@ impl ArrayMachine {
             efficiency: self.efficiency,
             max_efficiency: self.max_efficiency,
             active: self.active,
+            active_generated: self.active_generated.clone(),
             multiplier: self.multiplier,
         }
     }
@@ -6182,6 +6262,7 @@ impl ArrayMachine {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
     }
 
@@ -6200,6 +6281,7 @@ impl ArrayMachine {
             efficiency: self.efficiency,
             max_efficiency: self.max_efficiency,
             active: self.active,
+            active_generated: self.active_generated.clone(),
             multiplier: self.multiplier,
             progress_permille: u16::try_from(progress).unwrap_or(0),
         }
@@ -6231,7 +6313,8 @@ impl ArrayMachine {
         // START.
         if self.used_eu == 0 && self.energy >= FE_PER_EU {
             let locked = if self.efficiency > 0 {
-                self.active.and_then(|id| array_recipe_ref(family, id))
+                self.active_id()
+                    .and_then(|id| array_recipe_ref_for(ports, family, id))
             } else {
                 None
             };
@@ -6245,12 +6328,21 @@ impl ArrayMachine {
                 .or_else(|| array_candidate(family, ports, max_multiplier));
             if let Some((found, multiplier)) = candidate {
                 let total = array_transform(found.total_eu(), multiplier);
-                if self.active != Some(found.id()) || self.efficiency == 0 {
+                if self.active_id() != Some(found.id()) || self.efficiency == 0 {
                     self.max_efficiency = array_max_efficiency_ticks(found.eu(), total, multiplier);
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
                 found.take_inputs(ports, multiplier);
-                self.active = Some(found.id());
+                match &found {
+                    ArrayRecipeRef::Brewery(candidate) => {
+                        self.active = None;
+                        self.active_generated = Some(candidate.id.clone());
+                    }
+                    _ => {
+                        self.active = array_recipe_id(family, found.id());
+                        self.active_generated = None;
+                    }
+                }
                 self.used_eu = 0;
                 self.multiplier = multiplier;
                 self.recipe_energy = total;
@@ -6264,7 +6356,16 @@ impl ArrayMachine {
         let mut energy_used_eu = 0;
         let mut finished = false;
         let mut crafted = None;
-        if let Some(found) = self.active.and_then(|id| array_recipe_ref(family, id)) {
+        let found = self
+            .active_id()
+            .and_then(|id| array_recipe_ref_for(ports, family, id));
+        if found.is_none() && self.active_generated.is_some() {
+            self.active_generated = None;
+            self.used_eu = 0;
+            self.recipe_energy = 0;
+            self.recipe_max_eu = 0;
+        }
+        if let Some(found) = &found {
             self.recipe_max_eu = array_recipe_max_eu(
                 found.eu(),
                 self.recipe_energy,
@@ -6284,7 +6385,7 @@ impl ArrayMachine {
                     found.apply_outputs(ports, self.multiplier);
                     self.used_eu = 0;
                     finished = true;
-                    crafted = Some(found.id());
+                    crafted = Some(found.id().to_owned());
                 }
             }
         }
@@ -6300,6 +6401,7 @@ impl ArrayMachine {
         }
         if self.efficiency == 0 && self.used_eu == 0 {
             self.active = None;
+            self.active_generated = None;
         }
 
         ArrayTick {
@@ -9177,13 +9279,22 @@ mod tests {
             self
         }
 
-        /// How many of `item` the output slots hold, for the assertions.
+        /// How many of `item` the output slots hold, for the assertions (static
+        /// outs and named outs alike: the array's stages put by name).
         fn output_count(&self, item: ItemSpec) -> u32 {
             self.outputs
                 .iter()
                 .filter(|(held, _)| *held == item)
                 .map(|(_, count)| *count)
-                .sum()
+                .sum::<u32>()
+                + self
+                    .named_outputs
+                    .iter()
+                    .filter(|(held, held_potion, _)| {
+                        held == item.id && held_potion.as_deref() == item.potion
+                    })
+                    .map(|(_, _, count)| *count)
+                    .sum::<u32>()
         }
 
         /// How many of the named item the output slots hold, for the assertions.
@@ -13187,14 +13298,17 @@ mod tests {
     }
 
     #[test]
-    fn the_array_defers_the_generated_brewery_family() {
-        // The array's brewery family is deferred with the mojangtables gate: every
-        // brewery row is runtime-resolved, and the array has no batch candidate
-        // resolution, so a placed brewery runs nothing and spends nothing.
+    fn the_array_brews_four_awkward_potions_for_one_placed_brewery() {
+        // One electric brewery in the slot caps the batch at one
+        // (`getMaxMultiplier()` is the placed count): the runtime-resolved
+        // water + nether wart row (4 EU x 100 = 400 EU, 4 water bottles + 1 wart
+        // + 1 mB of essence -> 4 awkward) batches once at processingArrayEU 1.0,
+        // for exactly 400 EU = 4,000 FE.
         let mut bench = Bench::new()
             .with_input(ItemSpec::potion(WATER_POTION), 4)
             .with_input(ItemSpec::plain("minecraft:nether_wart"), 1)
-            .with_fluid(INPUT_TANK, BLAZING_ESSENCE, 1);
+            .with_fluid(INPUT_TANK, BLAZING_ESSENCE, 1)
+            .with_brewery(awkward_candidate());
         let mut machine = ArrayMachine::from_saved(
             &ArraySaved {
                 energy: 4000,
@@ -13203,25 +13317,68 @@ mod tests {
             Some(ArrayFamily::Brewery),
         );
         let placed = Some((ArrayFamily::Brewery, 1));
-        for _ in 0..200 {
-            machine.tick(&mut bench, Some(0), placed);
+        // Start the run, then prove a saved/reloaded array resumes it.
+        machine.tick(&mut bench, Some(0), placed);
+        assert!(machine.used_eu > 0, "the brewery batch started");
+        let mut machine = ArrayMachine::from_saved(&machine.saved(), Some(ArrayFamily::Brewery));
+        assert!(machine.used_eu > 0, "the reloaded array kept the run");
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
         }
-        assert_eq!(machine.energy, 4000, "the deferred family spends no FE");
-        assert_eq!(machine.active, None);
+        assert!(crafted.is_some(), "the brewery batch finished");
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.recipe_energy, 400);
+        assert_eq!(machine.energy, 0, "exactly 400 EU = 4,000 FE spent");
         assert_eq!(
-            bench.count(&ItemSpec::potion(WATER_POTION)),
+            bench.output_count_named("minecraft:potion", Some("minecraft:awkward")),
             4,
-            "nothing was taken"
+            "four awkward potions out"
         );
-        assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 1);
+        assert_eq!(bench.count(&ItemSpec::potion(WATER_POTION)), 0);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:nether_wart")), 0);
+        assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 0);
+    }
+
+    #[test]
+    fn the_array_batches_two_breweries_for_twice_the_eu() {
+        // Two placed breweries: the same row batches 2 (8 water bottles, 2 wart,
+        // 2 mB in; 8 awkward out) for 800 EU = 8,000 FE at processingArrayEU 1.0.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::potion(WATER_POTION), 8)
+            .with_input(ItemSpec::plain("minecraft:nether_wart"), 2)
+            .with_fluid(INPUT_TANK, BLAZING_ESSENCE, 2)
+            .with_brewery(awkward_candidate());
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 8000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Brewery),
+        );
+        let placed = Some((ArrayFamily::Brewery, 2));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the two-brewery batch finished");
+        assert_eq!(machine.multiplier, 2);
+        assert_eq!(machine.recipe_energy, 800);
+        assert_eq!(machine.energy, 0, "exactly 800 EU = 8,000 FE spent");
         assert_eq!(
-            array_recipe_id(
-                ArrayFamily::Brewery,
-                "extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart"
-            ),
-            None,
-            "no brewery row resolves in the array"
+            bench.output_count_named("minecraft:potion", Some("minecraft:awkward")),
+            8,
+            "eight awkward potions out"
         );
+        assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 0);
     }
     #[test]
     fn a_misshaped_or_machineless_array_spends_nothing() {

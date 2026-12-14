@@ -2184,6 +2184,11 @@ impl Ports for RecipeView<'_> {
     fn generated_brewery(&self) -> Option<BreweryCandidate> {
         match self.family {
             ViewFamily::Brewery(_) => resolve_brewery(self.host, self.items, self.input_slots),
+            // The array runs its placed brewery's generated row (deviation 46
+            // resolved): the slot's family names the recipe type, as upstream.
+            ViewFamily::Array(Some(ArrayFamily::Brewery)) => {
+                resolve_brewery(self.host, self.items, self.input_slots)
+            }
             _ => None,
         }
     }
@@ -2191,6 +2196,7 @@ impl Ports for RecipeView<'_> {
     fn generated_brewery_by_id(&self, id: &str) -> Option<BreweryCandidate> {
         match self.family {
             ViewFamily::Brewery(_) => brewery_candidate_by_id(self.host, id),
+            ViewFamily::Array(Some(ArrayFamily::Brewery)) => brewery_candidate_by_id(self.host, id),
             _ => None,
         }
     }
@@ -2223,15 +2229,17 @@ fn widen_for_named(host: &dyn Host, stack: &mut ItemStack, item: &str) {
 }
 
 /// Which recipe machine a [`RecipeView`] serves, for resolving its generated rows from
-/// the game's data at run time (the mojangtables gate). The processing array defers
-/// its generated families: it resolves nothing here.
+/// the game's data at run time (the mojangtables gate). The processing array carries
+/// the family standing in its machine slot, so its placed brewery resolves the
+/// generated brewery row (deviation 46); its other families' generated rows stay
+/// deferred in the array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewFamily {
     SteelCanning,
     Composter(ComposterTier),
     Brewery(BreweryTier),
     Batch(BatchKind),
-    Array,
+    Array(Option<ArrayFamily>),
 }
 
 /// How many resolution reads pass before the cached recipe tables refresh (the
@@ -4083,6 +4091,7 @@ fn array_state(nbt: &Compound, family: Option<ArrayFamily>) -> ArrayMachine {
             efficiency: be_int(nbt, "efficiencyTicks"),
             max_efficiency: be_int(nbt, "maxEfficiencyTicks"),
             active: be_array_recipe(nbt, family),
+            active_generated: be_generated_id(nbt),
             multiplier: be_int(nbt, "recipeMultiplier").max(0) as u32,
         },
         family,
@@ -4099,6 +4108,7 @@ fn store_array(nbt: &mut Compound, machine: &ArrayMachine) {
     set_be_int(nbt, "maxEfficiencyTicks", saved.max_efficiency);
     set_be_int(nbt, "recipeMultiplier", saved.multiplier as i32);
     set_be_recipe(nbt, saved.active);
+    set_generated_id(nbt, saved.active_generated.as_deref());
 }
 
 /// The machine standing in an array's slot: its family and how many of it, read off the
@@ -4161,14 +4171,14 @@ impl BlockEntityPart for ArrayPart {
         );
         let before = array_state(&fields.nbt, machine.map(|(family, _)| family));
         let before_tanks = read_tanks_n(&fields.nbt, ARRAY_TANK_CAPACITIES);
-        let mut after = before;
+        let mut after = before.clone();
         let tanks = {
             let mut view = RecipeView {
                 host: base,
                 items: &mut fields.items,
                 tanks: before_tanks.clone(),
                 capacities: ARRAY_TANK_CAPACITIES,
-                family: ViewFamily::Array,
+                family: ViewFamily::Array(machine.map(|(family, _)| family)),
                 input_slots: INPUT_SLOTS,
                 slots: SLOTS,
             };
@@ -4214,7 +4224,10 @@ fn array_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<
     let formed = level
         .and_then(|level| array_formed_shape(&facing, pos, &|at| block_id_at(host, level, at)));
     let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
-    let active = status.active.unwrap_or("none");
+    let active = status
+        .active
+        .or(status.active_generated.as_deref())
+        .unwrap_or("none");
     let tank_text = |index: usize| match (
         tanks.get(index).and_then(|held| held.fluid.as_deref()),
         tanks.get(index).map_or(0, |held| held.amount),

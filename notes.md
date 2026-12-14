@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate, the lethal coil placer exclusion)
+# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate, the lethal coil placer exclusion, the processing array's generated brewery batch)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -487,6 +487,32 @@ Status: **slices 1–31 implemented and verified in game**.
   leg (`EXIT:1`); the mojangtables, lethal-placer and tesla legs stay green in
   the same run. The 0.1.31/0.1.32 registry records on PR #1930 still name the
   unfixed lists and are dropped by the orchestrator after this bump.
+
+- **Slice 35 — the processing array's generated brewery batch** (`0.1.34`, pin
+  `7ec3f5b`): the port is re-cut at the new pin first (manifest flipped by
+  `repin-port.sh --apply`; runtime 240 green at `7ec3f5b` with no
+  signature-break adaptations; recut package 480,922 B, sha256
+  `2ee3e7a5…55c1bd`, check/fits at the full pin, and the recut e2e PASS on
+  recut bytes — mojangtables, lethal-placer, tesla and smalllists legs green
+  in that run). Gate first (`arraybatch-0.1.34/gate.log`): upstream batch
+  semantics cited per part (`ProcessingArrayBlockEntity.java:92-108` recipe
+  type and multiplier from the placed stack, `EIConfig.java:158-161`
+  processingArrayEU 1.0, `BreweryMachineRecipeType.java:68-80` the generated
+  row), and the pin surfaces per part (the array's slot-4 member invocation,
+  slice 32's `recipes_of_type("minecraft:brewing")` candidates, the array's LV
+  FE buffer) — every part expressible, no `blocked(<symbol>)`. Deviation 46's
+  brewery half is carried: `ArrayRecipeRef::Brewery` carries the
+  runtime-resolved candidate by name through the multiplied stages, the placed
+  count caps the batch, and the run persists under `genRecipe` and re-derives
+  by id each tick; the generated canning/composter halves stay deferred
+  (deviation 46 as amended). Proved in game (see the slice 35 ladder): the
+  empty-slot control with brewery inputs and 4,000 FE present is parsed inert
+  (FE, essence and inputs intact), and one placed electric brewery brews 4
+  awkward potions in slot 2 for exactly 4,000 FE (parsed 4000 → 0, batch 1,
+  `active generated:brewing|minecraft:brewing/potion_water_nether_wart`) with
+  every input consumed. `SELFTEST=arraybatch` inverts (`EXIT:1`); the
+  mojangtables, lethal-placer, tesla and smalllists legs stay green in the
+  same run.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1831,8 +1857,9 @@ candidate run saves its id under the glue's own `genRecipe` key beside the jar
 datapack removed resets the run, as upstream resets `usedEnergy` for a lost
 recipe. The five generator scripts are deleted with the tables (they regenerated
 shipped Mojang data); `gen_casing.py` stays. Two recorded carry-overs: the
-processing array's generated-family half is deferred (its candidate search keeps
-jar/manager rows; deviation 46), and the macerator table stays as disclosed MI
+processing array's generated-family half is deferred for canning/composter
+(its candidate search keeps jar/manager rows; the brewery half is carried at
+slice 35; deviation 46 as amended), and the macerator table stays as disclosed MI
 jar data (deviation 47).
 
 ## What slice 33 is (the lethal coil placer exclusion)
@@ -2351,7 +2378,7 @@ creative tab is the entry point.
 | **the processing array's shapes** (four registered templates, depths 3/5/7/9: casing, centre pipe column, glass middle-row sides; machine caps 8/16/32/64) | **tested** (slice 13, `0.1.12` at `11cd443`) — the pure rule generates every registered shape (26/44/62/80 members) and matches a built shape per facing, glass variants counting; in game the documented small shape forms (controller readout `formed yes`, shape 0). Unit-tested (`the_array_shapes_are_the_jars_four_sizes`, `an_array_shape_matches_block_for_block_and_glass_variants_count`). Hatch blocks in the flagged layers are **not ported** (deviation 33) |
 | **the array running the canning family** (placed machine's recipe type; `processingArrayEU` 1.0) | **tested** (slice 13) — in game one electric canning machine in slot 4 fills one glass bottle from 350 mB of water for exactly 2,000 FE (parsed FE 2000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:water) x1`, the product taken out through the container capability); unit-tested at batch 8 too (`the_array_batches_canning_eight_machines_for_eight_times_the_eu`, `one_machine_in_the_arrays_slot_caps_the_batch_at_one`) |
 | **the array running the composter family** | **unit-tested** (slice 13) — the runtime runs a composter batch on the array's surface (`the_array_runs_a_composter_batch_on_the_same_surface`); no in-game array leg carries it (the in-game leg proves the canning family) |
-| **the array running the brewery family** | **unit-tested** (slice 13) — the runtime runs a brewery batch on the array's surface (`the_array_runs_a_brewery_batch_on_the_same_surface`); no in-game array leg carries it |
+| **the array running the brewery family** (generated rows resolve at run time; placed count caps the batch; `processingArrayEU` 1.0) | **tested** (slice 35, `0.1.34` at `7ec3f5b`) — in game one electric brewery in slot 4 brews 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence for exactly 4,000 FE (parsed FE 4000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:awkward) x4`, `active generated:brewing|minecraft:brewing/potion_water_nether_wart`), the empty-slot control with the same inputs parsed inert (FE 4000 and essence 1 intact, nothing taken); unit-tested (`the_array_brews_four_awkward_potions_for_one_placed_brewery`, `the_array_batches_two_breweries_for_twice_the_eu`). Supersedes slice 13's unit-only row. The generated canning/composter rows in the array remain deferred (deviation 46 as amended) |
 | **the array's acceptance gate** (which machine blocks its slot takes) | **tested** (slice 13) — the electric canning machine, electric composter and electric brewery are accepted (`the_array_accepts_the_electric_crafting_machines_this_port_registers`, which also refuses steam tiers, panels, boilers, farmers, batch controllers and unknown ids); the bending machine and alloy smelter families are **gated** — not ported in this package (their items are MI's), so the gate returns no family for them (deviation 34). The jar's default blacklist tag is empty (no data file), so no blacklist blocks acceptance here |
 | **the array's mis-shaped / machineless controls** | **tested** (slice 13) — in game the array missing one top casing corner spends no FE, takes no inputs and runs nothing over 45 ticks with a canning machine in its slot, then forms and batches once completed (parsed `formed yes`); unit-tested (`a_misshaped_or_machineless_array_spends_nothing`) |
 | **the processing array block and its two casing blocks** | **tested** (slice 13) — the controller is placed, formed and broken into its own item (26.3 loot; the placed canning machine spills from slot 4 as the engine spills container slots, deviation 9's shape); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the array |
@@ -3012,17 +3039,22 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     reload through an intern cache. Revisit when the pin gains a potion-effects
     read; the assertion then is slice 14's, unchanged: the applying fill spends
     to 0 with `minecraft:speed` read back on the player in range.
-46. **The processing array's generated families are deferred; candidate runs
-    re-derive by id** (slice 32): the array's candidate search reads the jar rows
-    (canning) and the manager row (composter) from shipped data and nothing else —
-    a placed brewery runs nothing, and a generated canned/compost row does not run
-    in the array (`blocked(no batch candidate resolution)` for the array's
-    generated half; the single-machine families carry them). Candidate runs
-    anywhere persist their `generated:...` id under the glue's `genRecipe` key and
-    re-derive the row from the game's data each tick; a row a datapack removes
-    mid-run resets the run (`usedEnergy` discarded), as upstream resets a lost
-    recipe. The brewery/smelting caches refresh every 40 resolution reads, so a
-    `/reload` flows in without a restart.
+46. **The processing array's generated canning/composter families are deferred;
+    the brewery family is carried** (slices 32, 35): the array's candidate search
+    reads the jar rows (canning) and the manager row (composter) from shipped
+    data, so a generated canned/compost row does not run in the array
+    (`blocked(no batch candidate resolution)` for those generated halves; the
+    single-machine families carry them). The brewery family batch-resolves its
+    runtime candidate through the placed machine's recipe type (slice 32's
+    `minecraft:brewing` route): `ArrayRecipeRef` carries the candidate by name
+    through the multiplied stages (item/fluid multipliers, FE at
+    `processingArrayEU` 1.0), capped by the placed count exactly as upstream's
+    `getMaxMultiplier()`. Candidate runs anywhere persist their `generated:...`
+    id under the glue's `genRecipe` key and re-derive the row from the game's
+    data each tick; a row a datapack removes mid-run resets the run
+    (`usedEnergy` discarded), as upstream resets a lost recipe. The
+    brewery/smelting caches refresh every 40 resolution reads, so a `/reload`
+    flows in without a restart.
 47. **The macerator table stays shipped, disclosed** (slice 32): `MACERATOR_RECIPES`
     (13 rows) is MI's own `vanilla_recipes/macerator/` data copied from the MI jar —
     mod data, not Mojang vanilla data, and not one of the reviewer's five tables.
@@ -3084,10 +3116,11 @@ cow falling 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit while the placer
 keeps parsed 20.0. The smalllists runtime reads are carried (slice 34, `0.1.33`, gate
 `smalllists-0.1.33/gate.log`): the farmer disc, the tool strip and the tool flatten all
 resolve from the player's game data at run time and the shipped source greps clean for the
-three list names. Behind that, the gated parts of shipped families when their
-gates open, first candidate the array's generated-family batch resolution
-(deviation 46: a placed brewery in the array brewing 4 awkward potions for
-exactly 4,000 FE, parsed, is its assertion), then the lethal coil's fake-player
+three list names. The array's generated brewery batch is carried (slice 35,
+`0.1.34`, gate `arraybatch-0.1.34/gate.log`; deviation 46 as amended — a placed
+brewery in the array brews 4 awkward potions for exactly 4,000 FE, parsed).
+Behind that, the gated parts of shipped families when their gates open, first
+candidate the lethal coil's fake-player
 source (the recorded placer UUID now feeds the pin's `fake_player` surface;
 assertion: a kill in the box credits the fake player named for the placer
 while the placer exclusion still holds), then the chest's per-face modes, capability extract gate and
@@ -3102,6 +3135,22 @@ kill advancement (deviation 39).
 
 ## Changelog
 
+- **0.1.34 (slice 35, pin `7ec3f5b`)**: re-cut at Horizon `7ec3f5b` first
+  (manifest flipped by `repin-port.sh --apply`; runtime 240 green at the new
+  pin, no signature-break adaptations; recut package 480,922 B sha256
+  `2ee3e7a5…55c1bd`, check/fits at the full pin, recut e2e PASS on recut
+  bytes), then the processing array's generated brewery batch (deviation 46,
+  brewery half). Gate first (`arraybatch-0.1.34/gate.log`): upstream batch
+  semantics and pin surfaces cited per part, every part expressible.
+  `ArrayRecipeRef` carries the runtime-resolved brewery candidate by name
+  through the multiplied stages; the placed count caps the batch
+  (`getMaxMultiplier`), the run persists under `genRecipe` and re-derives by
+  id each tick. Proved in game: the empty-slot control with brewery inputs
+  and 4,000 FE present is parsed inert, and one placed electric brewery
+  brews 4 awkward potions in slot 2 for exactly 4,000 FE (parsed 4000 → 0,
+  batch 1) with every input consumed; `SELFTEST=arraybatch` inverts
+  (`EXIT:1`). The generated canning/composter halves stay deferred
+  (deviation 46 as amended). 241 unit tests.
 - **0.1.33 (slice 34, pin `11cd443`)**: the smalllists runtime reads (PR #1930
   item 4 remainder). The three embedded vanilla-derived lists leave the shipped
   code: the farmer disc reads the shipped `farmer_dirt` tag through
@@ -3628,6 +3677,50 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.34 (the array brewery batch, pin `7ec3f5b`)
+
+Re-cut first at `7ec3f5b` (repin adoption landed beforehand): manifest pin
+flipped by `repin-port.sh --apply` (`repin-apply.log`), runtime 240 green at
+the new pin with no signature-break adaptations (`sdk-test-recut.log`), recut
+package built twice identical with check/fits at the full pin
+(`sdk-build-check-fits-recut.log`, `sdk-fits-recut2.log`: 480,922 B, sha256
+`2ee3e7a5…55c1bd`), and the recut e2e PASS on recut bytes
+(`e2e-0.1.33-recut-default.log`, package line pins that sha). Compile steps
+forwarded first (`BUILD_LOCAL` unset) throughout — the local queue was
+saturated (5/5 running, 17–19 waiting at every check). The launcher game
+builds used the pin-built launcher override
+(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
+release 0.2.109 bypassed, logged in both launcher logs): the forwarded
+launcher build failed fresh with exit 7 (remote lacks the 7ec nightly/MC
+install, `launcher-build-forwarded.log`), the first scoped-local attempt
+exited 127 on a wrong relative path in my invocation (`launcher-build.log`,
+corrected in the override retry), and the override builds are exit 0
+(`native-7ec3f5b-dc4651200bf6` recut, `native-7ec3f5b-1a71286d83dc` 0.1.34).
+The e2e legs are scoped-local launcher-path slots (the script names absolute
+launcher-game paths the runner keeps local; the forwarded e2e cannot carry
+the local GAME/CTL).
+
+| Step | Command | Result |
+|---|---|---|
+| gate (first) | upstream array/brewery citations + pin per-part greps at `7ec3f5b` (`arraybatch-0.1.34/gate.log`) | all parts **expressible**: placed-machine recipe type, count-capped multiplier, EU percent 1.0, generated brewery row (4+1+1 mB → 4, 4 EU x 100), slice-32 brewing candidates, array FE buffer |
+| the slice's tests (RED) | `cargo test --offline the_array_b` through the forwarded slot with the two batch tests and no implementation | **2 failed**, exit 101 (`sdk-test-red.log`: "the brewery batch started", "the two-brewery batch finished") |
+| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset) | **241 passed** (was 240: −1 deferred test, +2 batch tests), 0 failed (`sdk-test-fresh.log`) |
+| lints + format | `cargo clippy --all-targets --offline -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | clippy exit 0, 0 warnings (`sdk-clippy.log`); fmt-check exit 0 (`sdk-fmt.log`; first check `sdk-fmt-first.log` flagged only this slice's three spots, fixed to the rustfmt output) |
+| generators | `tools/gen_casing.py --check` through the forwarded slot (step probe) | exit 0, 8 textures match (`sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice, second build `cmp` against the first | **482,663 B**, SHA-256 `1fc85d4a340332a26a39ffd5adb21b6ef7235a50295714a3e121ec00e90c46c1`, `LADDER:builds-identical` (`sdk-build-check-fits.log`) |
+| check + fits | `cargo horizon-mod check` and `fits … --build 7ec3f5b46c…` in the same forwarded slot run | exit 0: `extended_industrialization 0.1.34 (native-mod, format native-1/7ec3f5b…/e59da909…, for 26.3)`, 482,663 bytes at the sha256 above; `7ec3f5b made for` (`sdk-build-check-fits.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`sdk-verify-package.log`) |
+| launcher build | forwarded first: exit 7 (remote nightly/MC absent); scoped-local pin-built override | exit 0, `native-7ec3f5b-1a71286d83dc` with `0.1.34` (`launcher-build-0.1.34.log`; recut game `launcher-build-override.log`) |
+| in-game | launcher game through `build-slot.sh e2e` (scoped-local slot, launcher env exported) | **PASS** + `EXIT:0` (`e2e-0.1.34-default.log`, package line pins the sha256 above): empty-slot control parsed inert (FE 4000 intact, essence 1 intact, inputs intact, `active none`, log:652), placed brewery started `active generated:brewing|minecraft:brewing/potion_water_nether_wart` (log:656) and brewed 4 awkward potions in slot 2 for exactly 4,000 FE (parsed 4000 → 0, batch 1, log:657-659) with inputs consumed; the mojangtables (canning/compost/brewery standalone/furnace/beacon-refusal), lethal-placer (placer recorded, cow at 40 FE a hit, placer kept; setblock differential), tesla and smalllists legs stay green in the same run |
+| counterfactual | `SELFTEST=arraybatch tools/e2e.sh` (scoped-local slot, launcher env) | `FAIL: SELFTEST: the processing array brewed minecraft:potion(minecraft:awkward) x4 for exactly 4000 FE, so the assertion is alive` + `EXIT:1` (`e2e-0.1.34-selftest-arraybatch.log`) |
+
+One `InvalidStack` block-entity writeback rejection appears once in the
+selftest log's fail dump at the count-modify tick of the array leg (the x4
+water stack before the machine widens it); it has no parsed effect — both
+legs assert the same exact readouts. The legs are `--headless`; no
+screenshot exists and every claim is a parsed `ctl`/`info` readout.
 
 ### Ladder — 0.1.33 (the smalllists runtime reads, pin `11cd443`)
 

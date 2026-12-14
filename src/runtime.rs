@@ -7863,9 +7863,11 @@ impl TeslaTransmitter {
 // Players are hurt only when its GUI toggle is on (default off) and are
 // never the placer. The damage type registers from this package's content
 // datapack file (`data/.../damage_type/tesla.json`, probed in game slice
-// 21); the fake-player source and placer exclusion have no pin surface
-// (deviation 39), so the hurt carries no causing entity and the toggle's
-// placer half is not ported.
+// 21). Slice 33 records the placer (MI `PlacedByComponent`'s saved
+// "placer" UUID string, written at placement through the pin's
+// placed-by notice) and excludes it from the toggle's hurt; the
+// fake-player source, enchantment surcharge and kill advancement stay
+// deviation 39, so the hurt still carries no causing entity.
 
 /// The lethal tesla coil block (`EIMachines.java:417`).
 pub const LETHAL_TESLA_COIL_ID: &str = "extended_industrialization:lethal_tesla_coil";
@@ -7885,6 +7887,62 @@ pub const LETHAL_DAMAGE_INTERVAL: i64 = 20;
 /// (`EIConfig.lethalTeslaCoil.range`, default 2; upstream's AABB is the
 /// centre ± range ± 0.5).
 pub const LETHAL_RANGE: f64 = 2.0;
+/// Saved block-entity key for the placing player's UUID string (MI
+/// `PlacedByComponent.writeNbt`: `putString("placer", placerId)`).
+pub const LETHAL_PLACER_KEY: &str = "placer";
+
+/// Whether one living entity in the box may be hurt
+/// (`LethalTeslaCoilComponent.canDamageEntity`): a non-player always may;
+/// a player only with the toggle on and never when it is the recorded
+/// placer. `entity_uuid` is the player's UUID when resolved (`None` for
+/// non-players); with no placer recorded any player may be hurt.
+#[must_use]
+pub fn lethal_can_hurt(
+    is_player: bool,
+    damages_players: bool,
+    entity_uuid: Option<u128>,
+    placer_uuid: Option<u128>,
+) -> bool {
+    if !is_player {
+        return true;
+    }
+    damages_players && entity_uuid != placer_uuid
+}
+
+/// The canonical UUID string an upstream placer id saves as.
+#[must_use]
+pub fn lethal_placer_string(uuid: u128) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        (uuid >> 96) as u32,
+        (uuid >> 80) as u16,
+        (uuid >> 64) as u16,
+        (uuid >> 48) as u16,
+        uuid & 0xffff_ffff_ffff
+    )
+}
+
+/// Parses a canonical UUID string [`lethal_placer_string`] wrote; any
+/// other text (upstream's unreadable placer included) is no placer.
+#[must_use]
+pub fn lethal_placer_uuid(text: &str) -> Option<u128> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return None;
+    }
+    let mut uuid: u128 = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return None;
+            }
+            continue;
+        }
+        let digit = (*byte as char).to_digit(16)? as u128;
+        uuid = (uuid << 4) | digit;
+    }
+    Some(uuid)
+}
 
 /// What one lethal-coil tick decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14745,6 +14803,52 @@ mod tests {
         assert!(!step.hurt);
         assert_eq!(step.energy_fe, LETHAL_TICK_COST_FE - 1);
         assert_eq!(coil.ticks, 1);
+    }
+
+    #[test]
+    fn the_lethal_coil_excludes_its_placer_only_with_the_toggle_on() {
+        // LethalTeslaCoilComponent.canDamageEntity (slice 33): a player is
+        // hurt only when the toggle is on and the player is not the placer;
+        // a non-player is hurt either way, placer or not.
+        let placer: u128 = 0x1234_5678_9abc_def0_1234_5678_9abc_def0;
+        let other = placer + 1;
+        assert!(lethal_can_hurt(false, false, None, Some(placer)));
+        assert!(lethal_can_hurt(false, true, None, Some(placer)));
+        assert!(!lethal_can_hurt(true, false, Some(placer), Some(placer)));
+        assert!(!lethal_can_hurt(true, false, Some(other), Some(placer)));
+        assert!(!lethal_can_hurt(true, true, Some(placer), Some(placer)));
+        assert!(lethal_can_hurt(true, true, Some(other), Some(placer)));
+        // No placer recorded (setblock/dispenser): toggle-on hurts any player.
+        assert!(lethal_can_hurt(true, true, Some(placer), None));
+        assert!(!lethal_can_hurt(true, false, Some(placer), None));
+    }
+
+    #[test]
+    fn the_lethal_placer_uuid_string_round_trips() {
+        // MI PlacedByComponent saves the placer as a "placer" UUID string.
+        assert_eq!(LETHAL_PLACER_KEY, "placer");
+        for uuid in [
+            0u128,
+            1,
+            u128::MAX,
+            0x1234_5678_9abc_def0_1234_5678_9abc_def0,
+        ] {
+            assert_eq!(
+                lethal_placer_uuid(&lethal_placer_string(uuid)),
+                Some(uuid),
+                "uuid {uuid:#x}"
+            );
+        }
+        assert_eq!(
+            lethal_placer_string(0x1234_5678_9abc_def0_1234_5678_9abc_def0),
+            "12345678-9abc-def0-1234-56789abcdef0"
+        );
+        assert_eq!(
+            lethal_placer_string(0),
+            "00000000-0000-0000-0000-000000000000"
+        );
+        assert_eq!(lethal_placer_uuid("not-a-uuid"), None);
+        assert_eq!(lethal_placer_uuid(""), None);
     }
 
     #[test]

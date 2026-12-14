@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate)
+# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate, the lethal coil placer exclusion)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -445,6 +445,28 @@ Status: **slices 1–31 implemented and verified in game**.
   `SELFTEST=beacon` (plus `canned`/`composter`/`brewery`/`large_furnace`) inverts
   (`EXIT:1`); the hatch-swap, offhand-link, tesla-upgrade, crystallized, manure,
   distilled, honey, steel-canning and canned legs stay green in the same run.
+
+- **Slice 33 — the lethal coil placer exclusion** (`0.1.32`, pin `11cd443`):
+  deviation 39's placer part, gated first (`lethalplacer-0.1.32/gate.log`):
+  upstream records the placing player's UUID on the machine block entity
+  (MI `PlacedByComponent`'s saved `placer` string) and the lethal component
+  hurts players only with its toggle on and never that placer
+  (`LethalTeslaCoilComponent.canDamageEntity`). At this pin the placed-by
+  notice slice 30 proved (`ItemPart::on_block_placed_by`, `PlayerRef::uuid`)
+  writes that string onto the fresh coil block entity, the tick reads it back,
+  and the hurt loop resolves each player entity to its UUID through
+  `server_players()` and applies the pure `lethal_can_hurt` rule; the readout
+  gains a parsed `placer recorded|none` field. Proved in game (see the slice 33
+  ladder): the hand-placed placer keeps parsed 20.0 health over three paid
+  hits (120 FE: cow 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit) with the
+  toggle on, the out-of-box cow stays 10.0 and the unpowered coil freezes, and
+  the same player under a setblock-placed coil (placer none) drops 20.0 ->
+  18.0 as a non-placer. `SELFTEST=lethal` inverts the placer leg (`EXIT:1`);
+  the mojangtables and tesla legs stay green in the same run. Deviation 39
+  updated: the placer exclusion is carried; the fake-player source (the pin's
+  `fake_player` surface exists; deferred by this slice's scope), the
+  enchantment-module surcharge (`blocked(no enchantment-module state on the
+  lethal coil in this package)`) and the kill advancement (deferred) stay.
 
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
@@ -1793,6 +1815,45 @@ processing array's generated-family half is deferred (its candidate search keeps
 jar/manager rows; deviation 46), and the macerator table stays as disclosed MI
 jar data (deviation 47).
 
+## What slice 33 is (the lethal coil placer exclusion)
+
+Gate first (`lethalplacer-0.1.32/gate.log`), jar-first from tag
+`1.16.5-1.21.1` at `f028c60c` (re-read this slice): MI's
+`MachineBlockEntity` registers `PlacedByComponent` (`placedBy.onPlaced(placer)`
+sets `placerId` to the player's UUID, null otherwise), which saves the string
+key `placer` (`PlacedByComponent.writeNbt/readNbt`). The lethal component's
+`canDamageEntity` hurts a player only when its `damagesPlayers` toggle is on
+and the player's UUID is not `machine.placedBy.placerId`; non-players hurt
+either way, and with no placer recorded every player hurts under the toggle.
+The same `placerId` also feeds the fake-player damage source
+(`EIDamageTypes.teslaFakePlayer`: `FakePlayerFactory.get(level,
+GameProfile(placerId, "Tesla"))`) and the kill-advancement owner lookup.
+Per-part pin verdicts at `11cd443` (fresh greps in the gate log): the
+placement notice is `ItemPart::on_block_placed_by` (server, listen, item
+scope; `placer: Option<PlayerRef>`, `PlayerRef::uuid() -> u128` — slice 30's
+surface); the saved-field write is slice 30's `merge_data` string patch and
+the read is the lethal tick's existing saved-compound read (`lethal_placer_of`
+over `be_str`); the hurt discrimination joins `server_players()` (entity ->
+UUID, slice 22's route in the same BE-tick context) to the saved placer UUID
+under the pure `lethal_can_hurt` rule. Implemented (minimal subset): one
+placed-by Part (`LethalPlacedItem`) on the lethal coil item writing the
+canonical UUID string under `placer` (runtime `LETHAL_PLACER_KEY`), the tick
+passing the parsed placer UUID into `lethal_hurt`, and a `placer recorded|none`
+readout field; unit tests `the_lethal_coil_excludes_its_placer_only_with_the_toggle_on`
+and `the_lethal_placer_uuid_string_round_trips`. Gate verdicts for the rest of
+deviation 39's lethal half: the fake-player source has a pin surface
+(`PlayersServerHost::fake_player(level, uuid, name)` with `entity_hurt`
+direct/causing) but is **deferred** — this slice's brief caps the work at the
+exclusion, and a bare fake without its enchantment-module held item (no module
+state here) or kill pairing is not the same-slice natural subset; the
+enchantment-module surcharge is `blocked(no enchantment-module state on the
+lethal coil in this package)` (no module slot/state is declared on the coil);
+the kill advancement has its trigger surface (`player_trigger_criterion`) and
+now its placer prerequisite, and is likewise deferred. Proved in game (see the
+slice 33 bullet): the hand-placed placer spared over three hits with the cow
+falling 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit, parsed at both ends,
+and the setblock differential hurt. `SELFTEST=lethal` inverts the placer leg.
+
 ## Hooks declared (SDK, API 0.2)
 
 | Hook (API) | Where | What it does |
@@ -2270,7 +2331,7 @@ creative tab is the entry point.
 | **handheld + player receivers** | **tested** (slice 22, `0.1.21` at `11cd443`) — plain use on the copper tower selects its key onto the handheld stack (tower readout then feeds the carrier, `receivers 1` parsed); one tower cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill 0 → 15,360 FE through its `ITEM_ENERGY` capability, the still-unlinked block receiver 0); a cleared selection and an out-of-range carrier (37 blocks past the source) stayed flat under power (drill 0 FE, tower below its fill by drain alone) with no voltage check (an MV tower feeds a carrier — unit-tested). Unit-tested (`the_handheld_receiver_is_the_jars_item`, `a_carriers_inventory_charges_sequentially_not_fairly`, `a_linked_carrier_takes_its_fair_share_of_one_tower_cycle`, `an_unlinked_or_out_of_range_carrier_gains_nothing`, `a_carrier_has_no_voltage_check`). The modslot-contents part is **blocked(no mod-slot contents surface in this package)** (deviation 39) |
 | **interdimensional upgrade** | **tested** (slice 29, `0.1.28` at `11cd443`) — gated first (`teslaupgrade-0.1.28/gate.log`): the slice-16/21 `blocked(no tower upgrade-slot surface)` verdict is overturned (the controller-container surface carries the slot); the item is registered (stick template, max_stack_size 1, rarity epic, jar model/texture byte-identical 891 B), right-click on a formed copper tower consumes one copy from the hand into the empty slot (parsed inventory 1 -> 0, readout `upgrade extended_industrialization:tesla_interdimensional_upgrade x1`), and the linked far receiver past the copper range reads `too_far` inert through a powered cycle without it (near receiver takes the whole 15,360 FE) then `success` with it, taking its exact 7,680 FE fair share of one upgraded cycle beside the near receiver (tower 16,000 -> 0 paying the 640 drain). `SELFTEST=teslaupgrade` inverts (`EXIT:1`). Unit-tested (`an_interdimensional_tower_skips_range_but_voltage_still_gates`, `an_upgraded_tower_transmits_to_an_out_of_range_receiver`, `the_upgrade_slot_takes_the_upgrade_only_into_an_empty_slot`, `the_tesla_blocks_declare_their_buffers`). The slot's item-id admission filter is `blocked(no item-id resolution in can_place_item)` (any stack may enter; only the upgrade counts) and cross-dimension reception is **blocked(LevelRef::capability)** and **blocked(BlockEntityRef::merge_data)** (gate `crossdim-0.1.29/gate.log`: the parked-level scan/read is expressible, both FE writes are in-place-only; deviation 39) |
 | **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
-| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The fake-player source, placer exclusion, enchantment-module surcharge and kill advancement are **not ported** (deviation 39) |
+| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The placer exclusion is **tested** (slice 33, `0.1.32`): a hand placement records the placer (readout `placer recorded`), and with the toggle on the placer keeps parsed 20.0 health over three paid hits (120 FE) while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit; the setblock differential (readout `placer none`) hurts the same player 20.0 -> 18.0 as a non-placer, with out-of-box and unpowered controls inert. Unit-tested (`the_lethal_coil_excludes_its_placer_only_with_the_toggle_on`, `the_lethal_placer_uuid_string_round_trips`). The fake-player source (pin `fake_player` surface exists; deferred), enchantment-module surcharge (**blocked(no enchantment-module state on the lethal coil in this package)**) and kill advancement (deferred) are **not ported** (deviation 39) |
 | **the tesla particle generator + arc/beam renderer, singing coil, casing hulls, receiver priority GUI** | **not ported** — client-only rendering/sound (the particle generator's whole behaviour) or GUI surfaces with no server state here (deviation 39) |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -2641,9 +2702,15 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     host's current dimension word), moot until the write opens. The lethal coil (slice 21)
     registers its `tesla` damage type from the content datapack file
     (probed in game) and hurts through `EntityRef::hurt` with no causing
-    entity: the fake-player source, the placer exclusion (no placed-by
-    surface), the enchantment-module surcharge and the kill advancement
-    trigger are not ported, and its paid-tick counter is saved on the block
+    entity: the placer exclusion shipped in slice 33 (`0.1.32`, gate
+    `lethalplacer-0.1.32/gate.log` — the placed-by Part records MI's saved
+    `placer` UUID string at placement and the hurt loop spares exactly that
+    UUID with the toggle on, readout `placer recorded|none`); the fake-player
+    source (the pin's `fake_player(level, uuid, name)` surface exists;
+    deferred by slice 33's scope), the enchantment-module surcharge
+    (`blocked(no enchantment-module state on the lethal coil in this
+    package)`) and the kill advancement trigger (surface exists, deferred)
+    are not ported, and its paid-tick counter is saved on the block
     entity where upstream's is transient. Further shape deviations in this
     slice: (a) the tower
     declares one LV 192,000 FE insert-only buffer on the controller in place
@@ -2675,7 +2742,9 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     slice 21: its `tesla` damage type registers from the content datapack file (no
     registrar surface exists — probed in game instead, cow 10.0 to 9.0 against the
     generic control), its hits carry no fake-player causing entity, and the placer
-    exclusion of its toggle half is not ported (no placed-by surface). The tesla blocks'
+    exclusion of its toggle half shipped in slice 33 (`0.1.32`: placed-by recording
+    of the `placer` UUID string, toggle-on hurt sparing exactly that player,
+    setblock placements recording nobody). The tesla blocks'
     own recipes are not carried (see Content); the creative tab is the entry point.
 
 40. **The chest has no per-face modes, no capability extract gate and no slot
@@ -2893,7 +2962,7 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     silently kept or silently gated. Gating it would take the macerator family
     (steam and electric) down with it, which no review comment has asked for.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
 
@@ -2938,28 +3007,47 @@ the shipped source, four families resolve their rows from the player's game data
 at run time, and the beacon family stands `blocked(no potion-effects read in
 Host)` (deviation 45) — revisit its applying leg the moment the pin gains a
 potion-effects read (the assertion is slice 14's: the applying fill spends to 0
-with `minecraft:speed` read back in range). Behind that, the gated parts of
-shipped families when their gates open, first candidate the lethal coil's
-placer exclusion (deviation 39) as below, then the array's generated-family
-batch resolution (deviation 46: a placed brewery in the array brewing 4 awkward
-potions for exactly 4,000 FE, parsed, is its assertion). Behind that, the gated parts
-of shipped families when their gates open, first candidate the lethal
-coil's placer exclusion (deviation 39): slice 30 proved the placed-by
-surface (`ItemPart::on_block_placed_by` carries the placer), so gate the
-coil's placer recording first; the in-game assertion is the placer
-standing in the box with the players toggle on keeping a parsed 20.0
-health while the in-box cow falls (10.0 to 8.0) for exactly 40 FE a hit —
-today the placer drops to 18.0 in that rig. Then the chest's per-face modes, capability extract gate and
+with `minecraft:speed` read back in range). The lethal coil's placer
+exclusion is carried (slice 33, `0.1.32`, deviation 39's placer part closed at
+`11cd443`; gate `lethalplacer-0.1.32/gate.log`): a hand placement records the
+placer UUID and the toggle-on hurt spares exactly that player, proved with the
+cow falling 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit while the placer
+keeps parsed 20.0. Behind that, the gated parts of shipped families when their
+gates open, first candidate the array's generated-family batch resolution
+(deviation 46: a placed brewery in the array brewing 4 awkward potions for
+exactly 4,000 FE, parsed, is its assertion), then the lethal coil's fake-player
+source (the recorded placer UUID now feeds the pin's `fake_player` surface;
+assertion: a kill in the box credits the fake player named for the placer
+while the placer exclusion still holds), then the chest's per-face modes, capability extract gate and
 lock-by-item (deviation 40), the transformer's casing slots, redstone gate,
 item exchange and dynamic capacity/face routing (deviation 41), the nano
 suite's sweep entity, inventory-click/key toggles, creative-flight attribute
 and MI quantum attributes (deviation 42), and slice 20's nested feeder
 extraction, Curios shoulders slot and fuel crafting remainder (deviation
-43), plus the lethal coil's fake-player source, placer exclusion,
-enchantment-module surcharge and kill advancement (deviation 39).
+43), plus the lethal coil's fake-player source, enchantment-module surcharge
+(`blocked(no enchantment-module state on the lethal coil in this package)`) and
+kill advancement (deviation 39).
 
 ## Changelog
 
+- **0.1.32 (slice 33, pin `11cd443`)**: the lethal coil placer exclusion
+  (deviation 39's placer part). Gate first (`lethalplacer-0.1.32/gate.log`):
+  upstream MI records the placer's UUID as the saved `placer` string and the
+  lethal component hurts players only with its toggle on and never that
+  placer. At this pin the slice-30 placed-by notice writes that UUID onto the
+  fresh coil block entity, the tick reads it back, and the hurt loop spares
+  exactly that UUID under the toggle (pure `lethal_can_hurt`); the readout
+  gains `placer recorded|none`. Proved in game: the hand-placed placer keeps
+  parsed 20.0 health over three paid hits while the in-box cow falls
+  10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit (120 FE), out-of-box and
+  unpowered controls inert, and the setblock-placed differential hurts the
+  same player 20.0 -> 18.0; `SELFTEST=lethal` inverts (`EXIT:1`). The
+  fake-player source, enchantment surcharge and kill advancement stay
+  deviation 39 (gate verdicts in the slice 33 section). Finished at `11cd443`
+  as briefed: the campaign pin moved to `7ec3f5b` mid-slice and in-flight
+  `11cd443` slices finish as briefed; the `SELFTEST=lethal` leg re-ran on the
+  already-built `11cd443` launcher game after the launcher refused the old
+  pin's env (see the slice 33 ladder).
 - **0.1.31 (slice 32, pin `11cd443`)**: the mojangtables gate (PR #1930 item 4).
   Gate first (`mojangtables-0.1.31/gate.log`): the five embedded vanilla 26.3
   tables (canning 86 rows, compost 122, brewery 279, furnace 67, beacon potions
@@ -3484,6 +3572,39 @@ brewery id string: the expected active recipe is
 `minecraft:brewing/potion_water_nether_wart`, matching the runtime-resolved recipe
 id) and `e2e-0.1.31-default-redlethal.log`, each FAIL + `EXIT:1`. The in-game legs
 are `--headless`; no screenshot exists and every claim is a parsed `ctl`/`info`
+readout.
+
+### Ladder — 0.1.32 (the lethal coil placer exclusion, pin `11cd443`)
+
+Finished at `11cd443` as briefed: the campaign pin moved to `7ec3f5b` mid-slice
+(2026-12-14) and in-flight `11cd443` slices finish as briefed. Every compile
+step below ran forwarded first (`BUILD_LOCAL` unset); the only scoped-local
+steps are the launcher build/e2e legs, each after its logged forwarded failure
+(launcher build EXIT:10 ALSA/libudev on the remote; forwarded e2e EXIT:1
+missing horizon-ctl on the remote). The `SELFTEST=lethal` leg re-ran on the
+already-built `11cd443` launcher game with the exact env exports the launcher
+build printed, after the launcher refused the old pin's env post-repin
+(`e2e-0.1.32-pinmove-attempt.log` keeps that refusal).
+
+| Step | Command | Result |
+|---|---|---|
+| gate (first) | upstream placer semantics (MI `PlacedByComponent`, `LethalTeslaCoilComponent.canDamageEntity`, `EIDamageTypes.teslaFakePlayer`) + per-part pin greps at `11cd443` (`lethalplacer-0.1.32/gate.log`) | placer recording, BE saved-field and hurt discrimination **expressible** (placed-by notice + `PlayerRef::uuid`, `merge_data` string patch, `server_players()` entity->UUID join); fake-player surface exists but deferred by scope; surcharge `blocked(no enchantment-module state on the lethal coil in this package)`; kill advancement deferred |
+| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the placer-rule tests and no implementation | compile failed, exit 101, 15 errors (`lethal_can_hurt`/`LETHAL_PLACER_KEY`/uuid codecs absent) (`lethalplacer-0.1.32/sdk-test-red.log`) |
+| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset), fresh after fmt | **239 passed** (was 237), 0 failed (`sdk-test-fresh.log`) |
+| lints + format | `cargo clippy --all-targets --offline -- -D warnings` and `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | clippy exit 0, 0 warnings (`sdk-clippy.log`); fmt-check exit 0 (`sdk-fmt2.log`; first check `sdk-fmt.log` showed only this slice's four spots, fixed to rustfmt layout) |
+| generators | `tools/gen_casing.py --check` through the forwarded slot (`BUILD_LOCAL` unset, step probe) | exit 0, 8 textures match (`sdk-generators.log`) |
+| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice in one lease, built file copied to the port root | **479,411 B**, SHA-256 `afd4e89d89a5eb27c2c375d9b080ef6699ada9e0370fdda4f51a83560b256b8f`, `LADDER:builds-identical` (`sdk-build.log`) |
+| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | exit 0: `extended_industrialization 0.1.32 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 479,411 bytes at the sha256 above; `11cd443  made for` (`sdk-check-fits.log`) |
+| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect.log`) |
+| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`sdk-verify-package.log`; it cites the pre-existing top-level `sdk-test.log`/`sdk-clippy.log` by its exact-path preference — the fresh 239-test and clippy runs are `sdk-test-fresh.log`/`sdk-clippy.log` in this slice's evidence dir) |
+| launcher build | forwarded first (`BUILD_LOCAL` unset): exit 10, remote lacks ALSA/libudev dev files (`launcher-build-forwarded.log`); scoped-local slot for that exact step only | exit 0, `native-11cd443-2f603399f557` with `0.1.32` (`launcher-build.log`) |
+| in-game | launcher game through `build-slot.sh e2e` (forwarded first: EXIT:1 missing horizon-ctl on the remote, `e2e-0.1.32-forwarded-attempt.log`; scoped-local launcher-path slot for that exact step) | **PASS** + `EXIT:0` (`e2e-0.1.32-default.log`, package line pins the sha256 above); placer rig parsed exact (hand coil `placer recorded`, toggle on: cow 10.0 -> 8.0 -> 6.0 -> 4.0 at 120 -> 80 -> 40 -> 0 FE, placer 20.0 kept over three hits; out-of-box cow 10.0, unpowered cow/ticks frozen; setblock differential `placer none`: player 20.0 -> 18.0, cow 4.0 -> 2.0 at 40 FE), and the mojangtables legs (canning/compost/brewery/furnace/beacon-refusal) and tesla legs stay green in the same run |
+| counterfactual | `SELFTEST=lethal tools/e2e.sh` (scoped-local slot on the built `11cd443` game, manual launcher exports after the pin move) | `FAIL: SELFTEST: with the toggle on the placer kept parsed 20.0 health while the cow fell 10.0 -> 8.0 for exactly 40 FE, so the placer assertion is alive` + `EXIT:1` (`e2e-0.1.32-selftest-lethal.log`) |
+
+Red harness leg kept: `e2e-0.1.32-default-reddiff.log` — the first differential
+form (120 FE) raced its cow read (a second paid hit landed first, cow 0.0);
+the rig now spends exactly 40 FE there so one hit can ever land. The legs are
+`--headless`; no screenshot exists and every claim is a parsed `ctl`/`info`
 readout.
 
 ### Ladder — 0.1.15 (the tesla family, pin `11cd443`)

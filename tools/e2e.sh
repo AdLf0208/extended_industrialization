@@ -206,6 +206,13 @@
 # pairing is refused (its capacity overflows the declared FE buffer).
 # SELFTEST=transformer flips the equal-tier moved assertion.
 #
+# Lethal coil placer exclusion (slice 33): a coil placed BY HAND records the
+# placing player (MI PlacedByComponent's saved "placer" UUID); with the
+# players toggle on that placer keeps parsed 20.0 health over three paid hits
+# while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit,
+# and a setblock-placed coil (placer none) hurts the same player 20.0 -> 18.0
+# as a non-placer. SELFTEST=lethal flips the placer leg.
+#
 # Slice 20 adds the steam chainsaw (a dry saw strips and fills from nothing;
 # aimed at a water block it fills its 18,000 mB charge; two coal lit on the
 # first strip, exactly one consumed, the burning saw spending water and burn
@@ -4206,7 +4213,7 @@ cow_health_near() { ctl entities 5 minecraft:cow | jq -r '.entities[0].health //
 lline=$(info 240 100 20)
 echo "  lethal coil fresh: $lline"
 case "$lline" in
-    *"damage 2 every 20 ticks at 40 FE, players no"*"range 2"*) ;;
+    *"damage 2 every 20 ticks at 40 FE, players no"*"range 2, placer none"*) ;;
     *) fail "the lethal coil's readout is not the jar's LV rule: $lline" ;;
 esac
 ctl command "tp @s 242.5 101 20.5" >/dev/null
@@ -4232,10 +4239,6 @@ done
 H1=$(cow_health_near)
 echo "  in-box cow after the first hit: health ${H1:-unread}; coil: $lline"
 if [ "$H1" != "8.0" ]; then LETHAL_DONE=0; fi
-if [ "$SELFTEST" = lethal ]; then
-    [ "$LETHAL_DONE" = 0 ] \
-        || fail "SELFTEST: the lethal coil's first hit took exactly 2.0 health for exactly 40 FE, so the assertion is alive"
-fi
 [ "$LETHAL_DONE" = 1 ] || fail "the first hit did not take 10.0 -> 8.0 health for 120 -> 80 FE: health ${H1:-unread}, $lline"
 echo "  first hit parsed exact (cow 10.0 -> 8.0, coil 120 -> 80 FE)"
 LETHAL2=0
@@ -4283,7 +4286,8 @@ echo "  out-of-box cow health: ${HO:-unread}"
 [ "$HO" = "10.0" ] || fail "the out-of-box cow took damage: ${HO:-unread}"
 echo "  out-of-box control untouched (10.0)"
 # Player toggle: off by default the player in the box is safe; the harness
-# toggle turns the hurt on (the placer exclusion is not ported, deviation 39).
+# toggle turns the hurt on. This coil was setblock-placed (placer none), so
+# the player hurts as a non-placer; the hand-placed placer leg is below.
 # Survival, or a creative player is invulnerable and proves nothing.
 ctl command "gamemode survival" >/dev/null
 ctl wait 4
@@ -4326,6 +4330,168 @@ jq -e '.drops["extended_industrialization:lethal_tesla_coil"] == 1' <<<"$BROKE" 
     || fail "the lethal coil did not drop itself: $BROKE"
 ctl command "gamemode creative" >/dev/null
 echo "  lethal coil dropped itself"
+# The placer exclusion (slice 33, deviation 39's placer part): a coil placed
+# BY HAND records the placing player; with the players toggle on that placer
+# standing in the box keeps parsed 20.0 health over three paid hits (120 FE)
+# while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit.
+# A setblock-placed coil records nobody (placer none), so the same player is
+# a non-placer there and drops 20.0 -> 18.0 under the toggle (differential).
+echo "== the lethal coil placer exclusion: the hand placer is spared with the toggle on =="
+ctl command "fill 258 99 16 272 99 24 minecraft:stone" >/dev/null
+ctl command "fill 258 100 16 272 103 24 minecraft:air" >/dev/null
+ctl command "give @s extended_industrialization:lethal_tesla_coil" >/dev/null
+ctl wait 6
+ctl command "tp @s 260.5 101 19.5" >/dev/null
+ctl wait 6
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl wait 4
+echo "  place placer coil reply: $(ctl place 260 100 20 --item extended_industrialization:lethal_tesla_coil)"
+ctl wait 8
+got=$(ctl block 260 100 20 | jq -r '.name // .block // empty')
+echo "  block(260,100,20) after the hand placement: $got"
+[ "$got" = "extended_industrialization:lethal_tesla_coil" ] || fail "the hand placement put no lethal coil at 260,100,20: $got"
+lline=$(info 260 100 20)
+echo "  placer coil fresh: $lline"
+case "$lline" in
+    *"range 2, placer recorded"*) ;;
+    *) fail "the hand placement did not record the placer on the coil: $lline" ;;
+esac
+REPLY=$(ctl command "summon minecraft:cow 262 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon placer in-box cow: $REPLY"
+REPLY=$(ctl command "summon minecraft:cow 269 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon placer out-of-box cow: $REPLY"
+ctl wait 10
+placer_cow_health() { ctl entities 5 minecraft:cow | jq -r '.entities[0].health // empty' 2>/dev/null || true; }
+ctl command "gamemode survival" >/dev/null
+ctl wait 4
+ctl command "tp @s 262.5 101 20.5" >/dev/null
+ctl wait 6
+PHC0=$(placer_cow_health)
+echo "  placer in-box cow health before: ${PHC0:-unread}"
+[ "$PHC0" = "10.0" ] || fail "the placer rig's in-box cow did not start at 10.0: ${PHC0:-unread}"
+ctl command "tp @s 261.5 101 20.5" >/dev/null
+ctl wait 6
+# The toggle leg above left the player at 18.0; restore parsed 20.0 first.
+ctl command "effect give @s minecraft:instant_health 1 10 true" >/dev/null
+ctl wait 6
+PH=$(ctl state | jq -r '.player.health // empty')
+echo "  placer health restored before the window: $PH"
+[ "$PH" = "20.0" ] || fail "the placer rig could not restore the player to 20.0: $PH"
+say "extended_industrialization lethalplayers 260 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+say "extended_industrialization energy 120 260 100 20"
+REPLY=$(wait_chat "Energy set to 120 FE.")
+echo "  energy: $REPLY"
+PLACER_DONE=0
+for _ in $(seq 1 40); do
+    lline=$(info 260 100 20)
+    if [ "$(energy_of "$lline")" = 80 ]; then
+        PLACER_DONE=1
+        break
+    fi
+    ctl wait 2
+done
+H1=$(placer_cow_health)
+PH=$(ctl state | jq -r '.player.health // empty')
+echo "  placer after hit 1: cow ${H1:-unread}, player ${PH:-unread}; coil: $lline"
+if [ "$H1" != "8.0" ] || [ "$PH" != "20.0" ]; then PLACER_DONE=0; fi
+if [ "$SELFTEST" = lethal ]; then
+    [ "$PLACER_DONE" = 0 ] \
+        || fail "SELFTEST: with the toggle on the placer kept parsed 20.0 health while the cow fell 10.0 -> 8.0 for exactly 40 FE, so the placer assertion is alive"
+fi
+[ "$PLACER_DONE" = 1 ] || fail "the placer was not spared on hit 1 (cow 10.0 -> 8.0, coil 120 -> 80 FE, placer 20.0): cow ${H1:-unread}, player ${PH:-unread}, $lline"
+echo "  placer hit 1 parsed exact (120 -> 80 FE, cow 10.0 -> 8.0, placer 20.0 kept)"
+PLACER2=0
+H2=""
+PH=""
+for _ in $(seq 1 40); do
+    H2=$(placer_cow_health)
+    lline=$(info 260 100 20)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    if [ "$H2" = "6.0" ] && [ "$(energy_of "$lline")" = 40 ] && [ "$PH" = "20.0" ]; then
+        PLACER2=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  placer after hit 2: cow ${H2:-unread}, player ${PH:-unread}; coil: $lline"
+[ "$PLACER2" = 1 ] || fail "the placer was not spared on hit 2 (cow 8.0 -> 6.0, coil 80 -> 40 FE, placer 20.0): cow ${H2:-unread}, player ${PH:-unread}, $lline"
+echo "  placer hit 2 parsed exact (80 -> 40 FE, cow 8.0 -> 6.0, placer 20.0 kept)"
+PLACER3=0
+H3=""
+PH=""
+for _ in $(seq 1 40); do
+    H3=$(placer_cow_health)
+    lline=$(info 260 100 20)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    if [ "$H3" = "4.0" ] && [ "$(energy_of "$lline")" = 0 ] && [ "$PH" = "20.0" ]; then
+        PLACER3=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  placer after hit 3: cow ${H3:-unread}, player ${PH:-unread}; coil: $lline"
+[ "$PLACER3" = 1 ] || fail "the placer was not spared on hit 3 (cow 6.0 -> 4.0, coil 40 -> 0 FE, placer 20.0): cow ${H3:-unread}, player ${PH:-unread}, $lline"
+echo "  placer hit 3 parsed exact (40 -> 0 FE, cow 6.0 -> 4.0, placer 20.0 kept over three hits)"
+# Out-of-box and unpowered controls for the placer rig.
+ctl command "tp @s 269.5 101 20.5" >/dev/null
+ctl wait 6
+HO=$(placer_cow_health)
+echo "  placer out-of-box cow health: ${HO:-unread}"
+[ "$HO" = "10.0" ] || fail "the placer rig's out-of-box cow took damage: ${HO:-unread}"
+ctl command "tp @s 261.5 101 20.5" >/dev/null
+ctl wait 6
+lline=$(info 260 100 20)
+TA=$(sed -nE 's/.*ticks ([0-9]+),.*/\1/p' <<<"$lline")
+HA=$(placer_cow_health)
+ctl wait 25
+lline=$(info 260 100 20)
+TB=$(sed -nE 's/.*ticks ([0-9]+),.*/\1/p' <<<"$lline")
+HB=$(placer_cow_health)
+PH=$(ctl state | jq -r '.player.health // empty')
+echo "  placer unpowered window: cow ${HA:-unread} -> ${HB:-unread}, ticks ${TA:-?} -> ${TB:-?}, player ${PH:-unread}; coil: $lline"
+[ "$HB" = "$HA" ] || fail "the unpowered placer coil hurt its cow: cow ${HA:-unread} -> ${HB:-unread}"
+[ "$TB" = "$TA" ] || fail "the unpowered placer coil's counter advanced: ticks ${TA:-?} -> ${TB:-?}"
+[ "$PH" = "20.0" ] || fail "the placer took damage while unpowered: $PH"
+echo "  placer controls inert (out cow 10.0, in cow frozen at ${HB}, ticks frozen at ${TB}, placer 20.0)"
+# Non-placer differential: the same player under a setblock-placed coil.
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl wait 6
+ctl command "setblock 260 100 20 extended_industrialization:lethal_tesla_coil" >/dev/null
+ctl wait 6
+lline=$(info 260 100 20)
+echo "  differential coil fresh: $lline"
+case "$lline" in
+    *"range 2, placer none"*) ;;
+    *) fail "the setblock coil recorded a placer: $lline" ;;
+esac
+say "extended_industrialization lethalplayers 260 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+# Exactly 40 FE: one hit can ever land, so the cow cannot take a second
+# hit between the health reads (the 120 FE form raced this in the red rig).
+say "extended_industrialization energy 40 260 100 20"
+REPLY=$(wait_chat "Energy set to 40 FE.")
+echo "  energy: $REPLY"
+PH=""
+for _ in $(seq 1 40); do
+    PH=$(ctl state | jq -r '.player.health // empty')
+    lline=$(info 260 100 20)
+    if [ "$PH" = "18.0" ] && [ "$(energy_of "$lline")" = 0 ]; then
+        break
+    fi
+    ctl wait 3
+done
+H4=$(placer_cow_health)
+echo "  non-placer after the differential hit: player ${PH:-unread}, cow ${H4:-unread}; coil: $lline"
+[ "$PH" = "18.0" ] || fail "the non-placer player was not hurt 20.0 -> 18.0 with the toggle on: $PH"
+[ "$H4" = "2.0" ] || fail "the differential hit did not take the cow 4.0 -> 2.0 for 40 FE: ${H4:-unread}, $lline"
+echo "  non-placer differential parsed exact (coil 40 -> 0 FE, player 20.0 -> 18.0, cow 4.0 -> 2.0)"
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl command "gamemode creative" >/dev/null
+ctl wait 4
+echo "  placer rig done (hand coil removed, differential coil removed, creative restored)"
 # Temp row for the winding/polished breaks in the final section.
 ctl command "setblock 86 100 44 extended_industrialization:polished_silver_machine_casing" >/dev/null
 ctl command "setblock 88 100 44 extended_industrialization:copper_tesla_winding" >/dev/null

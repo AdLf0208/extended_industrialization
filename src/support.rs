@@ -40,10 +40,10 @@ use crate::runtime::{
     Extractor, ExtractorPorts, FE_PER_EU, FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer,
     FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS,
     INPUT_TANK, ItemSpec, LETHAL_DAMAGE, LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID,
-    LETHAL_RANGE, LETHAL_TESLA_COIL_ID, LETHAL_TICK_COST_FE, LethalCoil, MACHINE_ID, MANURE,
-    OUTPUT_TANK, OwnedSpec, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
-    ROBOT_FEEDER_ID, SLOTS, SMELTING_EU, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER,
-    STEEL_CANNING_ID, STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK,
+    LETHAL_PLACER_KEY, LETHAL_RANGE, LETHAL_TESLA_COIL_ID, LETHAL_TICK_COST_FE, LethalCoil,
+    MACHINE_ID, MANURE, OUTPUT_TANK, OwnedSpec, PANELS, POTION_CONTENTS, Panel, PanelSpec,
+    PanelTier, Ports, ROBOT_FEEDER_ID, SLOTS, SMELTING_EU, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID,
+    STEAM_FULL_WATER, STEEL_CANNING_ID, STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK,
     STEEL_CANNING_STEAM_CAPACITY_MB, STEEL_CANNING_STEAM_TANK, STEEL_CANNING_TANK_CAPACITIES,
     STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status,
     SteamChainsaw, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts,
@@ -59,14 +59,15 @@ use crate::runtime::{
     chainer_scan, chest_extractable_slots, chest_face_offset, compost_candidate_amount,
     compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
     farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed, flattened_id,
-    generated_candidate_suffix, hive_pos, panel, recipe, smelting_candidate_id, steam_break_speed,
-    stripped_id, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil,
-    tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
-    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
-    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts,
-    tool_break_speed, tool_default_mode, tool_has_energy, tool_mine_charge, tool_mode_enchantments,
-    tool_mode_next, tool_of, transformer_capacity_fe_i32, transformer_neighbour_tier,
-    transformer_tier_from_word, waste_area,
+    generated_candidate_suffix, hive_pos, lethal_can_hurt, lethal_placer_string,
+    lethal_placer_uuid, panel, recipe, smelting_candidate_id, steam_break_speed, stripped_id,
+    suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_hatch_swap,
+    tesla_hatch_tier, tesla_network_key, tesla_offhand_link, tesla_parse_network_key,
+    tesla_player_charge, tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape,
+    tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode,
+    tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of,
+    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
+    waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -5677,17 +5678,56 @@ fn declare_lethal_coil(r: &mut dyn Registrar) {
         .build();
     let _ = r.block_entity_part(&kind, LethalPart);
     r.block_energy(&block, tesla_coil_battery());
+    // The placer recording (slice 33): placed by a player, the fresh coil
+    // takes that player's UUID onto its block entity at placement.
+    let coil_key = r.item_key(LETHAL_TESLA_COIL_ID);
+    r.item_part(coil_key, LethalPlacedItem);
+}
+
+/// The lethal coil item's placed-by Part (slice 33, MI
+/// `PlacedByComponent.onPlaced`): the placing player's UUID string lands
+/// on the fresh block entity (`placer`, upstream's saved key), so the
+/// tick can spare exactly that player with the toggle on. A dispenser
+/// or console placement has no placer and records nothing, as upstream.
+struct LethalPlacedItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for LethalPlacedItem {
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(placer) = event.placer else {
+            return;
+        };
+        let Some(level) = placer.level(&*host) else {
+            return;
+        };
+        let Some(entity) = host.block_entity(level, event.pos) else {
+            return;
+        };
+        let mut patch = Compound::new();
+        patch.insert(
+            LETHAL_PLACER_KEY.into(),
+            Tag::String(lethal_placer_string(placer.uuid()).as_str().into()),
+        );
+        let _ = entity.merge_data(&mut *host, patch);
+    }
+}
+
+/// The placing player's UUID saved on a coil's block entity, if any.
+fn lethal_placer_of(nbt: &Compound) -> Option<u128> {
+    be_str(nbt, LETHAL_PLACER_KEY).and_then(|text| lethal_placer_uuid(&text))
 }
 
 /// Hurt every living entity in the coil's damage box (`±2` around its
 /// centre, upstream's AABB) for [`LETHAL_DAMAGE`] from the `tesla` damage
-/// type. Players are spared unless the coil's toggle is on (upstream also
-/// spares the placer — no placed-by surface here, deviation 39).
+/// type, by the runtime's [`lethal_can_hurt`] rule: players only with the
+/// toggle on and never the recorded placer (slice 33); the hurt still
+/// carries no fake-player causing entity (deviation 39).
 fn lethal_hurt(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
     pos: [i32; 3],
     damages_players: bool,
+    placer_uuid: Option<u128>,
 ) {
     let reach = LETHAL_RANGE + 0.5;
     let center = [
@@ -5700,6 +5740,12 @@ fn lethal_hurt(
     let Some(entities) = level.entities_in(&*host, min, max) else {
         return;
     };
+    let player_uuids: Vec<_> = host
+        .players()
+        .server_players()
+        .into_iter()
+        .map(|player| (player.entity(), player.uuid()))
+        .collect();
     for entity in entities {
         if host.living(entity).is_none() {
             continue;
@@ -5710,7 +5756,15 @@ fn lethal_hurt(
                 .kind(base)
                 .is_some_and(|kind| kind.id(base) == "minecraft:player")
         };
-        if is_player && !damages_players {
+        let entity_uuid = if is_player {
+            player_uuids
+                .iter()
+                .find(|(known, _)| *known == entity)
+                .map(|(_, uuid)| *uuid)
+        } else {
+            None
+        };
+        if !lethal_can_hurt(is_player, damages_players, entity_uuid, placer_uuid) {
             continue;
         }
         let _ = entity.hurt(host, LETHAL_DAMAGE_TYPE_ID, LETHAL_DAMAGE, None, None);
@@ -5752,12 +5806,13 @@ impl BlockEntityPart for LethalPart {
             fields.nbt.get(&"lethal_players".into()),
             Some(Tag::Byte(byte)) if *byte != 0
         );
+        let placer_uuid = lethal_placer_of(&fields.nbt);
         let mut coil = LethalCoil {
             ticks: before_ticks,
         };
         let step = coil.step(before_energy);
         if step.hurt {
-            lethal_hurt(host, level, pos, damages_players);
+            lethal_hurt(host, level, pos, damages_players, placer_uuid);
         }
         let mut changed = false;
         if step.energy_fe != before_energy {
@@ -7000,9 +7055,14 @@ fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3])
         Some(Tag::Byte(byte)) if *byte != 0
     );
     let ticks = be_long(&nbt, "lethal_ticks");
+    let placer = if lethal_placer_of(&nbt).is_some() {
+        "recorded"
+    } else {
+        "none"
+    };
     let now = level.game_time(host).unwrap_or(0);
     Some(format!(
-        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, t={now}",
+        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, placer {}, t={now}",
         LETHAL_TESLA_COIL_ID,
         pos[0],
         pos[1],
@@ -7016,6 +7076,7 @@ fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3])
         if players { "yes" } else { "no" },
         ticks,
         LETHAL_RANGE as i32,
+        placer,
     ))
 }
 

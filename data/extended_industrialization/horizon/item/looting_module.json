@@ -1,0 +1,6 @@
+{
+  "template": "minecraft:stick",
+  "components": {
+    "minecraft:item_model": "extended_industrialization:item/looting_module"
+  }
+}

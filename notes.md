@@ -558,6 +558,27 @@ Status: **slices 1–31 implemented and verified in game**.
   2026-12-14 pause from `killadvancement-0.1.36/STOPPED.md` (gate adopted,
   red tests adopted and run red forwarded, then implemented).
 
+- **Slice 38 — the lethal coil's enchantment module and EU surcharge**
+  (`0.1.37`, pin `7ec3f5b`): deviation 39's surcharge remainder. Gate first
+  (`enchantmodule-0.1.37/gate.log`): upstream the coil registers an
+  EnchantmentModuleComponent in the `enchantment_modules/lethal_tesla_coil`
+  tag slot, pays `getEnergyCost(tier) + getAdditionalEuCost(tier)`, and
+  hands the fake a diamond sword carrying the module's enchantments;
+  today the package registered neither the item nor any slot. The looting
+  module item now registers (upstream model/texture carried verbatim, MIT),
+  the coil declares a one-slot module container, hand use fits a tagged
+  module into the empty slot (tower-upgrade precedent) and mirrors its id
+  onto the BE for the tick, and the LV datamap fallback surcharges each
+  hit by 320 FE (360 total). A refused criterion fire at the kill tick now
+  pends on the BE and retries on later ticks, bounded (found in game:
+  the fire can be refused when the placer turn is displaced).
+  Applying the enchantments to the fake's sword stays deferred (outside
+  the proven assertion set; the fake keeps upstream's no-module empty
+  hand). Proved in game (see the slice 38 ladder): fitted hits spend
+  exactly 360 FE with the kill still credited to fake Tesla and killcrit
+  mismatch, placer kept at parsed 20.0; the module-less control pays the
+  plain 40 FE. `SELFTEST=enchantmodule` inverts (`EXIT:1`).
+
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
   the jar's `EIMachines.java:145-210` — the brief named three; the jar's fourth, the steam
@@ -2471,7 +2492,7 @@ creative tab is the entry point.
 | **handheld + player receivers** | **tested** (slice 22, `0.1.21` at `11cd443`) — plain use on the copper tower selects its key onto the handheld stack (tower readout then feeds the carrier, `receivers 1` parsed); one tower cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill 0 → 15,360 FE through its `ITEM_ENERGY` capability, the still-unlinked block receiver 0); a cleared selection and an out-of-range carrier (37 blocks past the source) stayed flat under power (drill 0 FE, tower below its fill by drain alone) with no voltage check (an MV tower feeds a carrier — unit-tested). Unit-tested (`the_handheld_receiver_is_the_jars_item`, `a_carriers_inventory_charges_sequentially_not_fairly`, `a_linked_carrier_takes_its_fair_share_of_one_tower_cycle`, `an_unlinked_or_out_of_range_carrier_gains_nothing`, `a_carrier_has_no_voltage_check`). The modslot-contents part is **blocked(no mod-slot contents surface in this package)** (deviation 39) |
 | **interdimensional upgrade** | **tested** (slice 29, `0.1.28` at `11cd443`) — gated first (`teslaupgrade-0.1.28/gate.log`): the slice-16/21 `blocked(no tower upgrade-slot surface)` verdict is overturned (the controller-container surface carries the slot); the item is registered (stick template, max_stack_size 1, rarity epic, jar model/texture byte-identical 891 B), right-click on a formed copper tower consumes one copy from the hand into the empty slot (parsed inventory 1 -> 0, readout `upgrade extended_industrialization:tesla_interdimensional_upgrade x1`), and the linked far receiver past the copper range reads `too_far` inert through a powered cycle without it (near receiver takes the whole 15,360 FE) then `success` with it, taking its exact 7,680 FE fair share of one upgraded cycle beside the near receiver (tower 16,000 -> 0 paying the 640 drain). `SELFTEST=teslaupgrade` inverts (`EXIT:1`). Unit-tested (`an_interdimensional_tower_skips_range_but_voltage_still_gates`, `an_upgraded_tower_transmits_to_an_out_of_range_receiver`, `the_upgrade_slot_takes_the_upgrade_only_into_an_empty_slot`, `the_tesla_blocks_declare_their_buffers`). The slot's item-id admission filter is `blocked(no item-id resolution in can_place_item)` (any stack may enter; only the upgrade counts) and cross-dimension reception is **blocked(LevelRef::capability)** and **blocked(BlockEntityRef::merge_data)** (gate `crossdim-0.1.29/gate.log`: the parked-level scan/read is expressible, both FE writes are in-place-only; deviation 39) |
 | **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
-| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The placer exclusion is **tested** (slice 33, `0.1.32`): a hand placement records the placer (readout `placer recorded`), and with the toggle on the placer keeps parsed 20.0 health over three paid hits (120 FE) while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit; the setblock differential (readout `placer none`) hurts the same player 20.0 -> 18.0 as a non-placer, with out-of-box and unpowered controls inert. Unit-tested (`the_lethal_coil_excludes_its_placer_only_with_the_toggle_on`, `the_lethal_placer_uuid_string_round_trips`). The fake-player source is **tested** (slice 36, `0.1.35` at `7ec3f5b`): with a placer recorded, the hurt's direct and causing entity is the fake player `Tesla` built from that UUID (readout `fake Tesla <placer uuid>`, parsed exact against the coil block entity's saved `placer` string), the in-box cow dies at exactly 40 FE a hit and the placer keeps parsed 20.0; with no placer recorded the readout is `fake none` and the setblock differential hurts the player 20.0 -> 18.0. Unit-tested (`lethal_fake_player`). The kill advancement is **tested** (slice 37, `0.1.36` at `7ec3f5b`): when the hurt kills and a placer is recorded and online, the criterion `extended_industrialization:killed_by_lethal_tesla_coil` fires on the real placer and its entity predicate is evaluated against the killed entity (readout `killcrit passed|mismatch|none` persisted on the coil) — a wither kill passes and grants the shipped kill-wither advancement (completed in game), a cow kill fires but mismatches, a placerless kill credits nobody. Unit-tested (`a_lethal_kill_only_matches_the_criterions_entity_type`, `the_kill_criterion_readout_names_each_test_outcome`). The enchantment-module surcharge (**blocked(no enchantment-module state on the lethal coil in this package)**) is **not ported** (deviation 39) |
+| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The placer exclusion is **tested** (slice 33, `0.1.32`): a hand placement records the placer (readout `placer recorded`), and with the toggle on the placer keeps parsed 20.0 health over three paid hits (120 FE) while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit; the setblock differential (readout `placer none`) hurts the same player 20.0 -> 18.0 as a non-placer, with out-of-box and unpowered controls inert. Unit-tested (`the_lethal_coil_excludes_its_placer_only_with_the_toggle_on`, `the_lethal_placer_uuid_string_round_trips`). The fake-player source is **tested** (slice 36, `0.1.35` at `7ec3f5b`): with a placer recorded, the hurt's direct and causing entity is the fake player `Tesla` built from that UUID (readout `fake Tesla <placer uuid>`, parsed exact against the coil block entity's saved `placer` string), the in-box cow dies at exactly 40 FE a hit and the placer keeps parsed 20.0; with no placer recorded the readout is `fake none` and the setblock differential hurts the player 20.0 -> 18.0. Unit-tested (`lethal_fake_player`). The kill advancement is **tested** (slice 37, `0.1.36` at `7ec3f5b`): when the hurt kills and a placer is recorded and online, the criterion `extended_industrialization:killed_by_lethal_tesla_coil` fires on the real placer and its entity predicate is evaluated against the killed entity (readout `killcrit passed|mismatch|none` persisted on the coil) — a wither kill passes and grants the shipped kill-wither advancement (completed in game), a cow kill fires but mismatches, a placerless kill credits nobody. Unit-tested (`a_lethal_kill_only_matches_the_criterions_entity_type`, `the_kill_criterion_readout_names_each_test_outcome`). The enchantment-module surcharge is **tested** (slice 38, `0.1.37` at `7ec3f5b`): the looting module (the tag's one member) fits the coil's new one-slot container by hand use (readout `module extended_industrialization:looting_module`, mirrored onto the BE for the tick), and at the coil's fixed LV tier the datamap fallback surcharges each hit by 32 EU = 320 FE — **360 FE a hit** parsed exact (1800 -> 1440 on hit 1, readout `at 360 FE`), the kill still crediting fake `Tesla <placer uuid>` with killcrit mismatch and the placer kept at 20.0; a module-less hand coil is the plain 40 FE control. Unit-tested (`a_fitted_looting_module_surcharges_the_lethal_tick`, `a_surcharged_coil_only_hurts_when_it_can_pay_the_whole_cost`). Applying the module's enchantments to the fake's held diamond sword (upstream `EIDamageTypes:48-54`, a loot-effect surface) is **deferred** — the fake keeps the empty hand of upstream's no-module case (deviation 39) |
 | **the tesla particle generator + arc/beam renderer, singing coil, casing hulls, receiver priority GUI** | **not ported** — client-only rendering/sound (the particle generator's whole behaviour) or GUI surfaces with no server state here (deviation 39) |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -2857,9 +2878,14 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     verdict persists as readout `killcrit passed|mismatch|none` — the
     kill-wither advancement ships parentless with a stone background, its
     upstream parents being MI/EI trees this package does not carry); the
-    enchantment-module surcharge
-    (`blocked(no enchantment-module state on the lethal coil in this
-    package)`) is not ported, and its paid-tick counter is saved on the block
+    enchantment-module surcharge shipped in slice 38 (`0.1.37`, gate
+    `enchantmodule-0.1.37/gate.log`: the looting module fits the coil's
+    one-slot container by hand use, mirrored onto the BE as
+    `enchantment_module` for the tick, and surcharges each hit by the LV
+    datamap fallback 32 EU = 320 FE — 360 FE total, readout `module <id>`
+    and `at 360 FE`); applying the module's enchantments to the fake's
+    held sword stays deferred (the fake keeps upstream's no-module empty
+    hand), and its paid-tick counter is saved on the block
     entity where upstream's is transient. Further shape deviations in this
     slice: (a) the tower
     declares one LV 192,000 FE insert-only buffer on the controller in place
@@ -3184,13 +3210,13 @@ item exchange and dynamic capacity/face routing (deviation 41), the nano
 suite's sweep entity, inventory-click/key toggles, creative-flight attribute
 and MI quantum attributes (deviation 42), and slice 20's nested feeder
 extraction, Curios shoulders slot and fuel crafting remainder (deviation
-43), plus the lethal coil's enchantment-module surcharge
-(`blocked(no enchantment-module state on the lethal coil in this package)`,
-deviation 39; its fake-player source, placer exclusion and kill advancement
-are carried, slices 33/36/37).
+43), plus the lethal coil's fake-held enchanted sword (the module
+surcharge itself is carried, slice 38; applying looting/fortune to the
+fake Tesla's diamond sword is the remaining sub-part, deviation 39).
 
 ## Changelog
 
+- **0.1.37 (slice 38, pin `7ec3f5b`)**: the lethal tesla coil enchantment module and EU surcharge (deviation 39's surcharge remainder). Gate first (`enchantmodule-0.1.37/gate.log`): upstream pays tier energy cost plus the fitted module's additional EU cost and hands the fake an enchanted diamond sword; this package registered neither the looting module item nor any slot. The looting module now registers (upstream model and texture carried verbatim), the coil declares a one-slot module container, hand use fits a tagged module into the empty slot, and at the coil's fixed LV tier the datamap fallback surcharges each hit by 320 FE - 360 FE a hit in total, readout module and at 360 FE. A criterion fire refused at the kill tick pends on the coil and retries bounded. Proved in game: fitted hits spend exactly 360 FE with the kill still credited to fake Tesla named for the placer and killcrit mismatch after the cow, placer kept at 20.0; the module-less control pays the plain 40 FE a hit; SELFTEST=enchantmodule inverts (EXIT:1, naming the observed 360 FE spend). Applying the enchantments to the fake's held sword stays deferred (the fake keeps the empty hand of upstream's no-module case). 491,481 B, sha256 d03eb6d1927dbf3dcd51df6e290070c0a7df78492e76c971f48f2db43112c8f5. 247 unit tests.
 - **0.1.36 (slice 37, pin `7ec3f5b`)**: the lethal tesla coil kill advancement (deviation 39's last lethal remainder besides the enchantment-module surcharge). Gate first (`killadvancement-0.1.36/gate.log`, adopted at the 2026-12-14 pause and resumed from its STOPPED.md): upstream fires the kill criterion on the real placer when the hurt kills; at this pin the criterion trigger fires on a live player through the pin surface and the criterion entity conditions reach the mod test, so it is expressible. When the coil hurt kills and a placer is recorded and online, the criterion fires on that placer, the entity predicate is evaluated against the killed entity, and the verdict persists on the coil as readout killcrit passed, mismatch or none; the kill-wither advancement ships parentless with a stone background. Proved in game: a cow kill fires and mismatches (wither predicate refuses), a wither kill passes and the game completes the advancement, a placerless setblock kill credits nobody, all at exactly 40 FE a hit with the placer kept at 20.0; SELFTEST=killadvancement inverts (EXIT:1, naming the observed killcrit passed). The enchantment-module surcharge stays blocked (no enchantment-module state on the lethal coil in this package). 486,646 B, sha256 4027bfc3d74e3a32eea5dd39a4714f8d6d6b5c46fa57ead5eda896595a133471. 244 unit tests.
 - **0.1.35 (slice 36, pin `7ec3f5b`)**: the lethal tesla coil fake-player damage source (deviation 39 remainder left by slice 33). Gate first (`fakeplayer-0.1.35/gate.log`): upstream builds the fake player named Tesla from the placer UUID and both the direct and causing entity of the tesla source are that fake player; at this pin the fake-player construction, the hurt with direct and causing entities and the readout parse are all expressible. With a placer recorded the hurt now hands that fake player as direct and causing entity (readout `fake Tesla <placer uuid>`); with no placer recorded the hurt still carries no source entity, so the setblock differential still hurts the player 20.0 -> 18.0. Proved in game on the adopted predecessor run (`e2e-0.1.35-default.log` PASS): the kill credits Tesla named for the recorded placer UUID parsed exact against the saved placer string, the cow dies at exactly 40 FE a hit and the placer keeps 20.0, with out-of-box and unpowered controls inert; `SELFTEST=fakeplayer` inverts on the final bytes (EXIT:1, naming the observed credit). The enchantment-module surcharge stays blocked (no enchantment-module state on the lethal coil in this package) and the kill advancement trigger stays deferred. Finished by adoption of the predecessor slice that died after the default PASS: logs re-verified, package sha256 unchanged at 483,618 B, sha256 60df0697bf4efe6015eaabbafd22a9ea9f8365d20dded1a868b71b3618824b87. 242 unit tests.
 - **0.1.34 (slice 35, pin `7ec3f5b`)**: re-cut at Horizon `7ec3f5b` first
@@ -3735,6 +3761,42 @@ port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg
 (`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
 the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
 0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
+
+### Ladder — 0.1.37 (the lethal coil enchantment module, pin `7ec3f5b`)
+
+Gate first (`enchantmodule-0.1.37/gate.log`): upstream surcharge path
+cited (`LethalTeslaCoilMachineBlockEntity` cost supplier +
+`EnchantmentModuleComponent`, `EIDamageTypes.teslaFakePlayer:44-56`,
+tag = [looting_module], datamap LV fallback 32 EU / level 1); this
+package today had no item, no slot, no state (grep verdicts in the gate);
+pin surfaces per part (item carry-over, `block_container` + tower-insert
+precedent, `registry_entry_in_tag` admission, runtime surcharge table).
+Verdict: minimal module+surcharge subset expressible; the fake's
+enchanted sword deferred by proof scope. Queue at dispatch: local 5/5
+running, 13 waiting — compile steps forwarded first (`BUILD_LOCAL`
+unset); launcher/e2e scoped-local only after their logged forwarded
+failures of those exact legs (exit 7 / remote missing horizon-ctl), with
+the pin-built override. Two in-game findings fixed along the way: the
+tick reads the BE's mirrored module string, not the slot (a BE is out of
+the world during its own tick, `e2e-0.1.37-default-red-cowread.log`);
+a criterion fire refused at the kill tick pends and retries bounded
+(`killcrit_pending`, cap 100). Harness order note: the module legs run
+before the killadvancement wither leg, because once the advancement is
+granted in a run the pin legitimately never calls the criterion test
+again (`e2e-0.1.37-default-red-postgrant.log`). Legs `--headless`; no
+screenshot, every claim a parsed readout.
+
+| Step | Result |
+|---|---|
+| TDD RED | forwarded filtered test, exit 101 (`sdk-test-red.log`: module fns/consts missing, `step` arity); pending-helper red exit 101 (`sdk-test-red2.log`) |
+| unit | forwarded, **247 passed** (was 244: +2 surcharge tests, +1 pending test), 0 failed (`sdk-test-fresh2.log`) |
+| clippy / fmt | clippy exit 0 forwarded (`sdk-clippy3.log`); fmt-check exit 0 (`sdk-fmt4.log` lineage, fixes through scoped-local fmt slots) |
+| generators | `gen_casing.py --check` exit 0 forwarded (`sdk-generators.log`) |
+| package build x2 + check/fits | byte-identical, **491,481 B**, sha256 `d03eb6d1927dbf3dcd51df6e290070c0a7df78492e76c971f48f2db43112c8f5`; check/fits exit 0 at the full pin (`sdk-build-check-fits-final2.log`) |
+| dialect / verify | 54 files 26.3 dialect (`sdk-dialect-final2.log`); verify-package 1/1 exit 0 (`sdk-verify-package-final2.log`) |
+| launcher build | forwarded exit 7 (`launcher-build-forwarded.log`); scoped-local pin-built override exit 0, `native-7ec3f5b-8cc99e2a84a8` (`launcher-build-final3.log`; one transient export refusal at `launcher-build-final2.log` exit 10, succeeded on retry) |
+| in-game | **PASS** + `EXIT:0` (`e2e-0.1.37-default.log`, package line pins the sha256 above): fitted coil fresh readout `module extended_industrialization:looting_module` at `at 360 FE`; hit 1 parsed exact 1800 -> 1440 FE (360 spent, cow 10.0 -> 8.0, placer 20.0, log:1083); kill over five 360 hits with fake Tesla credit kept and `killcrit mismatch` after the cow (log:1092); module-less control plain 40 FE a hit (`at 40 FE`, 200 FE over five hits, killcrit mismatch, log:1113); then the killadvancement legs in the same run (cow mismatch log:1139, wither passed log:1153, differential none log:1174) and the fakeplayer, smalllists, arraybatch, mojangtables and tesla legs green, ending PASS + EXIT:0. Red legs kept: `-red-cowread` (tick slot read), `-red-killcrit`/`-red-stalegame` (refused fire), `-red-postgrant`/`-red-helper`/`-red-glob`/`-red-select`/`-red-wither` (harness order/helpers/wither freeze) |
+| counterfactual | forwarded attempt logged (`selftest-forwarded-attempt.log`); scoped-local `SELFTEST=enchantmodule` → `FAIL: SELFTEST: the fitted module surcharged the first hit by exactly 360 FE (1800 -> 1440, cow 8.0), so the surcharge assertion is alive` + `EXIT:1` (`e2e-0.1.37-selftest-enchantmodule.log:1163-1165`) |
 
 ### Ladder — 0.1.36 (the lethal coil kill advancement, pin `7ec3f5b`)
 

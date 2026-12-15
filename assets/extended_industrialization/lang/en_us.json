@@ -149,5 +149,6 @@
   "block.extended_industrialization.potassium_hydroxide": "Potassium Hydroxide",
   "item.extended_industrialization.potassium_hydroxide_bucket": "Potassium Hydroxide Bucket",
   "block.extended_industrialization.npk_fertilizer": "NPK Fertilizer",
-  "item.extended_industrialization.npk_fertilizer_bucket": "NPK Fertilizer Bucket"
+  "item.extended_industrialization.npk_fertilizer_bucket": "NPK Fertilizer Bucket",
+  "item.extended_industrialization.looting_module": "Looting Module"
 }

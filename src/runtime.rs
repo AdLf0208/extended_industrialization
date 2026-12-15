@@ -8090,6 +8090,73 @@ pub fn lethal_killcrit_state(test_passed: Option<bool>) -> &'static str {
     }
 }
 
+/// How many later ticks a refused kill-criterion fire retries before the
+/// pending award is dropped (slice 38).
+pub const LETHAL_KILLCRIT_MAX_PENDING_ATTEMPTS: u32 = 100;
+
+/// The saved pending-fire string (`<killed type>:<attempts>`): a kill whose
+/// criterion fire the game refused at the kill tick (a displaced player
+/// turn) retries on later ticks instead of losing the award.
+#[must_use]
+pub fn lethal_killcrit_pending(killed_type_id: &str, attempts: u32) -> String {
+    format!("{killed_type_id}:{attempts}")
+}
+
+/// Parse a saved pending-fire string back into its killed type and attempt
+/// count (the type id itself contains a colon, so the count is the suffix
+/// after the last one).
+#[must_use]
+pub fn lethal_killcrit_pending_parse(saved: &str) -> Option<(&str, u32)> {
+    let (kind, attempts) = saved.rsplit_once(':')?;
+    if kind.is_empty() {
+        return None;
+    }
+    attempts.parse().ok().map(|count| (kind, count))
+}
+
+/// The enchantment module the lethal tag carries (slice 38): the one member
+/// of `enchantment_modules/lethal_tesla_coil` upstream.
+pub const LETHAL_MODULE_ITEM_ID: &str = "extended_industrialization:looting_module";
+
+/// The item tag whose members the coil's module slot admits.
+pub const LETHAL_MODULE_TAG_ID: &str =
+    "extended_industrialization:enchantment_modules/lethal_tesla_coil";
+
+/// One enchantment module's effect at the coil's fixed LV tier
+/// (`datamap/EnchantmentModule`: the LV tier has no `values` entry, so the
+/// fallback applies upstream too).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LethalModule {
+    /// Additional FE paid per hurt tick.
+    pub surcharge_fe: i32,
+    /// The enchantment level the fake's sword carries.
+    pub level: u32,
+    /// The enchantments applied to the fake's sword.
+    pub enchantments: &'static [&'static str],
+}
+
+/// The module a fitted item id names, upstream's datamap resolution for the
+/// tagged lethal module at LV (fallback: level 1, eu_cost 32 EU = 320 FE).
+#[must_use]
+pub fn lethal_module_for(item_id: &str) -> Option<LethalModule> {
+    match item_id {
+        LETHAL_MODULE_ITEM_ID => Some(LethalModule {
+            surcharge_fe: 32 * FE_PER_EU,
+            level: 1,
+            enchantments: &["minecraft:looting", "minecraft:fortune"],
+        }),
+        _ => None,
+    }
+}
+
+/// One hurt tick's full energy cost (`getEnergyCost(tier) +
+/// enchantmentModule.getAdditionalEuCost(tier)`): the plain 40 FE, plus the
+/// fitted module's surcharge.
+#[must_use]
+pub fn lethal_tick_cost_fe(module: Option<&LethalModule>) -> i32 {
+    LETHAL_TICK_COST_FE + module.map_or(0, |module| module.surcharge_fe)
+}
+
 /// What one lethal-coil tick decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LethalStep {
@@ -8112,9 +8179,10 @@ impl LethalCoil {
     /// the cost in full advances the counter; every
     /// [`LETHAL_DAMAGE_INTERVAL`]-th paid tick (the first included) pays
     /// the cost and hurts.
-    pub fn step(&mut self, energy_fe: i32) -> LethalStep {
+    pub fn step(&mut self, energy_fe: i32, tick_cost_fe: i32) -> LethalStep {
         let energy_fe = energy_fe.max(0);
-        if energy_fe < LETHAL_TICK_COST_FE {
+        let tick_cost_fe = tick_cost_fe.max(0);
+        if energy_fe < tick_cost_fe {
             return LethalStep {
                 energy_fe,
                 hurt: false,
@@ -8124,7 +8192,7 @@ impl LethalCoil {
         self.ticks += 1;
         LethalStep {
             energy_fe: if hurt {
-                energy_fe - LETHAL_TICK_COST_FE
+                energy_fe - tick_cost_fe
             } else {
                 energy_fe
             },
@@ -14958,17 +15026,17 @@ mod tests {
         );
         let mut coil = LethalCoil::default();
         // Tick 0 hurts at once and pays.
-        let step = coil.step(120);
+        let step = coil.step(120, LETHAL_TICK_COST_FE);
         assert!(step.hurt);
         assert_eq!(step.energy_fe, 80);
         // Paid ticks 1..20 hurt nothing and pay nothing.
         for _ in 0..19 {
-            let step = coil.step(80);
+            let step = coil.step(80, LETHAL_TICK_COST_FE);
             assert!(!step.hurt);
             assert_eq!(step.energy_fe, 80);
         }
         // The 21st affordable tick is the next damage tick.
-        let step = coil.step(80);
+        let step = coil.step(80, LETHAL_TICK_COST_FE);
         assert!(step.hurt);
         assert_eq!(step.energy_fe, 40);
         assert_eq!(coil.ticks, 21);
@@ -14980,18 +15048,18 @@ mod tests {
         // nothing, pays nothing, and does not advance the damage interval.
         let mut coil = LethalCoil::default();
         for _ in 0..25 {
-            let step = coil.step(0);
+            let step = coil.step(0, LETHAL_TICK_COST_FE);
             assert!(!step.hurt);
             assert_eq!(step.energy_fe, 0);
         }
         assert_eq!(coil.ticks, 0);
         // One affordable tick with exactly the cost hurts and spends it.
-        let step = coil.step(LETHAL_TICK_COST_FE);
+        let step = coil.step(LETHAL_TICK_COST_FE, LETHAL_TICK_COST_FE);
         assert!(step.hurt);
         assert_eq!(step.energy_fe, 0);
         assert_eq!(coil.ticks, 1);
         // Below the cost again: frozen.
-        let step = coil.step(LETHAL_TICK_COST_FE - 1);
+        let step = coil.step(LETHAL_TICK_COST_FE - 1, LETHAL_TICK_COST_FE);
         assert!(!step.hurt);
         assert_eq!(step.energy_fe, LETHAL_TICK_COST_FE - 1);
         assert_eq!(coil.ticks, 1);
@@ -15085,6 +15153,54 @@ mod tests {
             "{\"entity\":[{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"flags\":{\"is_on_fire\":true}}}]}",
             "minecraft:cow"
         ));
+    }
+
+    #[test]
+    fn a_fitted_looting_module_surcharges_the_lethal_tick() {
+        // EnchantmentModuleComponent + the looting datamap (slice 38): the
+        // coil is fixed LV, a tier with no datamap entry, so the fallback
+        // applies - level 1, eu_cost 32 EU = 320 FE over the plain 40 FE a
+        // hit. Any other item is no module.
+        let module = lethal_module_for(LETHAL_MODULE_ITEM_ID)
+            .expect("the looting module is the tagged lethal module");
+        assert_eq!(module.surcharge_fe, 320);
+        assert_eq!(module.level, 1);
+        assert_eq!(
+            module.enchantments,
+            ["minecraft:looting", "minecraft:fortune"]
+        );
+        assert_eq!(lethal_module_for("minecraft:stick"), None);
+        assert_eq!(lethal_tick_cost_fe(None), LETHAL_TICK_COST_FE);
+        assert_eq!(lethal_tick_cost_fe(Some(&module)), 360);
+    }
+
+    #[test]
+    fn a_surcharged_coil_only_hurts_when_it_can_pay_the_whole_cost() {
+        // LethalTeslaCoilComponent's energy supplier: getEnergyCost(tier) +
+        // the module's additional EU cost, paid in full or the tick is inert.
+        let mut coil = LethalCoil { ticks: 0 };
+        let step = coil.step(359, 360);
+        assert!(!step.hurt);
+        assert_eq!(step.energy_fe, 359);
+        assert_eq!(coil.ticks, 0);
+        let step = coil.step(360, 360);
+        assert!(step.hurt);
+        assert_eq!(step.energy_fe, 0);
+    }
+
+    #[test]
+    fn a_refused_kill_fire_pends_with_its_bounded_attempt_count() {
+        // Slice 38: a criterion fire the game refuses at the kill tick
+        // (displaced player turn) pends on the block entity as
+        // `<killed type>:<attempts>` and retries on later ticks, bounded.
+        assert_eq!(
+            lethal_killcrit_pending_parse(&lethal_killcrit_pending("minecraft:cow", 3)),
+            Some(("minecraft:cow", 3))
+        );
+        assert_eq!(lethal_killcrit_pending_parse("passed"), None);
+        assert_eq!(lethal_killcrit_pending_parse("minecraft:cow:x"), None);
+        assert_eq!(lethal_killcrit_pending_parse(""), None);
+        assert_eq!(LETHAL_KILLCRIT_MAX_PENDING_ATTEMPTS, 100);
     }
 
     #[test]

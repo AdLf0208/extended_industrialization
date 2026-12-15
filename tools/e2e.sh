@@ -233,6 +233,11 @@
 # wither passed, placerless none). SELFTEST=killadvancement flips the
 # wither passed assert.
 #
+# Lethal coil enchantment module (slice 38): the looting module fits the
+# coil slot by hand use and surcharges each hit by 320 FE at the fixed LV
+# tier (360 total vs the plain 40 module-less). SELFTEST=enchantmodule
+# flips the 360 FE assert.
+#
 # Slice 20 adds the steam chainsaw (a dry saw strips and fills from nothing;
 # aimed at a water block it fills its 18,000 mB charge; two coal lit on the
 # first strip, exactly one consumed, the burning saw spending water and burn
@@ -4675,6 +4680,158 @@ ctl command "setblock 260 100 20 minecraft:air" >/dev/null
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 echo "  placer rig done (hand coil removed, differential coil removed, creative restored)"
+# Enchantment module (slice 38, deviation 39 remainder): the looting module
+# fits the coil's slot by hand use and surcharges every hit by 320 FE at
+# the fixed LV tier (32 EU fallback) - 360 FE a hit instead of 40 - while
+# the kill still credits fake Tesla <placer UUID> with killcrit mismatch
+# after the cow and the placer kept at 20.0. A module-less hand coil is
+# the plain 40 FE control. SELFTEST=enchantmodule flips the 360 assert.
+killcrit_of() { sed -nE 's/.*killcrit ([a-z]+),.*/\1/p' <<<"$1"; }
+echo "== the lethal coil enchantment module: fitted surcharge 360 FE a hit =="
+ctl command "gamemode survival" >/dev/null
+ctl wait 4
+ctl command "give @s extended_industrialization:lethal_tesla_coil" >/dev/null
+ctl wait 6
+ctl command "tp @s 260.5 101 19.5" >/dev/null
+ctl wait 6
+echo "  place module coil reply: $(ctl place 260 100 20 --item extended_industrialization:lethal_tesla_coil)"
+ctl wait 8
+got=$(ctl block 260 100 20 | jq -r '.name // .block // empty')
+echo "  block(260,100,20) after the hand placement: $got"
+[ "$got" = "extended_industrialization:lethal_tesla_coil" ] || fail "the hand placement put no lethal coil at 260,100,20: $got"
+ctl command "give @s extended_industrialization:looting_module" >/dev/null
+ctl wait 6
+MOD_N=$(ctl inventory | jq -r '.counts["extended_industrialization:looting_module"] // 0')
+echo "  looting modules in inventory: $MOD_N"
+[ "$MOD_N" = 1 ] || fail "the looting module did not give: $MOD_N"
+ctl select extended_industrialization:looting_module >/dev/null 2>&1 || true
+ctl wait 4
+ctl command "tp @s 260.5 101 19.5" >/dev/null
+ctl wait 6
+ctl interact 260 100 20 up >/dev/null 2>&1 || true
+ctl wait 8
+MOD_N=$(ctl inventory | jq -r '.counts["extended_industrialization:looting_module"] // 0')
+echo "  looting modules after the right-click: $MOD_N"
+[ "$MOD_N" = 0 ] || fail "the right-click did not consume the module from the hand: $MOD_N"
+lline=$(info 260 100 20)
+echo "  module coil fresh: $lline"
+case "$lline" in
+    *"placer recorded, fake Tesla "*"killcrit none, module extended_industrialization:looting_module, "*) ;;
+    *) fail "the fitted coil does not read placer/fake/killcrit/module exact: $lline" ;;
+esac
+case "$lline" in
+    *"at 360 FE"*) ;;
+    *) fail "the fitted coil does not read the 360 FE tick cost: $lline" ;;
+esac
+ctl command "effect give @s minecraft:instant_health 1 10 true" >/dev/null
+ctl wait 6
+PH=$(ctl state | jq -r '.player.health // empty')
+[ "$PH" = "20.0" ] || fail "the module rig could not restore the placer to 20.0: $PH"
+ctl command "tp @s 261.5 101 20.5" >/dev/null
+ctl wait 6
+REPLY=$(ctl command "summon minecraft:cow 262 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon module cow: $REPLY"
+ctl wait 6
+say "extended_industrialization lethalplayers 260 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+say "extended_industrialization energy 1800 260 100 20"
+REPLY=$(wait_chat "Energy set to 1800 FE.")
+echo "  energy: $REPLY"
+MOD1_DONE=0
+SPENT1=""
+for _ in $(seq 1 40); do
+    lline=$(info 260 100 20)
+    if [ "$(energy_of "$lline")" = 1440 ]; then
+        MOD1_DONE=1
+        SPENT1=360
+        break
+    fi
+    ctl wait 2
+done
+H8=$(placer_cow_health)
+PH=$(ctl state | jq -r '.player.health // empty')
+echo "  module after hit 1: cow ${H8:-unread}, player ${PH:-unread}; coil: $lline"
+if [ "$SELFTEST" = enchantmodule ]; then
+    [ "$SPENT1" != "360" ] \
+        || fail "SELFTEST: the fitted module surcharged the first hit by exactly 360 FE (1800 -> 1440, cow ${H8:-unread}), so the surcharge assertion is alive"
+fi
+[ "$MOD1_DONE" = 1 ] && [ "$H8" = "8.0" ] && [ "$PH" = "20.0" ] \
+    || fail "the fitted module's first hit did not spend exactly 360 FE (1800 -> 1440, cow 10.0 -> 8.0, placer 20.0): cow ${H8:-unread}, player ${PH:-unread}, $lline"
+echo "  module hit 1 parsed exact (1800 -> 1440 FE = 360 spent, cow 10.0 -> 8.0, placer 20.0 kept, readout at 360 FE)"
+MOD_DONE=0
+H8=""
+PH=""
+for _ in $(seq 1 80); do
+    H8=$(placer_cow_health)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    lline=$(info 260 100 20)
+    if [ -z "$H8" ] && [ "$PH" = "20.0" ] && [ "$(energy_of "$lline")" = 0 ]; then
+        MOD_DONE=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  after the module kill: cow ${H8:-gone}, player ${PH:-unread}; coil: $lline"
+[ "$MOD_DONE" = 1 ] || fail "the module cow did not die at 360 FE a hit with the placer kept (cow ${H8:-gone}, player ${PH:-unread}, coil $lline)"
+[ "$(killcrit_of "$lline")" = "mismatch" ] \
+    || fail "the module kill did not fire the criterion on the placer (killcrit mismatch): $lline"
+case "$lline" in
+    *"fake Tesla "*) ;;
+    *) fail "the module kill lost the fake credit readout: $lline" ;;
+esac
+echo "  module kill parsed exact (1800 FE spent over five 360 hits, fake Tesla credit kept, killcrit mismatch, placer 20.0)"
+# Module-less control: a second hand coil with no module fitted pays the
+# plain 40 FE a hit.
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl wait 6
+ctl command "give @s extended_industrialization:lethal_tesla_coil" >/dev/null
+ctl wait 6
+ctl command "tp @s 260.5 101 19.5" >/dev/null
+ctl wait 6
+echo "  place module-less coil reply: $(ctl place 260 100 20 --item extended_industrialization:lethal_tesla_coil)"
+ctl wait 8
+lline=$(info 260 100 20)
+echo "  module-less coil fresh: $lline"
+case "$lline" in
+    *"at 40 FE"*"placer recorded, fake Tesla "*"killcrit none, module none,"*) ;;
+    *) fail "the module-less coil does not read placer/fake/killcrit/module/40FE exact: $lline" ;;
+esac
+ctl command "effect give @s minecraft:instant_health 1 10 true" >/dev/null
+ctl wait 6
+ctl command "tp @s 261.5 101 20.5" >/dev/null
+ctl wait 6
+REPLY=$(ctl command "summon minecraft:cow 262 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon module-less cow: $REPLY"
+ctl wait 6
+say "extended_industrialization lethalplayers 260 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+say "extended_industrialization energy 200 260 100 20"
+REPLY=$(wait_chat "Energy set to 200 FE.")
+echo "  energy: $REPLY"
+MOD2_DONE=0
+H9=""
+PH=""
+for _ in $(seq 1 80); do
+    H9=$(placer_cow_health)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    lline=$(info 260 100 20)
+    if [ -z "$H9" ] && [ "$PH" = "20.0" ] && [ "$(energy_of "$lline")" = 0 ]; then
+        MOD2_DONE=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  after the module-less kill: cow ${H9:-gone}, player ${PH:-unread}; coil: $lline"
+[ "$MOD2_DONE" = 1 ] || fail "the module-less cow did not die at plain 40 FE a hit with the placer kept (cow ${H9:-gone}, player ${PH:-unread}, coil $lline)"
+[ "$(killcrit_of "$lline")" = "mismatch" ] \
+    || fail "the module-less kill did not fire the criterion on the placer (killcrit mismatch): $lline"
+echo "  module-less control parsed exact (200 FE over five plain 40 hits, killcrit mismatch, placer 20.0)"
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl command "gamemode creative" >/dev/null
+ctl wait 4
+echo "  enchantmodule rig done (fitted and module-less coils removed, creative restored)"
 # Kill advancement (slice 37, deviation 39 remainder): on a lethal kill the
 # coil fires extended_industrialization:killed_by_lethal_tesla_coil on the
 # REAL placer (upstream LethalTeslaCoilComponent:133-142) and the criterion
@@ -4742,7 +4899,7 @@ ctl command "gamemode creative" >/dev/null
 ctl wait 4
 ctl command "tp @s 262.5 101 20.5" >/dev/null
 ctl wait 6
-REPLY=$(ctl command "summon minecraft:wither 260.5 112 20.5" 2>&1 || true)
+REPLY=$(ctl command "summon minecraft:wither 260.5 101 20.5 {NoAI:1b}" 2>&1 || true)
 echo "  summon killcrit wither: $REPLY"
 ctl wait 240
 REPLY=$(ctl command "damage @e[type=minecraft:wither,limit=1] 298" 2>&1 || true)

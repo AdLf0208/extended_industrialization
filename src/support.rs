@@ -7,24 +7,24 @@
 //! input-only and an output-only tank, an insert-only buffer), that the state and the tanks
 //! written to the saved compound read back, and the chunk of the info line that names a slot.
 use std::array;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use mod_api::{
     self, ActiveEffect, ArmorHurtEvent, AttributeModifier, AttributeOperation, BlockClick,
     BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockFace, BlockPart, BlockUpdateFlags,
     CanPlaceItemEvent, ClientHost, Command, CommandArgumentValue, CommandInvocation,
-    ComponentTypesEvent, Compound, Direction, ENERGY, EnchantedBlockLootEvent, EnergyHandler,
-    EquipmentSlot, EquipmentSlotGroup, FLUIDS, Flow, FluidIdentity, FluidResource, FluidStack,
-    GetEnchantmentLevelEvent, Hand, Host, HostBlockStates, HostSide, HostTransaction,
-    HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier, Ingredient, InteractionResult,
-    InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey,
-    ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost, LevelSide, ModContainer,
-    ModEnergyBuffer, ModFluidTanks, OnBlockPlacedByEvent, PlayerBreakSpeedEvent,
-    PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction, UseItemEvent,
-    UseItemOnEvent, UseOnEvent, WorldFluid,
+    ComponentTypesEvent, Compound, CriterionContext, CriterionTest, CriterionTestError, Direction,
+    ENERGY, EnchantedBlockLootEvent, EnergyHandler, EquipmentSlot, EquipmentSlotGroup, FLUIDS,
+    Flow, FluidIdentity, FluidResource, FluidStack, GetEnchantmentLevelEvent, Hand, Host,
+    HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier,
+    Ingredient, InteractionResult, InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent,
+    ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost,
+    LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, OnBlockPlacedByEvent,
+    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction,
+    UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
 };
 
 use crate::runtime::{
@@ -40,15 +40,16 @@ use crate::runtime::{
     Extractor, ExtractorPorts, FE_PER_EU, FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer,
     FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS,
     INPUT_TANK, ItemSpec, LETHAL_DAMAGE, LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID,
-    LETHAL_PLACER_KEY, LETHAL_RANGE, LETHAL_TESLA_COIL_ID, LETHAL_TICK_COST_FE, LethalCoil,
-    MACHINE_ID, MANURE, OUTPUT_TANK, OwnedSpec, PANELS, POTION_CONTENTS, Panel, PanelSpec,
-    PanelTier, Ports, ROBOT_FEEDER_ID, SLOTS, SMELTING_EU, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID,
-    STEAM_FULL_WATER, STEEL_CANNING_ID, STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK,
-    STEEL_CANNING_STEAM_CAPACITY_MB, STEEL_CANNING_STEAM_TANK, STEEL_CANNING_TANK_CAPACITIES,
-    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status,
-    SteamChainsaw, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts,
-    SteelCanning, SteelCanningSaved, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID,
-    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS,
+    LETHAL_KILL_TRIGGER_ID, LETHAL_PLACER_KEY, LETHAL_RANGE, LETHAL_TESLA_COIL_ID,
+    LETHAL_TICK_COST_FE, LethalCoil, MACHINE_ID, MANURE, OUTPUT_TANK, OwnedSpec, PANELS,
+    POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports, ROBOT_FEEDER_ID, SLOTS, SMELTING_EU,
+    STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_CANNING_ID,
+    STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK, STEEL_CANNING_STEAM_CAPACITY_MB,
+    STEEL_CANNING_STEAM_TANK, STEEL_CANNING_TANK_CAPACITIES, STEEL_EXTRACTOR_ID,
+    STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status, SteamChainsaw,
+    SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts, SteelCanning,
+    SteelCanningSaved, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID, TESLA_COIL_ID,
+    TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS,
     TESLA_INTERDIMENSIONAL_UPGRADE_ID, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS,
     TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget,
     TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode,
@@ -60,14 +61,14 @@ use crate::runtime::{
     compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
     farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed,
     generated_candidate_suffix, hive_pos, lethal_can_hurt, lethal_fake_player,
-    lethal_placer_string, lethal_placer_uuid, panel, recipe, smelting_candidate_id,
-    steam_break_speed, stripped_candidate, suit_has_energy, suit_of, suit_tick_cost_fe,
-    tesla_check, tesla_coil, tesla_hatch_swap, tesla_hatch_tier, tesla_network_key,
-    tesla_offhand_link, tesla_parse_network_key, tesla_player_charge, tesla_player_check,
-    tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx,
-    tesla_upgrade_accepts, tool_break_speed, tool_default_mode, tool_flatten_result,
-    tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next, tool_of,
-    tool_strip_result, transformer_capacity_fe_i32, transformer_neighbour_tier,
+    lethal_kill_criterion_matches, lethal_killcrit_state, lethal_placer_string, lethal_placer_uuid,
+    panel, recipe, smelting_candidate_id, steam_break_speed, stripped_candidate, suit_has_energy,
+    suit_of, suit_tick_cost_fe, tesla_check, tesla_coil, tesla_hatch_swap, tesla_hatch_tier,
+    tesla_network_key, tesla_offhand_link, tesla_parse_network_key, tesla_player_charge,
+    tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
+    tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode,
+    tool_flatten_result, tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next,
+    tool_of, tool_strip_result, transformer_capacity_fe_i32, transformer_neighbour_tier,
     transformer_tier_from_word, waste_area,
 };
 
@@ -5782,13 +5783,33 @@ fn lethal_placer_of(nbt: &Compound) -> Option<u128> {
 /// `DamageSource(tesla, damager, damager, origin)`), removed again once
 /// the hurt is spent; with no placer the hurt carries no source entity,
 /// as slice 33's setblock differential requires.
+/// The mod's part of the kill criterion (slice 37): the game's test of one
+/// open criterion lends the criterion's conditions; upstream's
+/// `TriggerInstance.matches` tests its entity predicate against the killed
+/// entity, which the glue captured as `killed_type`. The verdict is
+/// recorded before returning so the coil can persist it (`killcrit`).
+struct KillCritTest {
+    killed_type: String,
+    outcome: Arc<Mutex<Option<bool>>>,
+}
+
+impl CriterionTest for KillCritTest {
+    fn test(&self, criterion: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
+        let pass = lethal_kill_criterion_matches(&criterion.conditions_json(), &self.killed_type);
+        if let Ok(mut slot) = self.outcome.lock() {
+            *slot = Some(pass);
+        }
+        Ok(pass)
+    }
+}
+
 fn lethal_hurt(
     host: &mut dyn ServerHost,
     level: mod_api::LevelRef,
     pos: [i32; 3],
     damages_players: bool,
     placer_uuid: Option<u128>,
-) {
+) -> Option<String> {
     let reach = LETHAL_RANGE + 0.5;
     let center = [
         f64::from(pos[0]) + 0.5,
@@ -5797,15 +5818,11 @@ fn lethal_hurt(
     ];
     let min = [center[0] - reach, center[1] - reach, center[2] - reach];
     let max = [center[0] + reach, center[1] + reach, center[2] + reach];
-    let Some(entities) = level.entities_in(&*host, min, max) else {
-        return;
-    };
-    let player_uuids: Vec<_> = host
-        .players()
-        .server_players()
-        .into_iter()
-        .map(|player| (player.entity(), player.uuid()))
-        .collect();
+    let entities = level.entities_in(&*host, min, max)?;
+    let players: Vec<PlayerRef> = host.players().server_players();
+    // The criterion test's verdict this hurt tick, if a kill fired it on
+    // the real placer (upstream resolves the owner once per tick).
+    let mut killcrit: Option<String> = None;
     let fake = lethal_fake_player(placer_uuid)
         .and_then(|(uuid, name)| host.fake_player(level, uuid, name));
     let fake_entity = fake.map(|player| player.entity());
@@ -5813,17 +5830,21 @@ fn lethal_hurt(
         if host.living(entity).is_none() {
             continue;
         }
-        let is_player = {
+        let (is_player, kind_id) = {
             let base: &dyn Host = &*host;
-            entity
-                .kind(base)
-                .is_some_and(|kind| kind.id(base) == "minecraft:player")
+            match entity.kind(base) {
+                Some(kind) => (
+                    kind.id(base) == "minecraft:player",
+                    Some(kind.id(base).to_owned()),
+                ),
+                None => (false, None),
+            }
         };
         let entity_uuid = if is_player {
-            player_uuids
+            players
                 .iter()
-                .find(|(known, _)| *known == entity)
-                .map(|(_, uuid)| *uuid)
+                .find(|player| player.entity() == entity)
+                .map(|player| player.uuid())
         } else {
             None
         };
@@ -5837,12 +5858,39 @@ fn lethal_hurt(
             fake_entity,
             fake_entity,
         );
+        // Upstream after the hurt: if the entity died, the kill criterion
+        // fires on the real placer (LethalTeslaCoilComponent:133-142). A
+        // just-killed entity still reads as living this tick, so death is
+        // health None (removed) or zero, not `living` absence.
+        let died = host
+            .living(entity)
+            .and_then(|living| living.health(&*host))
+            .is_none_or(|health| health <= 0.0);
+        if died
+            && let Some(placer) = placer_uuid
+                .and_then(|uuid| players.iter().find(|player| player.uuid() == uuid).copied())
+        {
+            let outcome = Arc::new(Mutex::new(None));
+            let test = KillCritTest {
+                killed_type: kind_id.clone().unwrap_or_default(),
+                outcome: Arc::clone(&outcome),
+            };
+            if let Ok(trigger) = Identifier::parse(LETHAL_KILL_TRIGGER_ID) {
+                let _ = placer.trigger_criterion(host, &trigger, Arc::new(test));
+            }
+            if let Ok(slot) = outcome.lock()
+                && let Some(pass) = *slot
+            {
+                killcrit = Some(lethal_killcrit_state(Some(pass)).to_owned());
+            }
+        }
     }
     // The credit is spent: the connectionless player has no other purpose
     // than this hurt (the mob-crusher precedent at this pin).
     if let Some(fake) = fake {
         let _ = fake.remove_fake(host);
     }
+    killcrit
 }
 
 /// The lethal coil's block-entity Part: the runtime's paid-tick rule, with
@@ -5885,8 +5933,9 @@ impl BlockEntityPart for LethalPart {
             ticks: before_ticks,
         };
         let step = coil.step(before_energy);
+        let mut killcrit: Option<String> = None;
         if step.hurt {
-            lethal_hurt(host, level, pos, damages_players, placer_uuid);
+            killcrit = lethal_hurt(host, level, pos, damages_players, placer_uuid);
         }
         let mut changed = false;
         if step.energy_fe != before_energy {
@@ -5895,6 +5944,14 @@ impl BlockEntityPart for LethalPart {
         }
         if coil.ticks != before_ticks {
             set_be_long(&mut fields.nbt, "lethal_ticks", coil.ticks);
+            changed = true;
+        }
+        if let Some(state) = killcrit
+            && be_str(&fields.nbt, "killcrit").as_deref() != Some(state.as_str())
+        {
+            fields
+                .nbt
+                .insert("killcrit".into(), Tag::String(state.as_str().into()));
             changed = true;
         }
         if !changed {
@@ -7138,9 +7195,10 @@ fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3])
     let fake = lethal_fake_player(placer_uuid)
         .map(|(uuid, name)| format!("{name} {}", lethal_placer_string(uuid)))
         .unwrap_or_else(|| "none".to_owned());
+    let killcrit = be_str(&nbt, "killcrit").unwrap_or_else(|| "none".to_owned());
     let now = level.game_time(host).unwrap_or(0);
     Some(format!(
-        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, placer {}, fake {}, t={now}",
+        "{} at {},{},{}: {}/{} FE ({} EU), lv, damage {} every {} ticks at {} FE, players {}, ticks {}, range {}, placer {}, fake {}, killcrit {}, t={now}",
         LETHAL_TESLA_COIL_ID,
         pos[0],
         pos[1],
@@ -7156,6 +7214,7 @@ fn lethal_line(host: &mut dyn ServerHost, entity: BlockEntityRef, pos: [i32; 3])
         LETHAL_RANGE as i32,
         placer,
         fake,
+        killcrit,
     ))
 }
 

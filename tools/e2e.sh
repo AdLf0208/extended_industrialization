@@ -227,6 +227,12 @@
 # records `fake Tesla <uuid>` and the in-box cow dies at exactly 40 FE a hit
 # with the placer kept at 20.0. SELFTEST=fakeplayer flips the credit assert.
 #
+# Lethal coil kill advancement (slice 37, deviation 39 remainder): a kill
+# fires extended_industrialization:killed_by_lethal_tesla_coil on the real
+# placer; the readout records killcrit passed|mismatch|none (cow mismatch,
+# wither passed, placerless none). SELFTEST=killadvancement flips the
+# wither passed assert.
+#
 # Slice 20 adds the steam chainsaw (a dry saw strips and fills from nothing;
 # aimed at a water block it fills its 18,000 mB charge; two coal lit on the
 # first strip, exactly one consumed, the burning saw spending water and burn
@@ -4669,6 +4675,163 @@ ctl command "setblock 260 100 20 minecraft:air" >/dev/null
 ctl command "gamemode creative" >/dev/null
 ctl wait 4
 echo "  placer rig done (hand coil removed, differential coil removed, creative restored)"
+# Kill advancement (slice 37, deviation 39 remainder): on a lethal kill the
+# coil fires extended_industrialization:killed_by_lethal_tesla_coil on the
+# REAL placer (upstream LethalTeslaCoilComponent:133-142) and the criterion
+# test's verdict persists as the readout's killcrit word. A cow kill fires
+# it but the shipped kill_wither entity predicate (type wither) refuses:
+# killcrit mismatch. A wither kill matches: killcrit passed (the game's
+# player predicate then grants). A setblock coil (placer none) fires on
+# nobody: killcrit none. SELFTEST=killadvancement flips the passed assert.
+echo "== the lethal coil kill advancement: the criterion fires on the real placer =="
+killcrit_of() { sed -nE 's/.*killcrit ([a-z]+),.*/\1/p' <<<"$1"; }
+ctl command "gamemode survival" >/dev/null
+ctl wait 4
+ctl command "give @s extended_industrialization:lethal_tesla_coil" >/dev/null
+ctl wait 6
+ctl command "tp @s 260.5 101 19.5" >/dev/null
+ctl wait 6
+echo "  place killcrit coil reply: $(ctl place 260 100 20 --item extended_industrialization:lethal_tesla_coil)"
+ctl wait 8
+got=$(ctl block 260 100 20 | jq -r '.name // .block // empty')
+echo "  block(260,100,20) after the hand placement: $got"
+[ "$got" = "extended_industrialization:lethal_tesla_coil" ] || fail "the hand placement put no lethal coil at 260,100,20: $got"
+lline=$(info 260 100 20)
+echo "  killcrit coil fresh: $lline"
+case "$lline" in
+    *"placer recorded, fake Tesla "*) ;;
+    *) fail "the killcrit coil did not record the placer with its fake readout: $lline" ;;
+esac
+[ "$(killcrit_of "$lline")" = "none" ] || fail "a fresh coil already credits a kill criterion: $lline"
+ctl command "effect give @s minecraft:instant_health 1 10 true" >/dev/null
+ctl wait 6
+PH=$(ctl state | jq -r '.player.health // empty')
+[ "$PH" = "20.0" ] || fail "the killcrit rig could not restore the placer to 20.0: $PH"
+ctl command "tp @s 261.5 101 20.5" >/dev/null
+ctl wait 6
+REPLY=$(ctl command "summon minecraft:cow 262 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon killcrit cow: $REPLY"
+ctl wait 6
+say "extended_industrialization lethalplayers 260 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+say "extended_industrialization energy 200 260 100 20"
+REPLY=$(wait_chat "Energy set to 200 FE.")
+echo "  energy: $REPLY"
+KC_DONE=0
+H6=""
+PH=""
+for _ in $(seq 1 80); do
+    H6=$(placer_cow_health)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    lline=$(info 260 100 20)
+    if [ -z "$H6" ] && [ "$PH" = "20.0" ] && [ "$(energy_of "$lline")" = 0 ]; then
+        KC_DONE=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  after the cow kill: cow ${H6:-gone}, player ${PH:-unread}; coil: $lline"
+[ "$KC_DONE" = 1 ] || fail "the killcrit cow did not die at exactly 40 FE a hit (5 hits, 200 FE) with the placer kept (cow ${H6:-gone}, player ${PH:-unread}, coil $lline)"
+[ "$(killcrit_of "$lline")" = "mismatch" ] \
+    || fail "the cow kill did not fire the criterion on the placer with the wither predicate refusing it (killcrit mismatch): $lline"
+echo "  cow killcrit mismatch parsed exact (trigger fired on the placer, wither entity predicate refused the cow, placer 20.0 kept)"
+# Wither leg: the same coil (toggle still on) spends 40 FE on a wither
+# brought to 2 HP and held in the box; the criterion matches and passes.
+ctl command "gamemode creative" >/dev/null
+ctl wait 4
+ctl command "tp @s 262.5 101 20.5" >/dev/null
+ctl wait 6
+REPLY=$(ctl command "summon minecraft:wither 260.5 112 20.5" 2>&1 || true)
+echo "  summon killcrit wither: $REPLY"
+ctl wait 240
+REPLY=$(ctl command "damage @e[type=minecraft:wither,limit=1] 298" 2>&1 || true)
+echo "  damage wither to 2 HP: $REPLY"
+ctl wait 6
+WH=$(ctl entities 8 minecraft:wither | jq -r '.entities[0].health // empty' 2>/dev/null || true)
+echo "  wither health after the damage: ${WH:-unread}"
+say "extended_industrialization energy 40 260 100 20"
+REPLY=$(wait_chat "Energy set to 40 FE.")
+echo "  energy: $REPLY"
+KC2_DONE=0
+for _ in $(seq 1 60); do
+    ctl command "tp @e[type=minecraft:wither,limit=1] 260.5 101 20.5" >/dev/null 2>&1 || true
+    ctl wait 4
+    lline=$(info 260 100 20)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    if [ "$(killcrit_of "$lline")" = "passed" ] && [ "$PH" = "20.0" ]; then
+        KC2_DONE=1
+        break
+    fi
+    if [ "$(energy_of "$lline")" = 0 ]; then
+        say "extended_industrialization energy 40 260 100 20"
+        REPLY=$(wait_chat "Energy set to 40 FE.")
+    fi
+done
+echo "  after the wither kill window: player ${PH:-unread}; coil: $lline"
+if [ "$SELFTEST" = killadvancement ]; then
+    [ "$KC2_DONE" = 0 ] \
+        || fail "SELFTEST: the wither kill fired the criterion on the placer and it passed (killcrit ${lline}), so the criterion assertion is alive"
+fi
+[ "$KC2_DONE" = 1 ] || fail "the wither kill did not pass the criterion on the placer (killcrit passed, placer 20.0): $lline"
+echo "  wither killcrit passed parsed exact (criterion fired on the real placer and matched, placer 20.0 kept)"
+# Setblock differential: no placer recorded, so the kill credits nobody.
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl wait 6
+ctl command "setblock 260 100 20 extended_industrialization:lethal_tesla_coil" >/dev/null
+ctl wait 6
+lline=$(info 260 100 20)
+echo "  killcrit differential coil fresh: $lline"
+case "$lline" in
+    *"placer none, fake none, killcrit none"*) ;;
+    *) fail "the setblock killcrit coil does not read placer/fake/killcrit none: $lline" ;;
+esac
+ctl command "gamemode survival" >/dev/null
+ctl wait 4
+ctl command "effect give @s minecraft:instant_health 1 10 true" >/dev/null
+ctl wait 6
+PH=$(ctl state | jq -r '.player.health // empty')
+[ "$PH" = "20.0" ] || fail "the killcrit differential rig could not restore the player to 20.0: $PH"
+# The wither leg's skulls can hole the rig floor; rebuild it so the
+# survival player stands in the box for the differential hit.
+ctl command "fill 258 99 18 264 99 22 minecraft:stone" >/dev/null
+ctl wait 6
+ctl command "tp @s 261.5 101 20.5" >/dev/null
+ctl wait 6
+REPLY=$(ctl command "summon minecraft:cow 262 100 20 {NoAI:1b}" 2>&1 || true)
+echo "  summon killcrit differential cow: $REPLY"
+ctl wait 6
+say "extended_industrialization lethalplayers 260 100 20 on"
+REPLY=$(wait_chat "Lethal coil players damage set to on.")
+echo "  lethalplayers: $REPLY"
+echo "  differential player state before the window: $(ctl state)"
+say "extended_industrialization energy 200 260 100 20"
+REPLY=$(wait_chat "Energy set to 200 FE.")
+echo "  energy: $REPLY"
+KC3_DONE=0
+H7=""
+PH=""
+for _ in $(seq 1 80); do
+    H7=$(placer_cow_health)
+    PH=$(ctl state | jq -r '.player.health // empty')
+    lline=$(info 260 100 20)
+    if [ -z "$H7" ] && [ "$(energy_of "$lline")" = 0 ]; then
+        KC3_DONE=1
+        break
+    fi
+    ctl wait 3
+done
+echo "  after the differential kill: cow ${H7:-gone}, player ${PH:-unread}; coil: $lline"
+[ "$KC3_DONE" = 1 ] || fail "the setblock differential cow did not die at exactly 40 FE a hit (cow ${H7:-gone}, player ${PH:-unread}, coil $lline)"
+[ "$(killcrit_of "$lline")" = "none" ] \
+    || fail "the placerless kill credited somebody (killcrit none expected): $lline"
+[ "${PH:-20.0}" != "20.0" ] \
+    || fail "the placerless differential never hurt the player in the box (player still ${PH:-unread}; state $(ctl state)): $lline"
+echo "  differential killcrit none parsed exact (placerless kill credited nobody, player hurt ${PH} as a non-placer)"
+ctl command "setblock 260 100 20 minecraft:air" >/dev/null
+ctl command "gamemode creative" >/dev/null
+ctl wait 4
+echo "  killadvancement rig done (hand coil and differential coil removed, creative restored)"
 # Temp row for the winding/polished breaks in the final section.
 ctl command "setblock 86 100 44 extended_industrialization:polished_silver_machine_casing" >/dev/null
 ctl command "setblock 88 100 44 extended_industrialization:copper_tesla_winding" >/dev/null

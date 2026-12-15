@@ -8039,6 +8039,57 @@ pub fn lethal_fake_player(placer_uuid: Option<u128>) -> Option<(u128, &'static s
     placer_uuid.map(|uuid| (uuid, LETHAL_FAKE_PLAYER_NAME))
 }
 
+/// The kill criterion's trigger id (`EICriterionTriggers.KILLED_BY_LETHAL_TESLA_COIL`,
+/// slice 37): fired on the real placer when the coil's hurt kills.
+pub const LETHAL_KILL_TRIGGER_ID: &str = "extended_industrialization:killed_by_lethal_tesla_coil";
+
+/// Whether a kill criterion's `entity` conditions match the killed entity
+/// (upstream `TriggerInstance.matches`): every `type` requirement in the
+/// conditions must equal the killed entity's type id; a criterion with no
+/// `type` requirement matches any kill. `conditions_json` is the criterion
+/// conditions exactly as the game lends them (the shipped kill_wither
+/// criterion carries one `entity_properties` condition on `this`).
+#[must_use]
+pub fn lethal_kill_criterion_matches(conditions_json: &str, killed_type_id: &str) -> bool {
+    let bytes = conditions_json.as_bytes();
+    let mut i = 0;
+    while i + 6 <= bytes.len() {
+        if &bytes[i..i + 6] == b"\"type\"" {
+            let mut j = i + 6;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r' | b':') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                let start = j + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += 1;
+                }
+                if &conditions_json[start..end] != killed_type_id {
+                    return false;
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The coil readout's `killcrit` word for one criterion test outcome
+/// (slice 37): `passed` when the test matched (the game's player predicate
+/// then grants), `mismatch` when the trigger fired on the placer but the
+/// entity predicate refused the killed entity, `none` when never fired.
+#[must_use]
+pub fn lethal_killcrit_state(test_passed: Option<bool>) -> &'static str {
+    match test_passed {
+        Some(true) => "passed",
+        Some(false) => "mismatch",
+        None => "none",
+    }
+}
+
 /// What one lethal-coil tick decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LethalStep {
@@ -15006,6 +15057,45 @@ mod tests {
             Some((placer, LETHAL_FAKE_PLAYER_NAME))
         );
         assert_eq!(lethal_fake_player(None), None);
+    }
+
+    #[test]
+    fn a_lethal_kill_only_matches_the_criterions_entity_type() {
+        // KilledByLethalTeslaCoilTrigger.TriggerInstance.matches (slice 37):
+        // the criterion's entity predicate is tested against the killed
+        // entity; the shipped kill_wither criterion requires the wither, so
+        // a cow kill fires the trigger but matches nothing, and a criterion
+        // with no entity type requirement matches any kill.
+        assert_eq!(
+            LETHAL_KILL_TRIGGER_ID,
+            "extended_industrialization:killed_by_lethal_tesla_coil"
+        );
+        let wither_criterion = "{\"entity\":[{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"type\":\"minecraft:wither\"}}]}";
+        assert!(lethal_kill_criterion_matches(
+            wither_criterion,
+            "minecraft:wither"
+        ));
+        assert!(!lethal_kill_criterion_matches(
+            wither_criterion,
+            "minecraft:cow"
+        ));
+        assert!(lethal_kill_criterion_matches("null", "minecraft:cow"));
+        assert!(lethal_kill_criterion_matches("{}", "minecraft:cow"));
+        assert!(lethal_kill_criterion_matches(
+            "{\"entity\":[{\"condition\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"flags\":{\"is_on_fire\":true}}}]}",
+            "minecraft:cow"
+        ));
+    }
+
+    #[test]
+    fn the_kill_criterion_readout_names_each_test_outcome() {
+        // The coil readout's killcrit field (slice 37): the criterion test's
+        // verdict persisted on the block entity - passed (the game's player
+        // predicate then grants), mismatch (fired on the placer, entity
+        // predicate refused), or none (never fired: no kill, or no placer).
+        assert_eq!(lethal_killcrit_state(Some(true)), "passed");
+        assert_eq!(lethal_killcrit_state(Some(false)), "mismatch");
+        assert_eq!(lethal_killcrit_state(None), "none");
     }
 
     #[test]

@@ -58,12 +58,16 @@ The in-game leg needs the launcher-built game:
 ports/tools/launcher-game.sh run extended_industrialization
 ```
 
-## Not in this slice
+## Not in this port
 
-The GUIs, the canning machine's runtime-generated recipes (canned food and every bucket), the
-bending machine and alloy smelter (their recipes need Modern Industrialization items), the
-composter, brewery and steel honey extractor, the multiblocks, the tesla network, the tools and armour,
-and every crafting recipe. See [`notes.md`](notes.md) for the full coverage table and the reasons.
+The GUI screens, the bending machine and alloy smelter (their recipes need Modern
+Industrialization items this game does not load), and every crafting recipe. The nano-suit
+decorations, the Curios shoulders slot and the chainsaw's fuel-click path are blocked at the pin;
+the chainsaw's burnt-fuel crafting remainder is carried into its containing-item slot
+(`steamtake` empties that slot, as the GUI would). The processing array runs the generated
+canning, composter and brewery rows of the machine placed in its slot since `0.1.45`, beside the
+jar canning rows and the manager composter row.
+See [`notes.md`](notes.md) for the full coverage table and the reasons.
 
 ## Licence
 

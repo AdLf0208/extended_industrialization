@@ -44,6 +44,8 @@
 # SELFTEST=canned flips the generated canned-food row's "2 canned food" assertion.
 # SELFTEST=crystallizedhoney flips the crystallized honey row's "2 canned food" assertion.
 # SELFTEST=steelcanning flips the steel tier's "one water bottle" assertion.
+# SELFTEST=steelbucket flips the steel tier's generated honey bucket row assertion.
+# SELFTEST=steelbucketempty flips the steel tier's honey bucket emptying assertion (the emptied tank).
 #
 # Honey bucket (slice 25): honey is registered as a world fluid here
 # (EIFluids.java:44-47), which brings extended_industrialization:honey_bucket. A
@@ -169,6 +171,20 @@
 # inputs and FE spends and takes nothing. SELFTEST=arraybatch flips the brewed
 # assertion.
 #
+# Array generated canning/composter families (slice 47, deviation 46's deferred
+# halves): with one electric canning machine in slot 4, 2 tin cans + 1 apple ->
+# 2 canned food for exactly 2,000 FE (batch 1); with one electric composter,
+# 4 pumpkin pies -> 2 bone meal for exactly 2,000 FE (batch 1); each empty-slot
+# control with the same inputs and FE spends and takes nothing.
+# SELFTEST=arraycanning flips the canned assertion; SELFTEST=arraycompost flips
+# the composted one.
+#
+# Array generated canning bucket rows (this slice): with one electric canning
+# machine in slot 4, 1,000 mB of honey + 1 empty bucket -> the honey bucket for
+# exactly 2,000 FE (batch 1), the honey bucket then empties back to a bucket and
+# 1,000 mB in the array's output tank, and water in the input tank with no
+# bucket runs nothing. SELFTEST=arraybucket flips the filled-bucket assertion.
+#
 # Electric beacon (slice 14): the pyramid multiblock — a 3x3 metal layer (pipe casing
 # at its centre) over a 5x5 steel-casing base at the smallest shape, controller on top.
 # Formed with a clear beam it consumes a potion (the emptied bottle comes back out) and
@@ -238,6 +254,14 @@
 # tier (360 total vs the plain 40 module-less). SELFTEST=enchantmodule
 # flips the 360 FE assert.
 #
+# Quantum behaviours (slice 42): the suitless fall drops parsed health, the
+# full quantum set cancels the same fall at parsed 20.0 (MIArmorEffects'
+# pieces/4 roll at the full set); the charged nano saber leaves a 100 hp
+# golem at exactly 85.0 parsed where the quantum saber one-shots it by hit
+# and by sweep. SELFTEST=quantum flips the quantum-armor assert.
+# SELFTEST=sweep flips the travelling sweep's 10-block hit assert (slice 43).
+# SELFTEST=toggles flips the wheel-path speedstep assert (slice 44).
+#
 # Slice 20 adds the steam chainsaw (a dry saw strips and fills from nothing;
 # aimed at a water block it fills its 18,000 mB charge; two coal lit on the
 # first strip, exactly one consumed, the burning saw spending water and burn
@@ -245,15 +269,16 @@
 # inventory, which empties) and the robot auto feeder (a hunger-10 player
 # with canned food and 2,560 FE is fed one, the tin can back; no-food, full
 # and flat controls inert). SELFTEST=steamfeeder flips the one-coal
-# assertion.
+# assertion; SELFTEST=nestedfeeder flips the bundle-contents feed;
+# SELFTEST=steamremainder flips the burnt fuel's crafting-remainder assertion.
 #
 #   GAME=<launcher-built horizon-client> [CTL=<horizon-ctl>] [CONTROL_GAME=<unmodded game>] \
 #       [SELFTEST=1|filling] tools/e2e.sh
 set -euo pipefail
 export LC_ALL=C
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/extended_industrialization
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 # `/tmp` is a 7.5 GB tmpfs; the launcher's `env` exports a scratch root on /home and the campaign's
 # rule is to honour it (`E2E_TMP`) rather than default to /tmp.
@@ -459,7 +484,7 @@ chest_extract_of() { sed -nE 's/.*extract (yes|no),.*/\1/p' <<<"$1"; }
 transformer_from_of() { sed -nE 's/.*from ([a-z]+) to [a-z]+,.*/\1/p' <<<"$1"; }
 transformer_to_of() { sed -nE 's/.*, from [a-z]+ to ([a-z]+),.*/\1/p' <<<"$1"; }
 # transformer_routing_of LINE: step-up/step-down from the info line.
-transformer_routing_of() { sed -nE 's/.*, (step-up|step-down), t=.*/\1/p' <<<"$1"; }
+transformer_routing_of() { sed -nE 's/.*, (step-up|step-down)(, redstone [a-z]+)?, t=.*/\1/p' <<<"$1"; }
 # chest_slot_of LINE N: slot N's text from the 54-slot list (split on ", " so
 # slot 10 is never mistaken for slot 0).
 chest_slot_of() {
@@ -1017,6 +1042,134 @@ esac
 [ "$(in_mb "$line")" = "" ] \
     || fail "the steel run did not take its 350 mB of water: $line"
 echo "  one glass bottle + 350 mB of water -> one water bottle, exactly 200 mB of steam spent (parsed 200 -> 0)"
+
+echo "== the steel canning machine's generated bucket row: steam-less inert, 200 mB of steam fills the honey bucket =="
+# The same shared canning table runs the generated bucket rows on the steel tier:
+# honey is a world fluid here (slice 25), so extended_industrialization:honey_bucket
+# has a fill row (1000 mB + one empty bucket, 2 EU x 100 = 200 EU, paid in steam at
+# the steel tier's fixed 4 EU/t = 200 mB of steam). The steam-less control runs first
+# on the same machine (its steam is 0 after the water run): honey and the bucket stay.
+put_slot "$STEELX" "$Y" "$Z" 2 minecraft:air
+ctl wait 4
+say "extended_industrialization fluid 1000 $STEELX $Y $Z honey"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:honey into tank 1.")
+echo "  fluid honey: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:honey into tank 1." ] \
+    || fail "the steel canning machine's recipe tank did not take 1000 mB of honey: $REPLY"
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:bucket
+ctl wait 40
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  steam-less steel bucket control after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the steam-less steel bucket control started a run: $line" ;;
+esac
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steam-less steel bucket control holds steam: $line"
+[ "$(honey_in_mb "$line")" = 1000 ] \
+    || fail "the steam-less steel bucket control took honey: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:bucket x1" ] \
+    || fail "the steam-less steel bucket control took the bucket: $line"
+echo "  the steam-less control ran nothing: steam, honey and bucket unchanged (parsed)"
+
+# Take the bucket back out before filling steam (the water run's discipline), so the
+# parsed before-value is exactly 200 mB; the bucket goes back in right after the read.
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:air
+ctl wait 4
+say "extended_industrialization fluid 200 $STEELX $Y $Z steam"
+REPLY=$(wait_chat "Inserted 200 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 200 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the steel canning machine's steam slot did not take 200 mB of steam: $REPLY"
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  steel canning machine after the bucket steam fill: $line"
+STEEL_BUCKET_STEAM_BEFORE=$(steam_of "$line")
+[ "$STEEL_BUCKET_STEAM_BEFORE" = 200 ] \
+    || fail "the steel canning machine's steam slot does not hold 200 mB before the bucket run: $line"
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:bucket
+ctl wait 80
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  after the steel honey bucket run: $line"
+STEEL_BUCKET_FILLED=$(slot_of "$line" 2)
+echo "  produced: $STEEL_BUCKET_FILLED"
+if [ "$SELFTEST" = steelbucket ]; then
+    [ "$STEEL_BUCKET_FILLED" = "extended_industrialization:honey_bucket x0" ] \
+        || fail "SELFTEST: the steel honey bucket run gave $STEEL_BUCKET_FILLED, so the assertion is alive (selftest: must fail)"
+fi
+case "$STEEL_BUCKET_FILLED" in
+    "extended_industrialization:honey_bucket x1") ;;
+    *) fail "expected the honey bucket in output slot 2, got '$STEEL_BUCKET_FILLED' ($line)" ;;
+esac
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steel bucket run did not spend exactly its 200 mB of steam (before $STEEL_BUCKET_STEAM_BEFORE): $line"
+[ "$(honey_in_mb "$line")" = "" ] \
+    || fail "the steel bucket run did not take its 1000 mB of honey: $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the empty bucket was not consumed by the steel run: $line"
+echo "  one empty bucket + 1000 mB of honey -> the honey bucket, exactly 200 mB of steam spent (parsed 200 -> 0, honey 1000 -> 0)"
+
+echo "== the steel canning machine's bucket emptying row: steam-less inert, 200 mB of steam empties the honey bucket =="
+# The generated pair's mirror on the steel tier: one honey bucket -> one empty
+# bucket + 1000 mB into the recipe output tank (tank 2), 2 EU x 100 = 200 EU,
+# paid in steam at the steel tier's fixed 4 EU/t = 200 mB. No in-game leg
+# covered the steel tier's fluid-output stage before (the water-bottle run
+# proves only item output). The steam-less control runs first on the same
+# machine (steam is 0 after the fill run): the honey bucket stays and the
+# output tank stays empty.
+put_slot "$STEELX" "$Y" "$Z" 2 minecraft:air
+ctl wait 4
+put_slot "$STEELX" "$Y" "$Z" 0 extended_industrialization:honey_bucket
+ctl wait 40
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  steam-less steel emptying control after 40 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the steam-less steel emptying control started a run: $line" ;;
+esac
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steam-less steel emptying control holds steam: $line"
+[ "$(slot_of "$line" 0)" = "extended_industrialization:honey_bucket x1" ] \
+    || fail "the steam-less steel emptying control took the honey bucket: $line"
+[ "$(honey_out_mb "$line")" = "" ] \
+    || fail "the steam-less steel emptying control filled the output tank: $line"
+echo "  the steam-less control ran nothing: steam, honey bucket and output tank unchanged (parsed)"
+
+# Take the honey bucket back out before filling steam (the fill legs'
+# discipline), so the parsed before-value is exactly 200 mB.
+put_slot "$STEELX" "$Y" "$Z" 0 minecraft:air
+ctl wait 4
+say "extended_industrialization fluid 200 $STEELX $Y $Z steam"
+REPLY=$(wait_chat "Inserted 200 mB of extended_industrialization:steam into tank 0.")
+echo "  fluid steam: $REPLY"
+[ "$REPLY" = "Inserted 200 mB of extended_industrialization:steam into tank 0." ] \
+    || fail "the steel canning machine's steam slot did not take 200 mB of steam for the emptying run: $REPLY"
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  steel canning machine before the emptying run: $line"
+STEEL_EMPTY_STEAM_BEFORE=$(steam_of "$line")
+[ "$STEEL_EMPTY_STEAM_BEFORE" = 200 ] \
+    || fail "the steel canning machine's steam slot does not hold 200 mB before the emptying run: $line"
+put_slot "$STEELX" "$Y" "$Z" 0 extended_industrialization:honey_bucket
+ctl wait 80
+line=$(info "$STEELX" "$Y" "$Z")
+echo "  after the steel honey bucket emptying run: $line"
+STEEL_EMPTIED=$(slot_of "$line" 2)
+STEEL_EMPTIED_MB=$(honey_out_mb "$line")
+echo "  produced: $STEEL_EMPTIED, output tank: ${STEEL_EMPTIED_MB:-0} mB"
+if [ "$SELFTEST" = steelbucketempty ]; then
+    [ -z "$STEEL_EMPTIED_MB" ] \
+        || fail "SELFTEST: the steel emptying run gave $STEEL_EMPTIED_MB mB, so the assertion is alive (selftest: must fail)"
+fi
+case "$STEEL_EMPTIED" in
+    "minecraft:bucket x1") ;;
+    *) fail "expected an empty bucket in output slot 2, got '$STEEL_EMPTIED' ($line)" ;;
+esac
+[ "$STEEL_EMPTIED_MB" = 1000 ] \
+    || fail "the steel emptying run did not give 1000 mB of honey: $line"
+[ "$(steam_of "$line")" = 0 ] \
+    || fail "the steel emptying run did not spend exactly its 200 mB of steam (before $STEEL_EMPTY_STEAM_BEFORE): $line"
+[ "$(slot_of "$line" 0)" = empty ] \
+    || fail "the honey bucket was not consumed by the steel emptying run: $line"
+echo "  one honey bucket -> one empty bucket + 1000 mB of honey in tank 2, exactly 200 mB of steam spent (parsed 200 -> 0, out 0 -> 1000)"
 
 echo "== the EI honey bucket pair: one empty bucket + 1000 mB of honey -> the honey bucket =="
 # Slice 25: honey is registered as a world fluid, which brings
@@ -1605,7 +1758,7 @@ T2=$(tick_of "$AFTER")
 if [ "$SELFTEST" = 1 ]; then
     # The flipped assertion: it says the buffer stood still, which the run above disproves.
     [ "$E2" -le "$E1" ] \
-        || fail "SELFTEST: the LV panel's buffer rose from $E1 to $E2 FE in the sun, so the assertion is alive"
+        || fail "SELFTEST: the LV panel's buffer rose from $E1 to $E2 FE in the sun, so the assertion is alive (selftest, must fail)"
 fi
 [ "$E2" -gt "$E1" ] || fail "the LV panel's buffer did not rise in the sun ($E1 -> $E2 FE)"
 [ $((E2 - E1)) -ge 8000 ] \
@@ -3103,6 +3256,207 @@ fi
 echo "  one placed brewery in the array: 4 water bottles + 1 nether wart + 1 mB of essence -> 4 awkward potions in slot 2, all consumed, exactly 4,000 FE spent (parsed FE 4000 -> 0, batch 1)"
 put_slot "$PAX" "$PAY" "$PAZ" 4 minecraft:air
 put_slot "$PAX" "$PAY" "$PAZ" 2 minecraft:air
+ctl wait 6
+
+echo "== the processing array: a placed canning machine runs the generated canned-food row (deviation 46) =="
+# Empty-slot control first: 2 tin cans + 1 apple and 2,000 FE with NO machine in
+# slot 4 (the recipe type is null upstream) — parsed inert, nothing spent or taken.
+put_slot "$PAX" "$PAY" "$PAZ" 0 extended_industrialization:tin_can 2
+put_slot "$PAX" "$PAY" "$PAZ" 1 minecraft:apple
+say "extended_industrialization energy 2000 $PAX $PAY $PAZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  empty-slot array with canning inputs after 45 ticks: $line"
+[ "$(energy_of "$line")" = 2000 ] || fail "the empty-slot array spent FE with canning inputs: $line"
+[ "$(slot_of "$line" 0)" = "extended_industrialization:tin_can x2" ] \
+    || fail "the empty-slot array took the tin cans: $line"
+[ "$(slot_of "$line" 1)" = "minecraft:apple x1" ] \
+    || fail "the empty-slot array took the apple: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the empty-slot array produced canned food: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the empty-slot array has an active recipe: $line" ;;
+esac
+echo "  the empty-slot control spent nothing, took nothing and ran nothing (parsed FE 2000 intact)"
+# Main run: one electric canning machine caps the batch at one, so the apple row
+# (2 EU x 100) costs 200 EU x 1 x processingArrayEU 1.0 = exactly 2,000 FE.
+put_slot "$PAX" "$PAY" "$PAZ" 4 extended_industrialization:electric_canning_machine 1
+ctl wait 6
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  array canning run started: $line"
+case "$line" in
+    *"active generated:canned_food|minecraft:apple"*) ;;
+    *) fail "the placed canning machine's generated row did not start in the array: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] || fail "the tin cans were not taken at the run's start: $line"
+[ "$(slot_of "$line" 1)" = empty ] || fail "the apple was not taken at the run's start: $line"
+PA_CAN_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$PAX" "$PAY" "$PAZ")
+    if [ "$(slot_of "$line" 2)" = "extended_industrialization:canned_food x2" ]; then
+        PA_CAN_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the processing-array canning batch: $line"
+CANNED=$(slot_of "$line" 2)
+echo "  produced: $CANNED"
+if [ "$SELFTEST" = arraycanning ]; then
+    [ "$CANNED" = empty ] \
+        || fail "SELFTEST: the processing array canned $CANNED for exactly 2000 FE, so the assertion is alive (selftest: must fail)"
+fi
+[ "$PA_CAN_DONE" = 1 ] || fail "the processing array canned nothing: $line"
+[ "$(batch_of "$line")" = 1 ] || fail "the array canning batch is not 1 (one placed machine): $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the array canning batch did not spend exactly 2,000 FE: $line"
+echo "  one placed canning machine in the array: 2 tin cans + 1 apple -> 2 canned food, both consumed, exactly 2,000 FE spent (parsed FE 2000 -> 0, batch 1)"
+put_slot "$PAX" "$PAY" "$PAZ" 4 minecraft:air
+put_slot "$PAX" "$PAY" "$PAZ" 2 minecraft:air
+ctl wait 6
+
+echo "== the processing array: a placed composter runs the generated compost row (deviation 46) =="
+# Empty-slot control: 4 pumpkin pies and 2,000 FE with no machine placed.
+put_slot "$PAX" "$PAY" "$PAZ" 0 minecraft:pumpkin_pie 4
+say "extended_industrialization energy 2000 $PAX $PAY $PAZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  empty-slot array with compost inputs after 45 ticks: $line"
+[ "$(energy_of "$line")" = 2000 ] || fail "the empty-slot array spent FE with compost inputs: $line"
+[ "$(slot_of "$line" 0)" = "minecraft:pumpkin_pie x4" ] \
+    || fail "the empty-slot array took the pumpkin pies: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the empty-slot array composted: $line"
+# Main run: one electric composter, 4 pies (chance 1.0 -> 4) -> 2 bone meal at
+# 2 EU x 100 = exactly 2,000 FE for batch 1.
+put_slot "$PAX" "$PAY" "$PAZ" 4 extended_industrialization:electric_composter 1
+ctl wait 6
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  array compost run started: $line"
+case "$line" in
+    *"active generated:compost|minecraft:pumpkin_pie"*) ;;
+    *) fail "the placed composter's generated row did not start in the array: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] || fail "the pies were not taken at the run's start: $line"
+PA_COMP_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$PAX" "$PAY" "$PAZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:bone_meal x2" ]; then
+        PA_COMP_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the processing-array compost batch: $line"
+COMPOSTED=$(slot_of "$line" 2)
+echo "  produced: $COMPOSTED"
+if [ "$SELFTEST" = arraycompost ]; then
+    [ "$COMPOSTED" = empty ] \
+        || fail "SELFTEST: the processing array composted $COMPOSTED for exactly 2000 FE, so the assertion is alive (selftest: must fail)"
+fi
+[ "$PA_COMP_DONE" = 1 ] || fail "the processing array composted nothing: $line"
+[ "$(batch_of "$line")" = 1 ] || fail "the array compost batch is not 1 (one placed machine): $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the array compost batch did not spend exactly 2,000 FE: $line"
+echo "  one placed composter in the array: 4 pumpkin pies -> 2 bone meal, all consumed, exactly 2,000 FE spent (parsed FE 2000 -> 0, batch 1)"
+put_slot "$PAX" "$PAY" "$PAZ" 4 minecraft:air
+put_slot "$PAX" "$PAY" "$PAZ" 2 minecraft:air
+ctl wait 6
+
+echo "== the processing array: a placed canning machine buckets fluid in and out through its tanks (deviation 46) =="
+# One electric canning machine in the array's slot caps the batch at one: the
+# generated honey bucket fill row (1,000 mB + 1 empty bucket -> 1 honey bucket,
+# 2 EU x 100) costs 200 EU x 1 x processingArrayEU 1.0 = exactly 2,000 FE, and
+# the reverse row empties the bucket back into the output tank.
+put_slot "$PAX" "$PAY" "$PAZ" 4 extended_industrialization:electric_canning_machine 1
+say "extended_industrialization fluid 1000 $PAX $PAY $PAZ honey"
+REPLY=$(wait_chat "Inserted 1000 mB of extended_industrialization:honey into tank 0.")
+echo "  fluid honey: $REPLY"
+[ "$REPLY" = "Inserted 1000 mB of extended_industrialization:honey into tank 0." ] \
+    || fail "the array's input tank did not take 1000 mB of honey: $REPLY"
+put_slot "$PAX" "$PAY" "$PAZ" 0 minecraft:bucket
+say "extended_industrialization energy 2000 $PAX $PAY $PAZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+ctl wait 6
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  array bucket-fill run started: $line"
+case "$line" in
+    *"active generated:bucket_fill|extended_industrialization:honey"*) ;;
+    *) fail "the placed canning machine's bucket-fill row did not start in the array: $line" ;;
+esac
+[ "$(slot_of "$line" 0)" = empty ] || fail "the empty bucket was not taken at the run's start: $line"
+PA_BUCKET_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$PAX" "$PAY" "$PAZ")
+    if [ "$(slot_of "$line" 2)" = "extended_industrialization:honey_bucket x1" ]; then
+        PA_BUCKET_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the processing-array bucket-fill batch: $line"
+BUCKETED=$(slot_of "$line" 2)
+echo "  produced: $BUCKETED"
+if [ "$SELFTEST" = arraybucket ]; then
+    [ "$BUCKETED" = "extended_industrialization:honey_bucket x0" ] \
+        || fail "SELFTEST: the processing array bucketed $BUCKETED for exactly 2000 FE, so the assertion is alive (selftest: must fail)"
+fi
+[ "$PA_BUCKET_DONE" = 1 ] || fail "the processing array bucketed nothing: $line"
+[ "$(batch_of "$line")" = 1 ] || fail "the array bucket batch is not 1 (one placed machine): $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the array bucket batch did not spend exactly 2,000 FE: $line"
+[ "$(honey_in_mb "$line")" = "" ] \
+    || fail "the array bucket-fill run did not spend exactly its 1000 mB: $line"
+echo "  one placed canning machine in the array: 1000 mB + 1 empty bucket -> the honey bucket, exactly 2,000 FE (parsed tank 1000 -> 0, bucket consumed, batch 1)"
+
+echo "== the processing array: the honey bucket empties back to the bucket and 1000 mB in the output tank =="
+put_slot "$PAX" "$PAY" "$PAZ" 2 minecraft:air
+ctl wait 4
+put_slot "$PAX" "$PAY" "$PAZ" 0 extended_industrialization:honey_bucket
+say "extended_industrialization energy 2000 $PAX $PAY $PAZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+PA_EMPTY_DONE=0
+for _ in $(seq 1 80); do
+    line=$(info "$PAX" "$PAY" "$PAZ")
+    if [ "$(slot_of "$line" 2)" = "minecraft:bucket x1" ]; then
+        PA_EMPTY_DONE=1
+        break
+    fi
+    ctl wait 10 >/dev/null
+done
+echo "  after the processing-array bucket-empty batch: $line"
+[ "$PA_EMPTY_DONE" = 1 ] || fail "the processing array emptied no bucket: $line"
+[ "$(honey_out_mb "$line")" = 1000 ] \
+    || fail "the array bucket-empty run did not give 1000 mB in the output tank: $line"
+[ "$(energy_of "$line")" = 0 ] \
+    || fail "the array bucket-empty batch did not spend exactly 2,000 FE: $line"
+echo "  the honey bucket -> one empty bucket and 1000 mB in tank 1, exactly 2,000 FE (parsed)"
+
+echo "== the processing array: water in the tank with no bucket runs nothing =="
+put_slot "$PAX" "$PAY" "$PAZ" 2 minecraft:air
+say "extended_industrialization fluid 1000 $PAX $PAY $PAZ water"
+REPLY=$(wait_chat "Inserted 1000 mB of minecraft:water into tank 0.")
+echo "  fluid water: $REPLY"
+say "extended_industrialization energy 2000 $PAX $PAY $PAZ"
+REPLY=$(wait_chat "Energy set to 2000 FE.")
+echo "  energy: $REPLY"
+ctl wait 45
+line=$(info "$PAX" "$PAY" "$PAZ")
+echo "  water-without-bucket array after 45 ticks: $line"
+case "$line" in
+    *"active none"*) ;;
+    *) fail "the water-without-bucket array started a run: $line" ;;
+esac
+[ "$(energy_of "$line")" = 2000 ] || fail "the water-without-bucket array spent FE: $line"
+[ "$(in_mb "$line")" = 1000 ] || fail "the water-without-bucket array took water: $line"
+[ "$(slot_of "$line" 2)" = empty ] || fail "the water-without-bucket array made a bucket: $line"
+echo "  the water is inert: 1000 mB and 2000 FE unchanged, nothing made (parsed)"
+put_slot "$PAX" "$PAY" "$PAZ" 4 minecraft:air
 ctl wait 6
 
 echo "== the electric beacon: the documented pyramid forms, and its potion is refused at the gate =="
@@ -5104,6 +5458,64 @@ tline=$(info 146 100 20)
 echo "  target chest after the take: $tline"
 [ "$(chest_filled_of "$tline")" = 0 ] || fail "the take did not empty the target chest through the capability: $tline"
 echo "  the moved stack left again through the item capability"
+# Slot lock (slice 40, deviation 40 part): slot 0 locked to cobblestone
+# admits cobblestone and refuses stone (which falls to slot 1); clearing
+# the lock admits stone into slot 0 again. SELFTEST=chestlock flips the
+# locked-refusal assert.
+echo "== the large configurable chest lock: a locked slot admits only its item =="
+say "extended_industrialization chestout 145 100 20 north off"
+REPLY=$(wait_chat "extract no")
+echo "  chestout off: $REPLY"
+say "extended_industrialization chestlock 0 145 100 20 cobblestone"
+REPLY=$(wait_chat "Chest slot 0 locked to minecraft:cobblestone.")
+echo "  chestlock: $REPLY"
+sline=$(info 145 100 20)
+echo "  chest lock fresh: $sline"
+case "$sline" in
+    *"locks [0=minecraft:cobblestone]"*) ;;
+    *) fail "the locked slot does not read back in the info line: $sline" ;;
+esac
+say "extended_industrialization itemput 5 145 100 20 west cobblestone"
+REPLY=$(wait_chat "Inserted 5 of minecraft:cobblestone through the west face.")
+echo "  itemput locked match: $REPLY"
+ctl wait 4
+sline=$(info 145 100 20)
+echo "  locked slot after the cobble push: $sline"
+[ "$(chest_slot_of "$sline" 0)" = "minecraft:cobblestone x5" ] \
+    || fail "the locked slot did not admit its cobblestone: $sline"
+say "extended_industrialization itemtake 5 145 100 20 west cobblestone"
+REPLY=$(wait_chat "Extracted 5 of minecraft:cobblestone through the west face.")
+echo "  itemtake locked slot: $REPLY"
+ctl wait 4
+say "extended_industrialization itemput 3 145 100 20 west stone"
+REPLY=$(wait_chat "Inserted 3 of minecraft:stone through the west face.")
+echo "  itemput locked mismatch: $REPLY"
+ctl wait 4
+sline=$(info 145 100 20)
+echo "  locked slot after the stone push: $sline"
+LOCK_REFUSED=0
+if [ "$(chest_slot_of "$sline" 0)" = "empty" ] && [ "$(chest_slot_of "$sline" 1)" = "minecraft:stone x3" ]; then
+    LOCK_REFUSED=1
+fi
+if [ "$SELFTEST" = chestlock ]; then
+    [ "$LOCK_REFUSED" = 0 ] \
+        || fail "SELFTEST: the locked slot refused stone into slot 1 (slot 0 empty, slot 1 stone x3), so the lock assertion is alive"
+fi
+[ "$LOCK_REFUSED" = 1 ] \
+    || fail "the locked slot did not refuse the mismatched stone (slot 0 empty, slot 1 stone x3 expected): $sline"
+echo "  locked refusal parsed exact (stone fell to slot 1, locked slot 0 stayed empty)"
+say "extended_industrialization chestlock 0 145 100 20 none"
+REPLY=$(wait_chat "Chest slot 0 lock cleared.")
+echo "  chestlock clear: $REPLY"
+say "extended_industrialization itemput 2 145 100 20 west stone"
+REPLY=$(wait_chat "Inserted 2 of minecraft:stone through the west face.")
+echo "  itemput unlocked: $REPLY"
+ctl wait 4
+sline=$(info 145 100 20)
+echo "  unlocked slot after the stone push: $sline"
+[ "$(chest_slot_of "$sline" 0)" = "minecraft:stone x2" ] \
+    || fail "the unlocked slot did not admit stone again: $sline"
+echo "  unlocked differential parsed exact (cleared lock admits stone into slot 0)"
 
 echo "== the universal transformer: LV->LV drains west only, LV->MV step-up feeds the output face =="
 # Box A at (157,100,20): LV receiver west (156,100,20), MV hatch east
@@ -5201,6 +5613,74 @@ echo "  north LV receiver (wrong tier): $nline"
 [ "$(energy_of "$eline")" = 0 ] || fail "the east MV hatch took FE off the output face in the step-up branch: $eline"
 [ "$(energy_of "$nline")" = 0 ] || fail "the wrong-tier LV receiver took FE from an LV->MV transformer: $nline"
 echo "  LV->MV exact: 25600 FE in, 25600 FE out the west output face, 0 east (wrong face), 0 north (wrong tier)"
+
+# Redstone gate (slice 41, deviation 41): a fresh
+# LV/LV rig routes step-down (every face but the output west). With the
+# gate set high and no signal, a filled buffer moves nothing; a redstone
+# block above opens it and the east receiver takes the exact fill. Then
+# a held drill drains into the buffer and charges back out by hand use.
+# SELFTEST=transformerrs flips the gated assert.
+echo "== the universal transformer redstone gate =="
+ctl command "fill 297 99 17 303 99 23 minecraft:stone" >/dev/null
+ctl command "fill 297 100 17 303 103 23 minecraft:air" >/dev/null
+ctl command "setblock 300 100 20 extended_industrialization:universal_transformer" >/dev/null
+ctl command "setblock 299 100 20 extended_industrialization:tesla_receiver" >/dev/null
+ctl command "setblock 301 100 20 extended_industrialization:tesla_receiver" >/dev/null
+ctl wait 10
+say "extended_industrialization transformer 300 100 20 lv lv west"
+REPLY=$(wait_chat "Transformer set to lv -> lv, output west.")
+echo "  transformer rig config: $REPLY"
+say "extended_industrialization transformerrs 300 100 20 high"
+REPLY=$(wait_chat "Transformer redstone mode set to high.")
+echo "  transformerrs: $REPLY"
+say "extended_industrialization energypush 6400 300 100 20 south"
+REPLY=$(wait_chat "Inserted 6400 FE through the south face.")
+echo "  energypush rig: $REPLY"
+ctl wait 40
+xline=$(info 300 100 20)
+wline=$(info 299 100 20)
+eline=$(info 301 100 20)
+echo "  gated rig after 40 ticks: transformer: $xline"
+echo "  gated west receiver: $wline"
+echo "  gated east receiver: $eline"
+RS_GATED=0
+if [ "$(energy_of "$xline")" = "6400" ] && [ "$(energy_of "$wline")" = "0" ] && [ "$(energy_of "$eline")" = "0" ]; then
+    RS_GATED=1
+fi
+if [ "$SELFTEST" = transformerrs ]; then
+    [ "$RS_GATED" = 0 ] \
+        || fail "SELFTEST: the high-gate transformer held its 6400 FE with no signal (both receivers 0), so the redstone assertion is alive"
+fi
+[ "$RS_GATED" = 1 ] \
+    || fail "the high redstone gate did not hold the buffer with no signal (6400 held, receivers 0): $xline / $wline / $eline"
+case "$xline" in
+    *"redstone high"*) ;;
+    *) fail "the transformer readout does not name its redstone mode: $xline" ;;
+esac
+echo "  redstone gate held parsed exact (6400 FE held, west/east 0, no signal)"
+ctl command "setblock 300 101 20 minecraft:redstone_block" >/dev/null
+ctl wait 10
+RS_OPEN=0
+for _ in $(seq 1 30); do
+    eline=$(info 301 100 20)
+    xline=$(info 300 100 20)
+    if [ "$(energy_of "$eline")" = "6400" ] && [ "$(energy_of "$xline")" = "0" ]; then
+        RS_OPEN=1
+        break
+    fi
+    ctl wait 4
+done
+wline=$(info 299 100 20)
+echo "  ungated rig after the signal: transformer: $xline"
+echo "  ungated west receiver: $wline"
+echo "  ungated east receiver: $eline"
+[ "$RS_OPEN" = 1 ] && [ "$(energy_of "$wline")" = "0" ] \
+    || fail "the signal did not open the gate onto the east face only (6400 east, 0 west, buffer 0): $xline / $wline / $eline"
+echo "  redstone gate open parsed exact (6400 FE to the east receiver only, buffer spent)"
+say "extended_industrialization transformerrs 300 100 20 none"
+REPLY=$(wait_chat "Transformer redstone mode set to none.")
+echo "  transformerrs clear: $REPLY"
+ctl command "setblock 300 101 20 minecraft:air" >/dev/null
 
 echo "== the nano suit and electric tools: charged drill mines for exactly 2048 EU, flat drops nothing, helmet grants night vision =="
 # The drill leg (slice 19): charge through the item energy capability, mine a
@@ -5412,6 +5892,330 @@ echo "  flat worn helmet granted nothing and read protection none flat"
 ctl command "item replace entity @s armor.head with minecraft:air" >/dev/null
 ctl wait 4
 
+echo "== quantum armor and infinite damage: the full quantum set cancels a fall hit, the quantum saber one-shots the golem =="
+# Quantum behaviours (slice 42): MI's QUANTUM_ARMOR roll (pieces/4, full set
+# always) read from this package's declared attribute, and its
+# INFINITE_DAMAGE amount (Integer.MAX_VALUE) on a quantum-saber weapon.
+# Differentials: the same fall with no suit drops health parsed, with the
+# full quantum set it stays at the healed 20.0; the charged nano saber
+# leaves the 100 hp golem at exactly 85.0, the quantum saber kills it in
+# one hit. SELFTEST=quantum flips the quantum-armor assert.
+hp_now() { ctl state | jq -r '.player.health // empty'; }
+num_lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a<b)}'; }
+num_eq() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a==b)}'; }
+golem_health() { ctl entities 20 minecraft:iron_golem | jq -r --argjson id "$1" '.entities[] | select(.id==$id) | .health // empty' | head -1; }
+ctl command "fill 192 99 16 200 99 24 minecraft:stone" >/dev/null
+ctl command "fill 192 100 16 200 115 24 minecraft:air" >/dev/null
+ctl command "gamemode survival" >/dev/null
+for slot in head chest legs feet; do
+    ctl command "item replace entity @s armor.$slot with minecraft:air" >/dev/null
+done
+ctl wait 6
+heal_full() {
+    ctl command "effect give @s minecraft:instant_health 1 10" >/dev/null
+    ctl wait 4
+    ctl command "effect clear @s minecraft:instant_health" >/dev/null
+    ctl wait 4
+}
+heal_full
+HP0=$(hp_now)
+echo "  health before the suitless fall: $HP0"
+num_eq "$HP0" 20 || fail "the heal did not restore parsed 20.0 health: $HP0"
+ctl command "tp @s 196.5 112 20.5" >/dev/null
+ctl wait 40
+HP1=$(hp_now)
+echo "  health after the suitless fall: $HP1"
+num_lt "$HP1" 19 || fail "the suitless fall did not drop parsed health below 19: $HP1"
+echo "  suitless fall control parsed exact ($HP0 -> $HP1)"
+heal_full
+ctl command "item replace entity @s armor.head with extended_industrialization:nano_quantum_helmet" >/dev/null
+ctl command "item replace entity @s armor.chest with extended_industrialization:nano_quantum_chestplate" >/dev/null
+ctl command "item replace entity @s armor.legs with extended_industrialization:nano_quantum_leggings" >/dev/null
+ctl command "item replace entity @s armor.feet with extended_industrialization:nano_quantum_boots" >/dev/null
+ctl wait 25
+HP2=$(hp_now)
+echo "  health before the quantum fall: $HP2"
+ctl command "tp @s 196.5 112 20.5" >/dev/null
+ctl wait 40
+HP3=$(hp_now)
+echo "  health after the full-quantum fall: $HP3"
+Q_DONE=0
+if num_eq "$HP3" 20; then Q_DONE=1; fi
+if [ "$SELFTEST" = quantum ]; then
+    [ "$Q_DONE" = 0 ] \
+        || fail "SELFTEST: the full quantum set cancelled the fall at parsed 20.0 health, so the assertion is alive"
+fi
+[ "$Q_DONE" = 1 ] || fail "the full quantum set did not cancel the fall (parsed health): $HP3"
+echo "  full quantum set cancelled the fall parsed exact (health stayed $HP3)"
+for slot in head chest legs feet; do
+    ctl command "item replace entity @s armor.$slot with minecraft:air" >/dev/null
+done
+ctl wait 6
+heal_full
+ctl command "give @s extended_industrialization:nano_saber" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:nano_saber >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 40960"
+REPLY=$(wait_chat "Tool energy set to 40960 FE.")
+echo "  nano saber charge: $REPLY"
+REPLY=$(ctl command "summon minecraft:iron_golem 194.5 100 20.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon golem (nano control): $REPLY"
+ctl wait 8
+GOLEM_ID=$(ctl entities 20 minecraft:iron_golem | jq -r '.entities[0].id // empty')
+echo "  control golem entity id: $GOLEM_ID"
+[ -n "$GOLEM_ID" ] || fail "no golem for the nano-saber control hit: $(ctl entities 8 minecraft:iron_golem)"
+GH0=$(golem_health "$GOLEM_ID")
+echo "  control golem health before the hit: $GH0"
+ctl command "tp @s 194.5 101 22.5" >/dev/null
+ctl wait 6
+ATK=$(ctl attack "$GOLEM_ID" 2>&1 || true)
+echo "  attack the golem with the charged nano saber: $ATK"
+ctl wait 8
+GH1=$(golem_health "$GOLEM_ID")
+echo "  control golem health after the nano hit: $GH1"
+num_eq "$GH1" 85 || fail "the charged nano saber did not leave the golem at exactly 85.0 parsed: $GH1"
+echo "  charged nano saber control parsed exact (golem 100.0 -> $GH1)"
+ctl command "give @s extended_industrialization:nano_quantum_saber" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:nano_quantum_saber >/dev/null
+ctl wait 4
+REPLY=$(ctl command "summon minecraft:iron_golem 198.5 100 20.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon golem (quantum target): $REPLY"
+ctl wait 8
+QGOLEM_ID=$(ctl entities 20 minecraft:iron_golem | jq -r --argjson skip "$GOLEM_ID" '[.entities[] | select(.id != $skip)][0].id // empty')
+echo "  quantum golem entity id: $QGOLEM_ID"
+[ -n "$QGOLEM_ID" ] || fail "no second golem for the quantum hit: $(ctl entities 8 minecraft:iron_golem)"
+GH2=$(golem_health "$QGOLEM_ID")
+echo "  quantum golem health before the hit: $GH2"
+ctl command "tp @s 198.5 101 22.5" >/dev/null
+ctl wait 6
+ATK=$(ctl attack "$QGOLEM_ID" 2>&1 || true)
+echo "  attack the golem with the quantum saber: $ATK"
+ctl wait 8
+GH3=$(golem_health "$QGOLEM_ID")
+echo "  quantum golem health after the quantum hit: $GH3"
+[ -z "$GH3" ] || num_eq "$GH3" 0 || fail "the quantum saber did not one-shot the golem (parsed health remains): $GH3"
+echo "  quantum saber one-shot parsed exact (golem gone after one hit)"
+REPLY=$(ctl command "summon minecraft:iron_golem 196.5 100 17.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon golem (quantum sweep target): $REPLY"
+ctl wait 8
+SGOLEM_ID=$(ctl entities 20 minecraft:iron_golem | jq -r --argjson skip "$GOLEM_ID" '[.entities[] | select(.id != $skip)][0].id // empty')
+echo "  sweep golem entity id: $SGOLEM_ID"
+[ -n "$SGOLEM_ID" ] || fail "no third golem for the quantum sweep: $(ctl entities 10 minecraft:iron_golem)"
+ctl command "tp @s 196.5 101 20.5" >/dev/null
+ctl wait 6
+ctl look-at 196.5 101 10 >/dev/null 2>&1 || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 10
+GH4=$(golem_health "$SGOLEM_ID")
+echo "  sweep golem health after the quantum sweep: $GH4"
+[ -z "$GH4" ] || num_eq "$GH4" 0 || fail "the quantum sweep did not one-shot the golem (parsed health remains): $GH4"
+echo "  quantum sweep one-shot parsed exact (golem gone after one sweep)"
+
+echo "== travelling saber sweep: a 10-block downrange hit where the instant form misses, a wall discards it, the quantum form one-shots at range =="
+# Travelling sweep (slice 43): the saber spawns the nano_saber_sweep general
+# entity at the upstream spawn point with the look velocity (3/tick); it
+# clips each tick's segment and hits the expanded bbox. Differentials: the
+# target stands 10 blocks downrange, beyond the removed instant cone's 4.5
+# blocks (0.1.40 support.rs saber_sweep horizontal > 4.5 continued), and an
+# off-axis golem at the same range stays untouched; a stone wall between
+# player and target discards the sweep (the fired leg spends its 8192 EU
+# and the target keeps parsed 100.0), and removing the wall the same shot
+# lands. The nano sweep spends exactly 81920 FE and the immediate second
+# use is refused by the 20-tick cooldown (FE unchanged). SELFTEST=sweep
+# flips the 10-block hit assert, naming the observed health.
+ctl command "kill @e[type=minecraft:iron_golem]" >/dev/null
+ctl wait 4
+ctl command "give @s extended_industrialization:nano_saber" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:nano_saber >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 163840"
+REPLY=$(wait_chat "Tool energy set to 163840 FE.")
+echo "  nano saber charged for the travelling legs: $REPLY"
+REPLY=$(ctl command "summon minecraft:iron_golem 196.5 100 14.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon travelling-sweep target (10 blocks north): $REPLY"
+ctl wait 8
+TGOLEM_ID=$(ctl entities 20 minecraft:iron_golem | jq -r '.entities[0].id // empty')
+echo "  travelling target golem entity id: $TGOLEM_ID"
+[ -n "$TGOLEM_ID" ] || fail "no golem for the travelling sweep: $(ctl entities 8 minecraft:iron_golem)"
+REPLY=$(ctl command "summon minecraft:iron_golem 206.5 100 24.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon off-axis control golem (10 blocks east): $REPLY"
+ctl command "fill 204 99 22 208 99 26 minecraft:stone" >/dev/null
+ctl wait 8
+OGOLEM_ID=$(ctl entities 20 minecraft:iron_golem | jq -r --argjson skip "$TGOLEM_ID" '[.entities[] | select(.id != $skip)][0].id // empty')
+echo "  off-axis control golem entity id: $OGOLEM_ID"
+[ -n "$OGOLEM_ID" ] || fail "no off-axis golem for the travelling sweep: $(ctl entities 8 minecraft:iron_golem)"
+TH0=$(golem_health "$TGOLEM_ID")
+echo "  travelling target health before the shot (instant-form control: 10 blocks > the 4.5-block cone, untouched): $TH0"
+num_eq "$TH0" 100 || fail "the 10-block target did not start at parsed 100.0: $TH0"
+ctl command "tp @s 196.5 101 24.5" >/dev/null
+ctl wait 6
+ctl look-at 196.5 102 14.5 >/dev/null 2>&1 || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 40
+say "extended_industrialization tool"
+TLINE=$(wait_chat "nano_saber held: 81920/98304000 FE")
+echo "  nano saber held after the travelling shot and the immediate second use: $TLINE"
+[ "$(tool_fe_of "$TLINE")" = 81920 ] || fail "the travelling shot did not spend exactly 81920 FE with the cooldown refusing the second use (163840 -> 81920 parsed): $TLINE"
+echo "  travelling shot cost and cooldown parsed exact (8192 EU spent once, second use refused)"
+TH1=$(golem_health "$TGOLEM_ID")
+echo "  travelling target health after the shot: $TH1"
+SWEEP_DONE=0
+if num_eq "$TH1" 85; then SWEEP_DONE=1; fi
+if [ "$SELFTEST" = sweep ]; then
+    [ "$SWEEP_DONE" = 0 ] \
+        || fail "SELFTEST: the travelling sweep hit the golem 10 blocks downrange (observed health $TH1), so the assertion is alive"
+fi
+[ "$SWEEP_DONE" = 1 ] || fail "the travelling sweep did not hit the 10-block target for exactly 15 parsed (100.0 -> 85.0): $TH1"
+echo "  travelling sweep hit parsed exact at 10 blocks (golem 100.0 -> $TH1; the instant 4.5-block form misses this range)"
+OH0=$(golem_health "$OGOLEM_ID")
+echo "  off-axis control health after the shot: $OH0"
+num_eq "$OH0" 100 || fail "the off-axis control was hit by the travelling sweep: $OH0"
+echo "  off-axis control untouched parsed exact (health stayed $OH0)"
+ctl command "kill @e[type=minecraft:iron_golem]" >/dev/null
+ctl wait 4
+ctl command "fill 196 101 19 196 102 19 minecraft:stone" >/dev/null
+REPLY=$(ctl command "summon minecraft:iron_golem 196.5 100 14.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon wall-leg target behind the wall: $REPLY"
+ctl wait 8
+WGOLEM_ID=$(ctl entities 20 minecraft:iron_golem | jq -r --argjson skip "$TGOLEM_ID" --argjson skip2 "$OGOLEM_ID" '[.entities[] | select(.id != $skip and .id != $skip2)][0].id // empty')
+echo "  wall-leg golem entity id: $WGOLEM_ID"
+[ -n "$WGOLEM_ID" ] || fail "no golem for the wall leg: $(ctl entities 8 minecraft:iron_golem)"
+ctl command "tp @s 196.5 101 24.5" >/dev/null
+ctl wait 6
+ctl look-at 196.5 102 14.5 >/dev/null 2>&1 || true
+ctl wait 2
+say "extended_industrialization toolcharge 81920"
+REPLY=$(wait_chat "Tool energy set to 81920 FE.")
+echo "  nano saber charged for the wall shot: $REPLY"
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 40
+say "extended_industrialization tool"
+TLINE=$(wait_chat "nano_saber held: 0/98304000 FE")
+echo "  nano saber held after the wall shot: $TLINE"
+[ "$(tool_fe_of "$TLINE")" = 0 ] || fail "the wall shot did not spend its 81920 FE (the sweep never fired): $TLINE"
+WH0=$(golem_health "$WGOLEM_ID")
+echo "  wall-leg target health after the blocked shot: $WH0"
+num_eq "$WH0" 100 || fail "the wall did not discard the sweep (target past the wall took the hit): $WH0"
+echo "  wall discard parsed exact (fired for 81920 FE, target kept health $WH0)"
+ctl command "fill 196 101 19 196 102 19 minecraft:air" >/dev/null
+ctl wait 2
+say "extended_industrialization toolcharge 81920"
+REPLY=$(wait_chat "Tool energy set to 81920 FE.")
+echo "  nano saber charged for the wall-removed control shot: $REPLY"
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 40
+WH1=$(golem_health "$WGOLEM_ID")
+echo "  wall-leg target health after the wall-removed control shot: $WH1"
+num_eq "$WH1" 85 || fail "the wall-removed control shot did not land for exactly 15 parsed (100.0 -> 85.0): $WH1"
+echo "  wall-removed control parsed exact (same shot lands: 100.0 -> $WH1)"
+ctl command "kill @e[type=minecraft:iron_golem]" >/dev/null
+ctl wait 4
+ctl command "give @s extended_industrialization:nano_quantum_saber" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:nano_quantum_saber >/dev/null
+ctl wait 4
+REPLY=$(ctl command "summon minecraft:iron_golem 196.5 100 14.5 {NoAI:1b}" 2>&1 || true)
+echo "  summon quantum travelling target (10 blocks north): $REPLY"
+ctl wait 8
+QTG_ID=$(ctl entities 20 minecraft:iron_golem | jq -r --argjson skip "$TGOLEM_ID" --argjson skip2 "$OGOLEM_ID" --argjson skip3 "$WGOLEM_ID" '[.entities[] | select(.id != $skip and .id != $skip2 and .id != $skip3)][0].id // empty')
+echo "  quantum travelling golem entity id: $QTG_ID"
+[ -n "$QTG_ID" ] || fail "no golem for the quantum travelling sweep: $(ctl entities 8 minecraft:iron_golem)"
+ctl command "tp @s 196.5 101 24.5" >/dev/null
+ctl wait 6
+ctl look-at 196.5 102 14.5 >/dev/null 2>&1 || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 40
+QH0=$(golem_health "$QTG_ID")
+echo "  quantum travelling target health after the shot: ${QH0:-gone}"
+[ -z "$QH0" ] || num_eq "$QH0" 0 || fail "the quantum travelling sweep did not one-shot the 10-block golem (parsed health remains): $QH0"
+echo "  quantum travelling sweep one-shot parsed exact at 10 blocks (golem gone after one travelling hit)"
+ctl command "kill @e[type=minecraft:iron_golem]" >/dev/null
+ctl wait 4
+ctl wait 4
+
+echo "== nano suite wheel toggle: the scroll-at probe stays inert headless, the wheel-path speedstep command steps and clamps the speed =="
+# Wheel toggle (slice 44, deviation 42 remainder): Alt+wheel over an
+# adjustable-speed tool steps its speed setting through the speedstep
+# chat command the client wheel hook sends (buildinggadgets2 form). The
+# headless drive route for the wheel event itself does not exist (ctl
+# scroll-at targets GUI pixels; rftoolsutility in-leg probe), so this leg
+# probes scroll-at, quotes it inert, then drives the very command the
+# wheel sends. The inventory-click toggle is audit-closed this slice
+# (gate log addendum: click-slot needs the offscreen renderer, and the
+# offscreen launch breaks this harness's earlier legs on final bytes).
+# SELFTEST=toggles flips the speedstep assert, naming the observed line.
+drill_line() {
+    local before line before_t
+    before=$(ctl messages 20 | jq -r '.chat[]' | grep -F "electric_mining_drill held:" | head -1) || true
+    before_t=$(tick_of "$before")
+    say "extended_industrialization tool"
+    for _ in $(seq 1 60); do
+        ctl wait 4 >/dev/null
+        line=$(ctl messages 20 | jq -r '.chat[]' | grep -F "electric_mining_drill held:" | head -1) || true
+        if [ -n "$line" ] && [ "$(tick_of "$line")" != "$before_t" ]; then
+            echo "$line"
+            return
+        fi
+    done
+    echo "NO-DRILL-LINE"
+}
+speed_of() { sed -nE 's/.*speed ([0-9]+).*/\1/p' <<<"$1"; }
+ctl command "clear @s" >/dev/null
+ctl command "give @s extended_industrialization:electric_mining_drill" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:electric_mining_drill >/dev/null
+ctl wait 4
+say "extended_industrialization toolcharge 40960"
+REPLY=$(wait_chat "Tool energy set to 40960 FE.")
+echo "  wheel-leg drill charge: $REPLY"
+say "extended_industrialization toolset speed 5"
+REPLY=$(wait_chat "Tool speed set to 5.")
+echo "  wheel-leg toolset control (baseline speed 5): $REPLY"
+TLINE=$(drill_line)
+echo "  drill held before the probes: $TLINE"
+[ "$(speed_of "$TLINE")" = 5 ] || fail "the drill did not start at speed 5: $TLINE"
+REPLY=$(ctl scroll-at 10 10 1 2>&1 || true)
+echo "  scroll-at probe (GUI path; expected not to reach the gameplay wheel): $REPLY"
+TLINE=$(drill_line)
+echo "  drill held after the scroll-at probe: $TLINE"
+[ "$(speed_of "$TLINE")" = 5 ] \
+    || fail "the scroll-at probe moved the speed (unexpected gameplay-wheel drive): $TLINE"
+echo "  scroll-at probe inert parsed exact (speed stayed 5; the wheel hook is driven by its sent command below)"
+WG_DONE=0
+say "extended_industrialization speedstep down"
+REPLY=$(wait_chat "Tool speed set to 4.")
+echo "  wheel-path speedstep down: $REPLY"
+TLINE=$(drill_line)
+echo "  drill held after speedstep down: $TLINE"
+if [ "$(speed_of "$TLINE")" = 4 ]; then WG_DONE=1; fi
+if [ "$SELFTEST" = toggles ]; then
+    [ "$WG_DONE" = 0 ] \
+        || fail "SELFTEST: the wheel-path speedstep stepped the speed 5 -> 4 (observed: $TLINE), so the assertion is alive"
+fi
+[ "$WG_DONE" = 1 ] || fail "speedstep down did not step the speed 5 -> 4 parsed: $TLINE"
+echo "  wheel-path speedstep parsed exact (5 -> 4)"
+say "extended_industrialization speedstep up"
+REPLY=$(wait_chat "Tool speed set to 5.")
+echo "  wheel-path speedstep up: $REPLY"
+say "extended_industrialization toolset speed 10"
+REPLY=$(wait_chat "Tool speed set to 10.")
+echo "  toolset control to the bound: $REPLY"
+say "extended_industrialization speedstep up"
+REPLY=$(wait_chat "Tool speed already at 10.")
+echo "  wheel-path speedstep at the bound: $REPLY"
+TLINE=$(drill_line)
+echo "  drill held after the clamp control: $TLINE"
+[ "$(speed_of "$TLINE")" = 10 ] || fail "speedstep up at the bound did not clamp at parsed 10: $TLINE"
+echo "  wheel-path speedsteps parsed exact (5 -> 4 -> 5, clamped at 10), toolset control inert beside them"
+
 echo "== the steam chainsaw and robot auto feeder: water fill, one fuel lights the saw, the feeder feeds at hunger 10 =="
 # The steam chainsaw (slice 20): a dry saw strips nothing and fills from no
 # stone; aiming at a water block fills its 18,000 mB charge; two coal in the
@@ -5582,6 +6386,54 @@ echo "  steam saw after the bucket top-up: $SLINE"
 [ "$(inv_count minecraft:water_bucket)" = 0 ] || fail "the auto-fill left the water bucket undrained (counts: $(ctl inventory | jq -c '.counts'))"
 [ "$(inv_count minecraft:bucket)" -ge 1 ] || fail "the drained bucket is not back in the inventory (counts: $(ctl inventory | jq -c '.counts'))"
 echo "  dry saw auto-filled from the bucket and the bucket emptied (the drained-source fix)"
+# Fuel crafting remainder (slice 46): when a fuel item is burnt, its crafting
+# remainder goes back into the tool's containing-item slot (upstream
+# `SteamChainsawItem.consumeFuel` inserts it through `ContainerItem.ItemHandler`
+# with ignoreFilter and ignoreLock). A lava bucket therefore leaves a bucket in
+# the store, which then refuses coal until the bucket is taken out again.
+# SELFTEST=steamremainder flips the bucket assertion.
+ctl command "clear @s" >/dev/null
+ctl command "give @s extended_industrialization:steam_chainsaw" >/dev/null
+ctl wait 4
+ctl select extended_industrialization:steam_chainsaw >/dev/null
+ctl wait 4
+say "extended_industrialization steamfill 18000"
+REPLY=$(wait_chat "Steam water set to 18000 mB.")
+echo "  steamfill fresh saw: $REPLY"
+say "extended_industrialization steamfuel lava_bucket 1"
+REPLY=$(wait_chat "Steam fuel inserted 1 of minecraft:lava_bucket; store minecraft:lava_bucket x1.")
+echo "  steamfuel lava bucket: $REPLY"
+ctl command "setblock 189 100 20 minecraft:oak_log" >/dev/null
+ctl command "tp @s 189.5 101 20.5" >/dev/null
+ctl wait 6
+ctl look-at-block 189 100 20 up >/dev/null || true
+ctl wait 2
+ctl use-item >/dev/null 2>&1 || true
+ctl wait 8
+STRIPPED=$(ctl block 189 100 20 | jq -r '.name // .block // empty')
+echo "  steam saw lava strip: block(189,100,20) = $STRIPPED"
+[ "$STRIPPED" = "minecraft:stripped_oak_log" ] || fail "the lava-lit steam chainsaw did not strip the log: $STRIPPED"
+SLINE=$(steam_line)
+echo "  steam saw after the lava strip: $SLINE"
+SR_DONE=0
+case "$SLINE" in
+    *"fuel minecraft:bucket x1"*) SR_DONE=1 ;;
+esac
+if [ "$SELFTEST" = steamremainder ]; then
+    [ "$SR_DONE" = 0 ] \
+        || fail "SELFTEST: the burnt lava bucket left its bucket in the store, so the assertion is alive (selftest: must fail)"
+fi
+[ "$SR_DONE" = 1 ] || fail "the burnt lava bucket did not leave its crafting remainder in the store: $SLINE"
+echo "  the burnt lava bucket left its bucket in the containing-item slot"
+say "extended_industrialization steamfuel coal 1"
+REPLY=$(wait_chat "Steam fuel inserted 0 of minecraft:coal; store minecraft:bucket x1.")
+echo "  steamfuel coal over the bucket: $REPLY"
+say "extended_industrialization steamtake 1"
+REPLY=$(wait_chat "Steam fuel taken 1; store none.")
+echo "  steamtake: $REPLY"
+say "extended_industrialization steamfuel coal 2"
+REPLY=$(wait_chat "Steam fuel inserted 2 of minecraft:coal; store minecraft:coal x2.")
+echo "  steamfuel coal after the take: $REPLY"
 # The feeder: no-food, fed, full and flat controls.
 ctl command "clear @s" >/dev/null
 ctl command "give @s extended_industrialization:robot_auto_feeder" >/dev/null
@@ -5637,6 +6489,57 @@ echo "  feeder flat control: food $FOOD"
 [ "$FOOD" = 10 ] || fail "the flat feeder fed a hungry player: $FOOD"
 [ "$(inv_count extended_industrialization:canned_food)" = 2 ] || fail "the flat feeder ate a canned food: $(ctl inventory | jq -c '.counts')"
 echo "  flat feeder: hungry player unfed, canned food held"
+# Nested container extraction (deviation 43's remaining part): the feeder also
+# takes its canned food from a container item's contents (upstream's nested
+# ItemHandler.ITEM scan), and the tin can goes back to that origin handler, not
+# the inventory. The contents are given through the command item component
+# syntax and read back from `ctl inventory`'s component SNBT.
+# SELFTEST=nestedfeeder flips the bundle fed assertion.
+container_components() { # container_components ITEM
+    ctl inventory | jq -r --arg i "$1" '[.hotbar[], .main[]] | map(select(.item==$i)) | .[0].components // ""'
+}
+ctl command "clear @s" >/dev/null
+ctl command "give @s extended_industrialization:robot_auto_feeder" >/dev/null
+ctl command 'give @s minecraft:bundle[bundle_contents=[{id:"extended_industrialization:canned_food",count:2}]]' >/dev/null
+ctl wait 4
+BUNDLE_BEFORE=$(container_components minecraft:bundle)
+echo "  bundle before: $BUNDLE_BEFORE"
+case "$BUNDLE_BEFORE" in
+    *extended_industrialization:canned_food*) ;;
+    *) fail "the bundle was not given with two canned food inside: '$BUNDLE_BEFORE'" ;;
+esac
+# Food first, then charge: charging first lets a feeder tick feed during the
+# setfood round-trip and the setfood then resets the raised food (the 0.1.22
+# feederrace red leg, re-hit here on run 50442689288).
+say "extended_industrialization setfood 10"
+REPLY=$(wait_chat "Food level set to 10.")
+echo "  setfood nested: $REPLY"
+say "extended_industrialization feedercharge 2560"
+REPLY=$(wait_chat "Feeder energy set to 2560 FE.")
+echo "  feedercharge nested: $REPLY"
+ctl wait 45
+FOOD=$(ctl state | jq -r '.player.food')
+FLINE=$(feeder_line)
+BUNDLE_AFTER=$(container_components minecraft:bundle)
+echo "  feeder nested: food $FOOD ($FLINE), bundle $BUNDLE_AFTER"
+if [ "$SELFTEST" = nestedfeeder ]; then
+    [ "$FOOD" = 10 ] \
+        || fail "SELFTEST: the feeder fed the hunger-10 player from the bundle's contents (food $FOOD), so the assertion is alive (selftest: must fail)"
+fi
+[ "$FOOD" = 12 ] || fail "the feeder did not feed the hunger-10 player from the bundle's contents (12): $FOOD"
+[ "$(feeder_fe_of "$FLINE")" = 0 ] || fail "the nested feed did not spend exactly 2560 FE: $FLINE"
+[ "$(inv_count extended_industrialization:canned_food)" = 0 ] || fail "a loose canned food is in the inventory: $(ctl inventory | jq -c '.counts')"
+[ "$(inv_count extended_industrialization:tin_can)" = 0 ] || fail "the tin can did not return to the origin bundle: $(ctl inventory | jq -c '.counts')"
+[ "$(grep -o 'extended_industrialization:canned_food' <<<"$BUNDLE_AFTER" | wc -l)" = 1 ] \
+    || fail "the bundle does not hold one canned food after the feed: $BUNDLE_AFTER"
+grep -q 'extended_industrialization:tin_can' <<<"$BUNDLE_AFTER" \
+    || fail "the tin can is not back in the origin bundle: $BUNDLE_AFTER"
+echo "  nested feeder fed once: food 10 -> 12, exactly 2560 FE spent, bundle 2 canned -> 1 canned + 1 tin can"
+# A shulker box (minecraft:container) is not a second nested route at this pin:
+# item-container handlers exist only for items a mod declares
+# (native_hooks/item_container.rs: "vanilla's items have none"), so only the
+# game's own bundle helper answers ITEM_ITEMS for a vanilla item. Recorded in
+# notes.md (deviation 43).
 ctl wait 4
 ctl wait 4
 # Restore the empty-hand invariant the loot section's `ctl select 1` assumes
@@ -5846,4 +6749,4 @@ sleep 2
 
 control
 
-echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon refused its potion at the mojangtables gate (no potion-effects read at this pin: FE intact, potion kept, nothing applied, refusal recorded) and a powered beacon 40 blocks out refused it the same way, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed, and the hatch replace-swap swapped a copper-linked LV hatch to MV by hand with the electrum-selected calibrator in the offhand (link success to the electrum tower at 12345 FE carried exact on the MV tier) while an unlinked LV hatch swapped empty-offhand to MV at no_link with 6789 FE carried exact and inert under one powered electrum cycle as the swapped hatch took its exact 61440 FE share, and the smalllists runtime reads: the farmer disc tile swapped dirt to grass_block still formed yes, to stone formed no and back to dirt formed yes (the farmer_dirt tag read at run time), the charged chainsaw stripped oak_log and the lit steam saw stripped oak_log from the logs tag, and the charged drill flattened grass_block to dirt_path for exactly 20480 FE while plain dirt stayed dirt, and the processing array with one electric brewery in its slot brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence for exactly 4000 FE spent (batch 1) while the empty-slot control with the same inputs spent and took nothing (parsed FE 4000 intact), and the lethal coil credited the fake player Tesla named for its recorded placer UUID (parsed fake readout == saved placer string) as its in-box cow died for exactly 40 FE a hit with the placer kept at 20.0"
+echo "PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the declared honey fluid filled a second machine's tank and its two honey recipes ran with bottle and 250 mB consumed each way; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, a distilled-water panel made 480 FE/t and wore its cell half as fast as the dry one; the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, a distilled-water boiler made steam at 0% calcification and did not advance where the plain one crossed to 51%, the extractor took one honey level (3 -> 2) for 400 mB of honey at exactly 400 EU and gave it out through the fluid capability while a hive-less control spent nothing, the steel extractor took one honey level (3 -> 2) for 200 mB of honey at exactly 200 mB of steam spent and gave it out through the fluid capability while a steam-less control facing a hive took nothing, the composter's manager recipe turned bone meal, mulch and 150 mB of manure into 200 mB of composted manure on the electric tier for exactly 400 EU and on the steel tier for exactly 400 mB of steam, its generated recipe turned 4 pumpkin pies into 2 bone meal on the electric tier and on bronze for exactly 200 mB of steam while a steam-less bronze composter ran nothing, the brewery brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence on the electric tier for exactly 400 EU and on steel for exactly 400 mB of steam while a steam-less steel brewery ran nothing, the waste collectors harvested 2000, 1000 and 500 mB of manure with an animal over them for exactly 12000 FE, 600 mB and 300 mB of steam spent while a source-less electric collector and a steam-less steel collector spent and harvested nothing, the farmers formed on their documented shapes, the electric farmer harvested 2 sugar cane for exactly 320 EU and planted a sapling from its inputs for another 320 EU, the steam farmer's mis-shaped control spent and harvested nothing until the missing pipe block went in and then harvested 2 sugar cane for exactly 1280 mB of steam, the large steam furnace's mis-shaped control smelted nothing until the missing fire-clay block went in and then smelted a batch of 8 cobblestone for exactly 2400 mB of steam, the large electric furnace smelted a batch of 6 cobblestone on its cupronickel tier for exactly 18000 FE and a batch of 8 on its kanthal tier for exactly 24000 FE, the large electric macerator macerated 16 stone for exactly 24000 FE and the large steam macerator 8 stone for exactly 1200 mB of steam, the processing array formed on its documented shape, a mis-shaped control spent and ran nothing until the missing casing went in, and with one electric canning machine in its slot it filled one glass bottle from 350 mB of water for exactly 2000 FE spent (batch 1), the filled bottle leaving through the container capability, the electric beacon formed on its documented pyramid shape, a mis-shaped and a beam-blocked control spent and took nothing, an unpowered beacon refused its potion at the mojangtables gate (no potion-effects read at this pin: FE intact, potion kept, nothing applied, refusal recorded) and a powered beacon 40 blocks out refused it the same way, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch, a stone in a machine chainer's line left it unlinked with its 2000 FE held and its target untouched, the relay in the line linked the chained canning machine but an empty store still spent and applied nothing, and exactly one cycle's 2000 FE forwarded through the chain filled the bottle with both stores parsed spent to 0, the copper tesla tower formed on its 212-block shape, a mis-shaped tower held its 16000 FE fill and an unpowered one fed nothing, one cycle parsed exact (tower 16000 -> 0 FE paying 640 drain, receiver 0 -> 15360 FE read back through info and drained through the capability) with the wrong-voltage MV hatch and the far receiver inert, and the coil paid its 20 FE drain and transmitted its 2560 FE/t limit (1,280 FE fair share to its receiver), and the large configurable chest took 5 cobblestone through the west-face item capability into slot 0, moved nothing while auto-extract was off, refused a slot configured closed (the stack landed in slot 1) and stored nothing with every slot closed, then with its output configured east and extract on emptied slot 0 into the east neighbour's slot 0 on the tick (source filled 0/54, target slot 0 = minecraft:cobblestone x5) and gave the stack back out through the item capability, and the universal transformer drained 25600 FE filled through the energy capability exactly to the same-tier neighbour (LV west in the equal branch with the MV hatch east and the output-face receiver north at 0, MV west on the output face in the LV->MV step-up with the east MV hatch and the north LV receiver at 0) and refused a superconductor pairing, and the nano suit and electric tools: the charged drill mined diamond ore for exactly 20480 FE spent with the diamond out while the flat drill's ore stood unbroken at speed 0, the chainsaw stripped a log and one landed hit each spent exactly 20480 FE, and the worn charged nano helmet granted minecraft:night_vision while draining 40 FE a tick (flat it granted nothing and read protection none flat), and the steam chainsaw filled to 18000 mB from a water block (dry controls inert), lit one of two coal on the first strip and none on the second while burning, spent water and burn ticks together at 5 a tick and topped up from a bucket that emptied, and the robot auto feeder fed a hunger-10 player one canned food for exactly 2560 FE with the tin can back while its no-food, full and flat controls stayed inert, and the lethal tesla coil hurt its in-box cow for exactly 2.0 health a hit at 40 FE every 20 paid ticks (10.0 -> 8.0 -> 6.0) with the unpowered and out-of-box cows untouched and the player safe until its toggle was turned on (20.0 kept off, 18.0 on), and the canning machine's generated canned-food row turned 2 tin cans and 1 apple into 2 canned food for exactly 2000 FE while a glass-bottle wrong-container control spent and took nothing, and the steel canning machine ran nothing steam-less (parsed steam unchanged) and filled one water bottle for exactly 200 mB of steam spent (parsed 200 -> 0) with the bottle and its 350 mB of water consumed, and emptied one honey bucket into one empty bucket and 1000 mB of honey in its output tank for exactly 200 mB of steam spent (parsed 200 -> 0, out 0 -> 1000) while its steam-less control kept the bucket and the tank unchanged, and the hatch replace-swap swapped a copper-linked LV hatch to MV by hand with the electrum-selected calibrator in the offhand (link success to the electrum tower at 12345 FE carried exact on the MV tier) while an unlinked LV hatch swapped empty-offhand to MV at no_link with 6789 FE carried exact and inert under one powered electrum cycle as the swapped hatch took its exact 61440 FE share, and the smalllists runtime reads: the farmer disc tile swapped dirt to grass_block still formed yes, to stone formed no and back to dirt formed yes (the farmer_dirt tag read at run time), the charged chainsaw stripped oak_log and the lit steam saw stripped oak_log from the logs tag, and the charged drill flattened grass_block to dirt_path for exactly 20480 FE while plain dirt stayed dirt, and the processing array with one electric brewery in its slot brewed 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence for exactly 4000 FE spent (batch 1) while the empty-slot control with the same inputs spent and took nothing (parsed FE 4000 intact), and the lethal coil credited the fake player Tesla named for its recorded placer UUID (parsed fake readout == saved placer string) as its in-box cow died for exactly 40 FE a hit with the placer kept at 20.0, and the quantum behaviours: the suitless fall dropped parsed health (20.0 -> below 19) while the full quantum set cancelled the same fall at parsed 20.0, the charged nano saber left the 100 hp golem at exactly 85.0, and the quantum saber one-shot it by melee hit and by sweep, each read back parsed, and the travelling saber sweep hit a golem 10 blocks downrange for exactly 15 parsed (100.0 -> 85.0) where the instant 4.5-block form misses with the off-axis control untouched, a stone wall between discarded it with no hit past (fired for its 81920 FE, target kept 100.0, and the same shot landed 100.0 -> 85.0 once the wall was removed), the quantum travelling sweep one-shot its 10-block golem, and the nano travelling shot spent exactly 81920 FE (8192 EU) with the 20-tick cooldown refusing the immediate second use, and the nano suite wheel toggle: the scroll-at probe stayed inert parsed while the wheel-path speedstep command stepped the speed 5 to 4 to 5 clamped at 10 beside the inert toolset control"

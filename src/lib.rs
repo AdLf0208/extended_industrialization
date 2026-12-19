@@ -27,9 +27,10 @@ pub mod runtime;
 pub mod support;
 
 use mod_api::{
-    self, ArmorHurtEvent, BlockDropsEvent, ComponentTypesEvent, EnchantedBlockLootEvent, Flow,
-    GetEnchantmentLevelEvent, Hooks, HostSide, InteractionResult, ItemAttributeModifierEvent,
-    LevelHost, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent,
+    self, ArmorHurtEvent, BlockDropsEvent, ClientHost, ComponentTypesEvent,
+    EnchantedBlockLootEvent, Flow, GetEnchantmentLevelEvent, Hooks, HostSide, InteractionResult,
+    ItemAttributeModifierEvent, LevelHost, LevelRandomHost, LivingIncomingDamageEvent,
+    MouseScrollingEvent, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
     UseItemOnBlockEvent, UsePhase,
 };
@@ -130,6 +131,23 @@ impl Hooks for Mod {
     /// (slice 19).
     fn armor_hurt(&self, host: &mut dyn ServerHost, event: &mut ArmorHurtEvent<'_>) -> Flow {
         support::electric_armor_hurt(host, event)
+    }
+
+    /// `LivingIncomingDamageEvent`: the quantum readers (slice 42) - the
+    /// quantum saber's infinite amount and the worn quantum pieces' roll.
+    fn living_incoming_damage(
+        &self,
+        level: &mut dyn LevelRandomHost,
+        event: &mut LivingIncomingDamageEvent<'_>,
+    ) -> Flow {
+        support::quantum_damage(level, event)
+    }
+
+    /// `MouseScrollingEvent`: Alt + wheel over an adjustable-speed tool
+    /// steps its speed setting through the speedstep chat command the
+    /// wheel itself sends upstream as a packet (slice 44).
+    fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
+        support::scroll_speed(host, event)
     }
 
     /// Each player's tick: worn suit abilities run (slice 19).

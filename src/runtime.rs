@@ -5745,14 +5745,18 @@ pub fn array_formed_shape(
 
 /// One recipe of any accepted family, seen alike: the multiplied tick computes its stages
 /// over the same four lists (items and fluids, in and out) for each. The canning and
-/// composter rows are the jar/manager tables; the brewery row is the runtime-resolved
-/// candidate the glue derives from the brewing recipes in force (slice 32's route), carried
-/// by name because its items are not `static` specs.
+/// composter rows are the jar/manager tables first; their runtime-generated rows and the
+/// brewery row are the candidates the glue derives from the game's data at run time
+/// (slice 32's route), carried by name because their items are not `static` specs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ArrayRecipeRef {
     Canning(&'static CanningRecipe),
     Composter(ComposterRecipeRef),
     Brewery(BreweryCandidate),
+    /// A generated canning row the glue resolved (deviation 46's canning half).
+    CanningGenerated(CanningCandidate),
+    /// A generated composter row the glue resolved (deviation 46's composter half).
+    ComposterGenerated(CompostCandidate),
 }
 
 impl ArrayRecipeRef {
@@ -5761,6 +5765,19 @@ impl ArrayRecipeRef {
             Self::Canning(recipe) => recipe.id,
             Self::Composter(recipe) => recipe.id(),
             Self::Brewery(candidate) => &candidate.id,
+            Self::CanningGenerated(candidate) => &candidate.id,
+            Self::ComposterGenerated(candidate) => &candidate.id,
+        }
+    }
+
+    /// The runtime-resolved id of a generated row, `None` for a static one: the run
+    /// rides `active_generated` instead of `active`.
+    fn generated_id(&self) -> Option<&str> {
+        match self {
+            Self::Brewery(candidate) => Some(&candidate.id),
+            Self::CanningGenerated(candidate) => Some(&candidate.id),
+            Self::ComposterGenerated(candidate) => Some(&candidate.id),
+            Self::Canning(_) | Self::Composter(_) => None,
         }
     }
 
@@ -5769,6 +5786,8 @@ impl ArrayRecipeRef {
             Self::Canning(recipe) => recipe.eu,
             Self::Composter(recipe) => recipe.eu(),
             Self::Brewery(_) => BREWERY_EU,
+            Self::CanningGenerated(candidate) => candidate.eu,
+            Self::ComposterGenerated(_) => GENERATED_EU,
         }
     }
 
@@ -5778,6 +5797,8 @@ impl ArrayRecipeRef {
             Self::Canning(recipe) => recipe.total_eu(),
             Self::Composter(recipe) => recipe.total_eu(),
             Self::Brewery(candidate) => candidate.total_eu(),
+            Self::CanningGenerated(candidate) => candidate.total_eu(),
+            Self::ComposterGenerated(_) => i64::from(GENERATED_EU) * i64::from(GENERATED_DURATION),
         }
     }
 
@@ -5927,6 +5948,10 @@ impl ArrayRecipeRef {
                 (candidate.input.clone(), BREWERY_INPUT_COUNT),
                 (OwnedSpec::plain(&candidate.reagent), 1),
             ],
+            Self::CanningGenerated(candidate) => candidate.item_inputs.clone(),
+            Self::ComposterGenerated(candidate) => {
+                vec![(OwnedSpec::plain(&candidate.item), candidate.amount)]
+            }
         }
     }
 
@@ -5946,11 +5971,13 @@ impl ArrayRecipeRef {
             Self::Brewery(candidate) => {
                 vec![(candidate.output.clone(), BREWERY_OUTPUT_COUNT)]
             }
+            Self::CanningGenerated(candidate) => candidate.item_outputs.clone(),
+            Self::ComposterGenerated(_) => vec![(OwnedSpec::plain(BONE_MEAL), 2)],
         }
     }
 
     /// One run's fluid inputs as `(fluid, millibuckets)` pairs.
-    fn fluid_inputs(&self) -> Vec<(&'static str, i32)> {
+    fn fluid_inputs(&self) -> Vec<(&str, i32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .fluid_inputs
@@ -5963,11 +5990,17 @@ impl ArrayRecipeRef {
                 .map(|input| (input.fluid, input.amount))
                 .collect(),
             Self::Brewery(_) => vec![(BLAZING_ESSENCE, BREWERY_ESSENCE_MB)],
+            Self::CanningGenerated(candidate) => candidate
+                .fluid_inputs
+                .iter()
+                .map(|(fluid, amount)| (fluid.as_str(), *amount))
+                .collect(),
+            Self::ComposterGenerated(_) => Vec::new(),
         }
     }
 
     /// One run's fluid outputs as `(fluid, millibuckets)` pairs.
-    fn fluid_outputs(&self) -> Vec<(&'static str, i32)> {
+    fn fluid_outputs(&self) -> Vec<(&str, i32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .fluid_outputs
@@ -5980,6 +6013,12 @@ impl ArrayRecipeRef {
                 .map(|output| (output.fluid, output.amount))
                 .collect(),
             Self::Brewery(_) => Vec::new(),
+            Self::CanningGenerated(candidate) => candidate
+                .fluid_outputs
+                .iter()
+                .map(|(fluid, amount)| (fluid.as_str(), *amount))
+                .collect(),
+            Self::ComposterGenerated(_) => Vec::new(),
         }
     }
 }
@@ -6006,9 +6045,9 @@ fn array_recipe_ref(family: ArrayFamily, id: &str) -> Option<ArrayRecipeRef> {
     }
 }
 
-/// The recipe of `family` with this id, resolving a brewery candidate through
-/// the glue's runtime read (`generated_brewery_by_id`) when the family is the
-/// brewery, so a run in progress finishes into the row it started from.
+/// The recipe of `family` with this id, resolving a runtime-generated row through
+/// the glue's own read (`generated_*_by_id`) when no static table holds the id, so a
+/// run in progress finishes into the row it started from.
 fn array_recipe_ref_for(
     ports: &dyn Ports,
     family: ArrayFamily,
@@ -6018,7 +6057,16 @@ fn array_recipe_ref_for(
         ArrayFamily::Brewery => ports
             .generated_brewery_by_id(id)
             .map(ArrayRecipeRef::Brewery),
-        _ => array_recipe_ref(family, id),
+        ArrayFamily::Canning => array_recipe_ref(family, id).or_else(|| {
+            ports
+                .generated_canning_by_id(id)
+                .map(ArrayRecipeRef::CanningGenerated)
+        }),
+        ArrayFamily::Composter => array_recipe_ref(family, id).or_else(|| {
+            ports
+                .generated_compost_by_id(id)
+                .map(ArrayRecipeRef::ComposterGenerated)
+        }),
     }
 }
 
@@ -6049,10 +6097,18 @@ fn array_candidate(
             .then_some((recipe, multiplier))
     };
     match family {
+        // The jar rows first, then the runtime-generated canning family, as the
+        // single canning machine's own list orders them.
         ArrayFamily::Canning => RECIPES
             .iter()
             .filter(|recipe| recipe.eu <= MAX_EU)
-            .find_map(|recipe| try_recipe(ArrayRecipeRef::Canning(recipe))),
+            .find_map(|recipe| try_recipe(ArrayRecipeRef::Canning(recipe)))
+            .or_else(|| {
+                ports
+                    .generated_canning()
+                    .filter(|candidate| candidate.eu <= MAX_EU)
+                    .and_then(|candidate| try_recipe(ArrayRecipeRef::CanningGenerated(candidate)))
+            }),
         ArrayFamily::Composter => {
             let manager =
                 ArrayRecipeRef::Composter(ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE));
@@ -6061,8 +6117,11 @@ fn array_candidate(
             {
                 return Some(found);
             }
-            // The generated composter family is deferred in the array (gate).
-            None
+            // Manager family first, then the generated one, as upstream's list orders it.
+            ports
+                .generated_compost()
+                .filter(|_| GENERATED_EU <= MAX_EU)
+                .and_then(|candidate| try_recipe(ArrayRecipeRef::ComposterGenerated(candidate)))
         }
         ArrayFamily::Brewery => ports
             .generated_brewery()
@@ -6173,8 +6232,8 @@ pub struct ArrayMachine {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
-    /// The active runtime-resolved candidate's id (a brewery row); a warm
-    /// machine stays locked to it the same way.
+    /// The active runtime-resolved candidate's id (a generated canning,
+    /// composter or brewery row); a warm machine stays locked to it the same way.
     pub active_generated: Option<String>,
     /// The active run's batch multiplier.
     pub multiplier: u32,
@@ -6193,9 +6252,9 @@ impl ArrayMachine {
         let active = saved
             .active
             .and_then(|id| family.and_then(|family| array_recipe_id(family, id)));
-        // A runtime-resolved brewery run rides its generated id; the tick
-        // re-derives the row through the ports and clears it if the row (or the
-        // brewery family) is gone, as upstream resets a lost recipe.
+        // A runtime-resolved run rides its generated id; the tick re-derives
+        // the row through the ports and clears it if the row (or its family)
+        // is gone, as upstream resets a lost recipe.
         let active_generated = if active.is_none() {
             saved.active_generated.clone()
         } else {
@@ -6333,15 +6392,12 @@ impl ArrayMachine {
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
                 found.take_inputs(ports, multiplier);
-                match &found {
-                    ArrayRecipeRef::Brewery(candidate) => {
-                        self.active = None;
-                        self.active_generated = Some(candidate.id.clone());
-                    }
-                    _ => {
-                        self.active = array_recipe_id(family, found.id());
-                        self.active_generated = None;
-                    }
+                if let Some(id) = found.generated_id() {
+                    self.active = None;
+                    self.active_generated = Some(id.to_owned());
+                } else {
+                    self.active = array_recipe_id(family, found.id());
+                    self.active_generated = None;
                 }
                 self.used_eu = 0;
                 self.multiplier = multiplier;
@@ -8288,6 +8344,17 @@ impl ChestSlotConfig {
     }
 }
 
+/// Whether a locked slot admits an incoming item: unlocked admits
+/// anything; locked admits only its item id, and refuses an incoming
+/// stack whose item id could not be resolved (slice 40).
+#[must_use]
+pub fn chest_lock_allows(locked: Option<&str>, incoming: Option<&str>) -> bool {
+    match locked {
+        None => true,
+        Some(id) => incoming == Some(id),
+    }
+}
+
 /// The four pipe modes a slot's GUI buttons offer (`SlotConfig`'s
 /// insert/extract toggles): both ways, either way alone, or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8342,6 +8409,9 @@ pub struct ChestSaved {
     pub slot_bits: [i32; CHEST_SLOTS],
     /// Per-slot adjusted capacities.
     pub slot_caps: [i32; CHEST_SLOTS],
+    /// Per-slot locked item ids (slice 40): the one item a locked slot
+    /// admits, `None` when unlocked.
+    pub slot_locks: Vec<Option<String>>,
 }
 
 impl Default for ChestSaved {
@@ -8351,6 +8421,7 @@ impl Default for ChestSaved {
             extract_items: false,
             slot_bits: [3; CHEST_SLOTS],
             slot_caps: [i32::try_from(CHEST_DEFAULT_CAP).unwrap_or(64); CHEST_SLOTS],
+            slot_locks: vec![None; CHEST_SLOTS],
         }
     }
 }
@@ -8361,6 +8432,8 @@ impl Default for ChestSaved {
 pub struct ChestConfig {
     /// Per-slot pipe configuration, in slot order.
     pub slots: Vec<ChestSlotConfig>,
+    /// Per-slot locked item ids (slice 40), in slot order.
+    pub locks: Vec<Option<String>>,
     /// The output face's word: the neighbour the auto-extract tick pushes
     /// into (`orientation.outputDirection`).
     pub output_face: String,
@@ -8381,6 +8454,7 @@ impl ChestConfig {
     pub fn new() -> Self {
         Self {
             slots: vec![ChestSlotConfig::default(); CHEST_SLOTS],
+            locks: vec![None; CHEST_SLOTS],
             output_face: "north".to_owned(),
             extract_items: false,
         }
@@ -8401,6 +8475,9 @@ impl ChestConfig {
                 "north".to_owned()
             },
             extract_items: saved.extract_items,
+            locks: (0..CHEST_SLOTS)
+                .map(|index| saved.slot_locks.get(index).cloned().flatten())
+                .collect(),
         }
     }
 
@@ -8418,6 +8495,9 @@ impl ChestConfig {
             extract_items: self.extract_items,
             slot_bits,
             slot_caps,
+            slot_locks: (0..CHEST_SLOTS)
+                .map(|index| self.locks.get(index).cloned().flatten())
+                .collect(),
         }
     }
 
@@ -8448,6 +8528,16 @@ impl ChestConfig {
             return false;
         };
         slot.cap = cap.min(CHEST_DEFAULT_CAP);
+        true
+    }
+
+    /// Lock one slot to an item id (or unlock it with `None`); false when
+    /// the slot does not exist (slice 40).
+    pub fn set_lock(&mut self, index: usize, locked: Option<&str>) -> bool {
+        let Some(slot) = self.locks.get_mut(index) else {
+            return false;
+        };
+        *slot = locked.map(str::to_owned);
         true
     }
 
@@ -8615,6 +8705,8 @@ pub struct TransformerSaved {
     pub to: String,
     /// The output face's word (default north).
     pub output_face: String,
+    /// The redstone mode's word (default none).
+    pub redstone: String,
 }
 
 impl Default for TransformerSaved {
@@ -8623,6 +8715,57 @@ impl Default for TransformerSaved {
             from: String::new(),
             to: String::new(),
             output_face: TRANSFORMER_DEFAULT_OUTPUT.to_owned(),
+            redstone: String::new(),
+        }
+    }
+}
+
+/// The redstone control's signal polarity (slice 41, MI
+/// `RedstoneControlComponent`): no module fitted allows always; a
+/// low-signal module allows only with no signal; a high-signal module
+/// only with signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransformerRedstone {
+    /// No control module fitted: normal operation always allows.
+    #[default]
+    Ignore,
+    /// Requires low signal: allows only while no neighbor signal stands.
+    Low,
+    /// Requires high signal: allows only while a signal stands.
+    High,
+}
+
+impl TransformerRedstone {
+    /// The mode a harness word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "none" => Some(Self::Ignore),
+            "low" => Some(Self::Low),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    /// The saved/readout word.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Ignore => "none",
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+
+    /// Whether normal (extract-side) operation is allowed at this signal
+    /// (`doAllowNormalOperation`: `requiresLow != hasHighSignal`, with no
+    /// module always allowing).
+    #[must_use]
+    pub const fn allows(self, has_signal: bool) -> bool {
+        match self {
+            Self::Ignore => true,
+            Self::Low => !has_signal,
+            Self::High => has_signal,
         }
     }
 }
@@ -8637,6 +8780,8 @@ pub struct TransformerConfig {
     pub to: TeslaTier,
     /// The configured output face's word.
     pub output_face: String,
+    /// The redstone control's signal polarity.
+    pub redstone: TransformerRedstone,
 }
 
 impl Default for TransformerConfig {
@@ -8654,6 +8799,7 @@ impl TransformerConfig {
             from: TeslaTier::Lv,
             to: TeslaTier::Lv,
             output_face: TRANSFORMER_DEFAULT_OUTPUT.to_owned(),
+            redstone: TransformerRedstone::Ignore,
         }
     }
 
@@ -8670,6 +8816,8 @@ impl TransformerConfig {
             } else {
                 TRANSFORMER_DEFAULT_OUTPUT.to_owned()
             },
+            redstone: TransformerRedstone::from_word(&saved.redstone)
+                .unwrap_or(TransformerRedstone::Ignore),
         }
     }
 
@@ -8680,6 +8828,7 @@ impl TransformerConfig {
             from: self.from.name().to_owned(),
             to: self.to.name().to_owned(),
             output_face: self.output_face.clone(),
+            redstone: self.redstone.word().to_owned(),
         }
     }
 
@@ -8975,6 +9124,18 @@ pub fn tool_default_mode(kind: ToolKind) -> ToolMode {
     }
 }
 
+/// One wheel notch on the speed setting (`ModifyElectricToolSpeedPacket`
+/// :31-32): plus or minus one, clamped to the jar's 1..10.
+#[must_use]
+pub fn tool_speed_step(speed: u32, increase: bool) -> u32 {
+    let next = if increase {
+        speed.saturating_add(1)
+    } else {
+        speed.saturating_sub(1)
+    };
+    next.clamp(1, 10)
+}
+
 /// The next mode in a type's cycle (sneak + use upstream).
 #[must_use]
 pub fn tool_mode_next(kind: ToolKind, mode: ToolMode) -> ToolMode {
@@ -9149,6 +9310,159 @@ pub fn suit_tick_cost_fe(spec: &SuitSpec, flying: bool) -> i64 {
     }
 }
 
+/// MI's quantum-armor prevention roll (`MIArmorEffects.quantumArmorPreventsDamage`):
+/// a hit is prevented when `roll` (drawn from [0, 1)) falls under the worn
+/// quantum pieces divided by four - never at zero pieces, always at four.
+#[must_use]
+pub fn quantum_armor_prevents(pieces: u32, roll: f64) -> bool {
+    roll < f64::from(pieces) / 4.0
+}
+
+/// The amount a hit dealt with the quantum saber takes
+/// (`MI.java`'s infinite-damage listener): `Integer.MAX_VALUE` when the
+/// weapon is the quantum saber, the hit's own amount otherwise.
+#[must_use]
+pub fn infinite_damage_amount(weapon_is_quantum_saber: bool, amount: f32) -> f32 {
+    if weapon_is_quantum_saber {
+        i32::MAX as f32
+    } else {
+        amount
+    }
+}
+
+/// A saber sweep's hurt amount (`ElectricToolItem.sweep`): the attacker's
+/// attack damage, or `Integer.MAX_VALUE` under the infinite-damage
+/// attribute (the quantum saber).
+#[must_use]
+pub fn sweep_damage(quantum: bool, attack_damage: f64) -> f32 {
+    if quantum {
+        i32::MAX as f32
+    } else {
+        (1.0 + attack_damage) as f32
+    }
+}
+
+/// The travelling sweep entity's type id (`EIEntities.java:17`).
+pub const SWEEP_ENTITY_ID: &str = "extended_industrialization:nano_saber_sweep";
+/// The sweep's damage type id (`EIDamageTypes.java:58`).
+pub const SWEEP_DAMAGE_TYPE_ID: &str = "extended_industrialization:nano_saber_sweep";
+/// The beheading sweep's damage type id (`EIDamageTypes.java:59`).
+pub const SWEEP_BEHEADING_DAMAGE_TYPE_ID: &str =
+    "extended_industrialization:nano_saber_sweep_beheading";
+/// The sweep entity's width in blocks (`EIEntities.java:19` sized 1.5f).
+pub const SWEEP_WIDTH: f64 = 1.5;
+/// The sweep entity's height in blocks (`EIEntities.java:19` sized 6f/16f).
+pub const SWEEP_HEIGHT: f64 = 6.0 / 16.0;
+/// The sweep's speed in blocks a tick (`NanoSaberSweepEntity.java:70` multiply(3,3,3)).
+pub const SWEEP_VELOCITY_PER_TICK: f64 = 3.0;
+/// The sweep's lifetime in ticks (`NanoSaberSweepEntity.java:164` 10*20).
+pub const SWEEP_LIFETIME_TICKS: u64 = 200;
+
+/// The sweep damage type for a mode (`EIDamageTypes.nanoSweep` :61-68).
+#[must_use]
+pub fn sweep_damage_type(beheading: bool) -> &'static str {
+    if beheading {
+        SWEEP_BEHEADING_DAMAGE_TYPE_ID
+    } else {
+        SWEEP_DAMAGE_TYPE_ID
+    }
+}
+
+/// The unit vector along `delta`, or the zero vector when it has no length.
+fn normalized(delta: [f64; 3]) -> [f64; 3] {
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length > 0.0 && length.is_finite() {
+        [delta[0] / length, delta[1] / length, delta[2] / length]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+/// The sweep spawn point (`ElectricToolItem.java:885`): the player's position
+/// raised by half the eye height, pushed a quarter block along the look.
+#[must_use]
+pub fn sweep_spawn_point(player_pos: [f64; 3], eye_height: f64, look: [f64; 3]) -> [f64; 3] {
+    let look = normalized(look);
+    [
+        player_pos[0] + look[0] * 0.25,
+        player_pos[1] + eye_height / 2.0 + look[1] * 0.25,
+        player_pos[2] + look[2] * 0.25,
+    ]
+}
+
+/// The sweep velocity for a look direction (`NanoSaberSweepEntity.java:70`):
+/// the normalized look at 3 blocks a tick.
+#[must_use]
+pub fn sweep_velocity(look: [f64; 3]) -> [f64; 3] {
+    let look = normalized(look);
+    [
+        look[0] * SWEEP_VELOCITY_PER_TICK,
+        look[1] * SWEEP_VELOCITY_PER_TICK,
+        look[2] * SWEEP_VELOCITY_PER_TICK,
+    ]
+}
+
+/// The unit direction from `from` to `to` (`ElectricToolItem.java:887`
+/// motion = target.subtract(spawnPos).normalize()).
+#[must_use]
+pub fn sweep_direction(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    normalized([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
+}
+
+/// Whether the sweep has reached its lifetime (`NanoSaberSweepEntity.java:164`).
+#[must_use]
+pub const fn sweep_expired(ticks: u64) -> bool {
+    ticks >= SWEEP_LIFETIME_TICKS
+}
+
+/// One tick's travel segment (`NanoSaberSweepEntity.java:143-144,187`):
+/// from the origin advanced by `ticks` velocities to one velocity more.
+/// The row's own position does not advance at this pin (deviation 42), so
+/// the segment is computed from state, not read off the entity.
+#[must_use]
+pub fn sweep_segment(origin: [f64; 3], velocity: [f64; 3], ticks: u64) -> ([f64; 3], [f64; 3]) {
+    let advanced = ticks as f64;
+    let start = [
+        origin[0] + velocity[0] * advanced,
+        origin[1] + velocity[1] * advanced,
+        origin[2] + velocity[2] * advanced,
+    ];
+    let end = [
+        start[0] + velocity[0],
+        start[1] + velocity[1],
+        start[2] + velocity[2],
+    ];
+    (start, end)
+}
+
+/// Whether a block hit on the sweep's clip segment discards it
+/// (`NanoSaberSweepEntity.java:176-178`, onHitBlock :228).
+#[must_use]
+pub const fn sweep_wall_discards(block_hit: bool) -> bool {
+    block_hit
+}
+
+/// The hit box for one sweep tick (`NanoSaberSweepEntity.java:147`
+/// boundingBox.expandTowards(movement)): grow max toward a positive
+/// movement component and min toward a negative one.
+#[must_use]
+pub fn sweep_expand_towards(
+    min: [f64; 3],
+    max: [f64; 3],
+    movement: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    let mut lo = min;
+    let mut hi = max;
+    for axis in 0..3 {
+        if movement[axis] < 0.0 {
+            lo[axis] += movement[axis];
+        } else {
+            hi[axis] += movement[axis];
+        }
+    }
+    (lo, hi)
+}
+
 /// The stripped twin's name for `block`: vanilla's naming convention, named here and
 /// confirmed against the registry by the caller. `None` for an id without a namespace or
 /// one already stripped.
@@ -9305,6 +9619,39 @@ impl SteamChainsaw {
         inserted
     }
 
+    /// The containing-item slot's insert (`ContainerItem.ItemHandler.insertItem`
+    /// with `ignoreFilter` and `ignoreLock` set): what `SteamChainsawItem.consumeFuel`
+    /// does with a burnt fuel's crafting remainder. Past the burnable filter and
+    /// the lock, the slot takes the remainder only when it is blank or already
+    /// holds it, up to the remainder's own max stack. The leftover is upstream's
+    /// silently dropped answer; returns how many went in.
+    pub fn insert_remainder(&mut self, item: &str, count: u32, max_stack: u32) -> u32 {
+        if count == 0 {
+            return 0;
+        }
+        if self.fuel.as_deref().is_some_and(|held| held != item) {
+            return 0;
+        }
+        let room = max_stack.saturating_sub(self.fuel_count);
+        let inserted = count.min(room);
+        if inserted > 0 {
+            self.fuel = Some(item.to_owned());
+            self.fuel_count += inserted;
+        }
+        inserted
+    }
+
+    /// The containing-item slot's extract: take up to `count` of the stored
+    /// resource out (the GUI click the command replaces). Returns how many left.
+    pub fn take_fuel(&mut self, count: u32) -> u32 {
+        let taken = count.min(self.fuel_count);
+        self.fuel_count -= taken;
+        if self.fuel_count == 0 {
+            self.fuel = None;
+        }
+        taken
+    }
+
     /// The tooltip's whole-percent water level.
     #[must_use]
     pub fn water_percent(&self) -> i32 {
@@ -9342,6 +9689,41 @@ pub fn feeder_should_feed(food_level: i32, energy_fe: i64) -> bool {
 #[must_use]
 pub fn feeder_level_after(food_level: i32) -> i32 {
     (food_level + CANNED_NUTRITION).clamp(0, 20)
+}
+
+/// Where the feeder's next canned food comes from: a loose inventory stack, or
+/// a nested container item's contents (the inventory slot holding the
+/// container, and the slot inside it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeederSource {
+    /// The inventory slot holding a loose stack of the wanted item.
+    Loose(u32),
+    /// A container stack in an inventory slot, and the slot inside it.
+    Nested { container: u32, inner: usize },
+}
+
+/// The first source holding `wanted` in the feeder's extraction order (upstream
+/// `RobotAutoFeederItem.inventoryTick` scans the main inventory, then Curios mod
+/// slots, then nested item handlers; the mod slots are blocked at this pin): any
+/// loose row first, then the first nested row in read order. `loose` is
+/// (inventory slot, item id); `nested` is (inventory slot, inner slot, item id),
+/// both in the order the glue reads them.
+#[must_use]
+pub fn feeder_first_source(
+    loose: &[(u32, &str)],
+    nested: &[(u32, usize, &str)],
+    wanted: &str,
+) -> Option<FeederSource> {
+    loose
+        .iter()
+        .find(|(_, id)| *id == wanted)
+        .map(|&(slot, _)| FeederSource::Loose(slot))
+        .or_else(|| {
+            nested
+                .iter()
+                .find(|(_, _, id)| *id == wanted)
+                .map(|&(container, inner, _)| FeederSource::Nested { container, inner })
+        })
 }
 
 /// The block a tool flattens `block` into, from the glue's runtime answers: `flatten_tagged`
@@ -12145,6 +12527,56 @@ mod tests {
     }
 
     #[test]
+    fn the_steel_canning_machine_empties_a_honey_bucket_into_the_output_tank() {
+        // The generated bucket pair's mirror on the steel tier: one filled
+        // bucket -> the empty bucket + 1000 mB into the recipe output tank,
+        // 2 EU x 100 paid in steam at the tier's fixed 4 EU/t.
+        let empty = bucket_empty_candidate(
+            "extended_industrialization:honey_bucket",
+            HONEY,
+            "minecraft:bucket",
+        );
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("extended_industrialization:honey_bucket"), 1)
+            .with_canning(empty.clone());
+        let mut machine = SteelCanning::new();
+        assert_eq!(run_steel_canning(&mut machine, &mut bench, 40), None);
+        assert_eq!(bench.fluid(STEEL_CANNING_OUT_TANK, HONEY), 0, "no steam, no run");
+        assert_eq!(
+            bench.count(&ItemSpec::plain("extended_industrialization:honey_bucket")),
+            1,
+            "the steam-less control keeps the bucket"
+        );
+
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("extended_industrialization:honey_bucket"), 1)
+            .with_fluid(STEEL_CANNING_STEAM_TANK, STEAM, 200)
+            .with_canning(empty);
+        let mut machine = SteelCanning::new();
+        assert_eq!(run_steel_canning(&mut machine, &mut bench, 300), None);
+        assert_eq!(
+            bench.fluid(STEEL_CANNING_STEAM_TANK, STEAM),
+            0,
+            "200 mB of steam paid"
+        );
+        assert_eq!(
+            bench.count(&ItemSpec::plain("extended_industrialization:honey_bucket")),
+            0,
+            "the honey bucket is consumed"
+        );
+        assert_eq!(
+            bench.output_count_named("minecraft:bucket", None),
+            1,
+            "one empty bucket in the output slots"
+        );
+        assert_eq!(
+            bench.fluid(STEEL_CANNING_OUT_TANK, HONEY),
+            1_000,
+            "1000 mB of honey in the output tank"
+        );
+    }
+
+    #[test]
     fn the_generated_recipe_makes_bone_meal_on_the_bronze_composter() {
         let mut bench = Bench::new()
             .with_input(ItemSpec::plain("minecraft:cake"), 4)
@@ -13513,6 +13945,84 @@ mod tests {
         );
         assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 0);
     }
+
+    #[test]
+    fn the_array_cans_a_generated_food_row_for_one_batch() {
+        // One canning machine in the slot caps the batch at one: the runtime
+        // generated apple row (2 tin cans + 1 apple -> 2 canned food, 2 EU x 100)
+        // costs 200 EU x 1 x processingArrayEU 1.0 = exactly 2,000 FE.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(TIN_CAN_ID), 2)
+            .with_input(ItemSpec::plain("minecraft:apple"), 1)
+            .with_canning(canned_candidate("minecraft:apple", 4, None));
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Canning),
+        );
+        let placed = Some((ArrayFamily::Canning, 1));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the generated canning batch finished");
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.recipe_energy, 200);
+        assert_eq!(machine.energy, 0, "exactly 200 EU = 2,000 FE spent");
+        assert_eq!(
+            bench.output_count_named(CANNED_FOOD_ID, None),
+            2,
+            "two canned food out"
+        );
+        assert_eq!(bench.count(&ItemSpec::plain(TIN_CAN_ID)), 0);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:apple")), 0);
+    }
+
+    #[test]
+    fn the_array_composts_a_generated_row_for_one_batch() {
+        // One electric composter: 4 pumpkin pies (chance 1.0 -> 4 needed) give
+        // 2 bone meal at 2 EU x 100, i.e. exactly 2,000 FE for batch 1.
+        let candidate = CompostCandidate {
+            id: compost_candidate_id("minecraft:pumpkin_pie"),
+            item: "minecraft:pumpkin_pie".to_owned(),
+            amount: 4,
+        };
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:pumpkin_pie"), 4)
+            .with_compost(candidate);
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Composter),
+        );
+        let placed = Some((ArrayFamily::Composter, 1));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the generated composter batch finished");
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.energy, 0, "exactly 200 EU = 2,000 FE spent");
+        assert_eq!(bench.output_count(ItemSpec::plain(BONE_MEAL)), 2);
+        assert_eq!(
+            bench.count(&ItemSpec::plain("minecraft:pumpkin_pie")),
+            0,
+            "the pies were taken"
+        );
+    }
+
     #[test]
     fn a_misshaped_or_machineless_array_spends_nothing() {
         let bench_with_inputs = || {
@@ -15237,6 +15747,44 @@ mod tests {
     }
 
     #[test]
+    fn a_chest_slot_lock_admits_only_its_item() {
+        // The slot lock (slice 40): a locked slot admits only its item id;
+        // an unlocked slot admits anything resolvable; a locked slot
+        // refuses an unresolved incoming item rather than guessing.
+        assert!(chest_lock_allows(None, Some("minecraft:cobblestone")));
+        assert!(chest_lock_allows(
+            Some("extended_industrialization:looting_module"),
+            Some("extended_industrialization:looting_module")
+        ));
+        assert!(!chest_lock_allows(
+            Some("extended_industrialization:looting_module"),
+            Some("minecraft:cobblestone")
+        ));
+        assert!(!chest_lock_allows(
+            Some("extended_industrialization:looting_module"),
+            None
+        ));
+        // The lock rides the saved config like bits/caps do.
+        let mut config = ChestConfig::new();
+        assert!(config.locks.iter().all(Option::is_none));
+        assert!(config.set_lock(3, Some("extended_industrialization:looting_module")));
+        assert!(!config.set_lock(CHEST_SLOTS, Some("minecraft:cobblestone")));
+        let saved = config.saved();
+        assert_eq!(
+            saved.slot_locks[3].as_deref(),
+            Some("extended_industrialization:looting_module")
+        );
+        assert_eq!(saved.slot_locks[0], None);
+        let mut restored = ChestConfig::from_saved(&saved);
+        assert_eq!(
+            restored.locks[3].as_deref(),
+            Some("extended_industrialization:looting_module")
+        );
+        assert!(restored.set_lock(3, None));
+        assert_eq!(restored.saved().slot_locks[3], None);
+    }
+
+    #[test]
     fn chest_modes_close_a_slot_to_pipes_each_way() {
         let mut config = ChestConfig::new();
         assert!(config.set_mode(0, ChestMode::InsertOnly));
@@ -15349,6 +15897,32 @@ mod tests {
         assert_eq!(status.output_face, "east");
         assert!(status.extract_items);
         assert_eq!(status.insert_closed, vec![0, 9]);
+    }
+
+    #[test]
+    fn a_redstone_gate_allows_by_its_signal_polarity() {
+        // RedstoneControlComponent.doAllowNormalOperation (slice 41): no
+        // module always allows; a low-signal module allows only with no
+        // signal; a high-signal module only with signal present.
+        assert!(TransformerRedstone::Ignore.allows(false));
+        assert!(TransformerRedstone::Ignore.allows(true));
+        assert!(TransformerRedstone::Low.allows(false));
+        assert!(!TransformerRedstone::Low.allows(true));
+        assert!(!TransformerRedstone::High.allows(false));
+        assert!(TransformerRedstone::High.allows(true));
+        assert_eq!(
+            TransformerRedstone::from_word("none"),
+            Some(TransformerRedstone::Ignore)
+        );
+        assert_eq!(
+            TransformerRedstone::from_word("low"),
+            Some(TransformerRedstone::Low)
+        );
+        assert_eq!(
+            TransformerRedstone::from_word("high"),
+            Some(TransformerRedstone::High)
+        );
+        assert_eq!(TransformerRedstone::from_word("bogus"), None);
     }
 
     #[test]
@@ -15468,6 +16042,7 @@ mod tests {
             from: String::new(),
             to: "uu".to_owned(),
             output_face: "sideways".to_owned(),
+            redstone: String::new(),
         };
         let fresh = TransformerConfig::from_saved(&blank);
         assert_eq!(fresh.from, TeslaTier::Lv);
@@ -15574,6 +16149,17 @@ mod tests {
     }
 
     #[test]
+    fn wheel_speed_step_clamps_to_the_jars_bounds() {
+        // ModifyElectricToolSpeedPacket.java:31-32: +/-1 clamped 1..10.
+        assert_eq!(tool_speed_step(5, true), 6);
+        assert_eq!(tool_speed_step(5, false), 4);
+        assert_eq!(tool_speed_step(10, true), 10);
+        assert_eq!(tool_speed_step(1, false), 1);
+        assert_eq!(tool_speed_step(10, false), 9);
+        assert_eq!(tool_speed_step(1, true), 2);
+    }
+
+    #[test]
     fn tool_modes_cycle_and_carry_the_jars_enchantments() {
         assert_eq!(tool_default_mode(ToolKind::Drill), ToolMode::SilkTouch);
         assert_eq!(
@@ -15652,6 +16238,112 @@ mod tests {
         let chest = suit_of("extended_industrialization:nano_chestplate").unwrap();
         assert_eq!(suit_tick_cost_fe(&chest, true), 0);
         assert_eq!(SUIT_DAMAGE_FE, 10_240);
+    }
+
+    #[test]
+    fn quantum_armor_prevents_a_rolled_share_of_hits() {
+        // MIArmorEffects: a hit is prevented when the roll falls under
+        // pieces/4: never at zero pieces, always at the full set.
+        assert!(!quantum_armor_prevents(0, 0.0));
+        assert!(!quantum_armor_prevents(0, 0.999_999));
+        assert!(quantum_armor_prevents(1, 0.0));
+        assert!(quantum_armor_prevents(1, 0.24));
+        assert!(!quantum_armor_prevents(1, 0.25));
+        assert!(!quantum_armor_prevents(1, 0.9));
+        assert!(quantum_armor_prevents(2, 0.49));
+        assert!(!quantum_armor_prevents(2, 0.5));
+        assert!(quantum_armor_prevents(3, 0.74));
+        assert!(!quantum_armor_prevents(3, 0.75));
+        assert!(quantum_armor_prevents(4, 0.999_999));
+    }
+
+    #[test]
+    fn infinite_damage_replaces_the_amount_only_for_the_quantum_saber() {
+        // MI.java's LivingIncomingDamageEvent listener and
+        // ElectricToolItem.sweep: the quantum saber sets Integer.MAX_VALUE.
+        let max = i32::MAX as f32;
+        assert_eq!(infinite_damage_amount(true, 15.0), max);
+        assert_eq!(infinite_damage_amount(true, 0.0), max);
+        assert_eq!(infinite_damage_amount(false, 15.0), 15.0);
+        assert_eq!(sweep_damage(true, 14.0), max);
+        assert_eq!(sweep_damage(false, 14.0), 15.0);
+        assert_eq!(sweep_damage(false, 7.0), 8.0);
+    }
+
+    #[test]
+    fn travelling_sweep_carries_the_upstream_constants() {
+        // EIEntities.java:17-21 sized(1.5f, 6f/16f), tracking 4, interval 10;
+        // NanoSaberSweepEntity.java:70 velocity x3; :164 discard at 10*20 ticks;
+        // EIDamageTypes.java:58-59 the two damage type ids.
+        assert_eq!(
+            SWEEP_ENTITY_ID,
+            "extended_industrialization:nano_saber_sweep"
+        );
+        assert_eq!(SWEEP_WIDTH, 1.5);
+        assert_eq!(SWEEP_HEIGHT, 6.0 / 16.0);
+        assert_eq!(SWEEP_LIFETIME_TICKS, 200);
+        assert_eq!(
+            sweep_damage_type(false),
+            "extended_industrialization:nano_saber_sweep"
+        );
+        assert_eq!(
+            sweep_damage_type(true),
+            "extended_industrialization:nano_saber_sweep_beheading"
+        );
+    }
+
+    #[test]
+    fn travelling_sweep_spawn_point_and_velocity_follow_the_look() {
+        // ElectricToolItem.java:885 spawnPos = position + (0, eyeHeight/2, 0)
+        // + look*0.25 (look normalized), :70/:887 velocity = motion normalized * 3.
+        let spawn = sweep_spawn_point([10.0, 64.0, 20.0], 1.62, [1.0, 0.0, 0.0]);
+        assert_eq!(spawn, [10.25, 64.81, 20.0]);
+        let spawn = sweep_spawn_point([10.0, 64.0, 20.0], 1.62, [0.0, 0.0, -2.0]);
+        assert_eq!(spawn, [10.0, 64.81, 19.75]);
+        let velocity = sweep_velocity([3.0, 4.0, 0.0]);
+        assert!((velocity[0] - 1.8).abs() < 1e-12 && (velocity[1] - 2.4).abs() < 1e-12);
+        assert_eq!(velocity[2], 0.0);
+        assert_eq!(sweep_velocity([0.0, 0.0, -1.0]), [0.0, 0.0, -3.0]);
+        assert_eq!(sweep_velocity([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        // :886-887 motion = normalize(eye + look*100 - spawnPos).
+        let direction = sweep_direction([0.0, 0.0, 0.0], [3.0, 4.0, 0.0]);
+        assert!((direction[0] - 0.6).abs() < 1e-12 && (direction[1] - 0.8).abs() < 1e-12);
+        assert_eq!(direction[2], 0.0);
+        assert_eq!(
+            sweep_direction([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]),
+            [0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn travelling_sweep_discards_on_wall_and_at_lifetime() {
+        // NanoSaberSweepEntity.java:164-169 discard at 200 ticks;
+        // :176-178 a block hit on the clip segment discards (onHitBlock :228).
+        assert!(!sweep_expired(0));
+        assert!(!sweep_expired(199));
+        assert!(sweep_expired(200));
+        assert!(sweep_expired(1_000));
+        assert!(sweep_wall_discards(true));
+        assert!(!sweep_wall_discards(false));
+        // Tick n travels origin + n*velocity -> +(n+1)*velocity.
+        let (start, end) = sweep_segment([0.0, 0.0, 10.0], [0.0, 0.0, -3.0], 0);
+        assert_eq!(start, [0.0, 0.0, 10.0]);
+        assert_eq!(end, [0.0, 0.0, 7.0]);
+        let (start, end) = sweep_segment([0.0, 0.0, 10.0], [0.0, 0.0, -3.0], 3);
+        assert_eq!(start, [0.0, 0.0, 1.0]);
+        assert_eq!(end, [0.0, 0.0, -2.0]);
+    }
+
+    #[test]
+    fn travelling_sweep_hit_box_expands_toward_movement() {
+        // NanoSaberSweepEntity.java:147 boundingBox.expandTowards(movement):
+        // a positive component grows max, a negative one grows min.
+        let (min, max) = sweep_expand_towards([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [3.0, -2.0, 0.0]);
+        assert_eq!(min, [0.0, -2.0, 0.0]);
+        assert_eq!(max, [4.0, 1.0, 1.0]);
+        let (min, max) = sweep_expand_towards([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [-3.0, 0.0, 2.0]);
+        assert_eq!(min, [-3.0, 0.0, 0.0]);
+        assert_eq!(max, [1.0, 1.0, 3.0]);
     }
 
     #[test]
@@ -15778,6 +16470,81 @@ mod tests {
         assert_eq!(saw.water_percent(), 0);
         saw.water = 9000;
         assert_eq!(saw.water_percent(), 50);
+    }
+
+    #[test]
+    fn a_burnt_fuel_leaves_its_crafting_remainder_in_the_store() {
+        // Upstream `SteamChainsawItem.consumeFuel` consumes one stored fuel and
+        // reinserts its crafting remainder through `ContainerItem.ItemHandler`
+        // with ignoreFilter and ignoreLock set: the burnable-only filter and the
+        // lock are bypassed, the slot takes the remainder when it is blank or
+        // already holds it, up to the remainder's own max stack, and the answer
+        // (an overflow) is ignored. A lava bucket (max stack 1) leaves a bucket.
+        let mut saw = SteamChainsaw::new();
+        assert!(saw.fill_water());
+        assert_eq!(
+            saw.insert_fuel("minecraft:lava_bucket", 1, 1, &burn_times),
+            1
+        );
+        assert!(saw.use_fuel(&burn_times));
+        assert_eq!(saw.fuel, None, "the burnt fuel is gone");
+        assert_eq!(saw.insert_remainder("minecraft:bucket", 1, 16), 1);
+        assert_eq!(saw.fuel.as_deref(), Some("minecraft:bucket"));
+        assert_eq!(saw.fuel_count, 1);
+        // The burnable-only insert path refuses another resource while the
+        // remainder occupies the slot (admission is blank-or-same).
+        assert_eq!(saw.insert_fuel("minecraft:coal", 1, 64, &burn_times), 0);
+        // Same-resource admission, bounded by the remainder's max stack.
+        assert_eq!(saw.insert_remainder("minecraft:bucket", 100, 16), 15);
+        // Another resource is refused.
+        assert_eq!(saw.insert_remainder("minecraft:glass_bottle", 1, 64), 0);
+        // The slot extracts, and the store is empty again.
+        assert_eq!(saw.take_fuel(16), 16);
+        assert_eq!(saw.fuel, None);
+        assert_eq!(saw.fuel_count, 0);
+        assert_eq!(saw.insert_fuel("minecraft:coal", 2, 64, &burn_times), 2);
+    }
+
+    #[test]
+    fn feeder_source_order_is_inventory_then_nested() {
+        // Upstream `RobotAutoFeederItem.inventoryTick` scans the main inventory
+        // first, then Curios mod slots, then nested item-handler containers; the
+        // mod slots are blocked at this pin, so a loose stack always wins over a
+        // container's contents, whatever order the container was read in.
+        assert_eq!(
+            feeder_first_source(
+                &[(3, "minecraft:coal"), (9, CANNED_FOOD_ID)],
+                &[(2, 0, CANNED_FOOD_ID)],
+                CANNED_FOOD_ID,
+            ),
+            Some(FeederSource::Loose(9))
+        );
+        // With no loose stack, the first nested row in read order wins: the
+        // container's slot order is the handler's (a bundle's front first).
+        assert_eq!(
+            feeder_first_source(
+                &[(3, "minecraft:coal")],
+                &[
+                    (2, 1, "minecraft:coal"),
+                    (4, 0, CANNED_FOOD_ID),
+                    (4, 1, CANNED_FOOD_ID),
+                ],
+                CANNED_FOOD_ID,
+            ),
+            Some(FeederSource::Nested {
+                container: 4,
+                inner: 0,
+            })
+        );
+        // Nothing to eat anywhere.
+        assert_eq!(
+            feeder_first_source(
+                &[(1, "minecraft:coal")],
+                &[(2, 0, TIN_CAN_ID)],
+                CANNED_FOOD_ID
+            ),
+            None
+        );
     }
 
     #[test]

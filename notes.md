@@ -1,4 +1,4 @@
-# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate, the lethal coil placer exclusion, the processing array's generated brewery batch)
+# Extended Industrialization → Horizon, slices 1–31 plus the bending/alloy gate (the canning machine, the solar panels, the solar boilers, distilled water, honey canning, the electric honey extractor, the steel honey extractor, the composter, the brewery, the waste collectors, the farmers, the large furnace family, the processing array, the electric beacon, the machine chainer, the tesla family, the large configurable chest, the universal transformer, the nano suit and electric tools, the steam chainsaw and robot auto feeder, the tesla calibrator and lethal coil, the tesla handheld and player receivers, the bending machine and alloy smelter gate, the canning machine's generated families, the steel canning machine, the honey bucket pair, the distilled water bucket pair, the manure and acid bucket pairs, the crystallized honey item, the tesla interdimensional upgrade, the tesla offhand placement link, the cross-dimension tesla gate, the tesla hatch replace-swap, the mojangtables gate, the lethal coil placer exclusion, the processing array's generated brewery batch, the quantum attributes)
 
 Ported from **Extended Industrialization 1.16.5** (`Swedz/Extended-Industrialization`, **MIT**),
 the ATM10 1.21.1 jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, SHA-256
@@ -579,6 +579,350 @@ Status: **slices 1–31 implemented and verified in game**.
   mismatch, placer kept at parsed 20.0; the module-less control pays the
   plain 40 FE. `SELFTEST=enchantmodule` inverts (`EXIT:1`).
 
+- **Slice 39 — the fake's enchanted held sword: audit close,
+  `blocked(fake_player online-UUID refusal)`** (no version bump): gate
+  first (`fakesword-0.1.38/gate.log`) verified the stack-enchantment
+  write route (the `minecraft:enchantments` component patch, other ports
+  cited) and `player_set_inventory_slot` on a fake guest, then in-game
+  probes proved the fake is never created in the proof case: at this pin
+  `fake_player` returns None when the UUID belongs to the acting player
+  or any online guest (`native_server.rs:490-506`), and the placer is
+  online by construction. There is therefore no fake to hold the sword
+  while the placer can be read back at 20.0 — upstream NeoForge admits
+  the same-UUID fake, the pin does not. The slice-36 credit readout is
+  unaffected (it names the placer UUID from the coil's saved record), and
+  the kill criterion fires on the real placer independently. All slice-39
+  product code reverted; package bytes are the published 0.1.37 ones
+  (hosted proof in the slice 39 audit section). Revisit only when the pin
+  admits a same-UUID connectionless fake (or a held-item write on a real
+  player's behalf surface exists); the assertion then is the brief's:
+  fitted sword readback looting1+fortune1 with drops census vs the
+  module-less plain-drop control.
+
+- **Slice 40 — the chest's slot lock** (`0.1.38`, pin `7ec3f5b`):
+  deviation 40's lock-by-item part. Gate first
+  (`chestmodes-0.1.38/gate.log`, per part): per-face modes and the
+  capability extract gate re-verified blocked at this pin (the
+  `can_place_item` event still carries no face; no take-side hook exists);
+  lock-by-item expressible because the incoming stack's item id resolves
+  host-free through `mod_api::__private::item_key_id` — slice 17's
+  no-host reason no longer holds at `7ec3f5b`. A slot now saves its locked
+  item id (`chestLock{index}`), the `chestlock` harness command sets or
+  clears it, `can_place_item` refuses any other item (an unresolved
+  incoming id refuses too), and the info line reads locks back. Proved
+  in game hosted (see the slice 40 ladder): locked slot admits its
+  cobblestone, refuses stone to the next slot, and admits stone again
+  once cleared; `SELFTEST=chestlock` inverts the refusal. The player
+  lock (interaction refusal) stays gated — no verified menu-open
+  readback surface in this package.
+
+- **Slice 41 — the transformer's redstone gate** (`0.1.39`, pin
+  `7ec3f5b`): deviation 41's redstone part. Gate first per part
+  (`transformer-0.1.39/gate.log`): casing slots blocked (MI tier hulls
+  are not registrable in this namespace; the port's own multiblock
+  casings are not CableTier items), dynamic capacity/face-split/FROM
+  admission re-verified blocked (static `ModEnergyBuffer`, no energy
+  admission hook). The redstone gate lands tick-side: saved mode
+  none|low|high (`transformerrs` harness command, readout `redstone
+  <mode>`) gates the auto-output against the live neighbor signal —
+  upstream's module polarity (`requiresLow != hasSignal`, no module
+  always allows) with the command as the module surface. The held-item
+  exchange was built and probed in game (capability insert and
+  inventory-slot routes): drain direction persists, charge direction
+  does not (slot write Ok with the applied stack carrying the energy,
+  held tool reads 0 after) — reverted whole rather than ship FE
+  destruction, recorded `blocked(held-stack energy insert does not
+  persist in use_item_on)`. Proved hosted (see the slice 41 ladder):
+  high gate holds 6400 FE with no signal, a redstone block opens it
+  onto the east face only; `SELFTEST=transformerrs` inverts the hold.
+
+- **Slice 42 — the quantum attributes** (`0.1.40`, pin `7ec3f5b`):
+  deviation 42's quantum parts. Gate first per part
+  (`nano10-0.1.40/gate.log`): MI's attribute ids are its namespace and the
+  registrar refuses foreign declarations, so this package declares its own
+  `quantum_armor` and `infinite_damage` attributes (supplied to
+  `minecraft:player`), quantum pieces grant +1 quantum armor each and the
+  quantum saber grants only the infinite-damage modifier (upstream's
+  builder shape). The readers land in `living_incoming_damage`: a
+  quantum-saber weapon sets the amount to `Integer.MAX_VALUE` (MI.java),
+  worn quantum pieces roll pieces/4 and cancel the hit under it
+  (MIArmorEffects; the worn count is cached in the player tick, the damage
+  hook being handed the level only), and the instant sweep's quantum power
+  is the same maximum (ElectricToolItem:890). The travelling sweep entity
+  is expressible at this pin (`declare_general_entity` plus the new
+  `LevelRef::spawn_entity` general spawn) and deferred to the next slice;
+  the inventory-click and Alt-wheel toggles have pin surfaces
+  (`item_stacked_on_other`, `mouse_scrolling` + payloads) but no headless
+  proof route; the creative-flight attribute stays blocked (no such
+  attribute in 26.3's registry; flight behaviour rides abilities, landed).
+  Proved hosted (see the slice 42 ladder): the suitless fall drops parsed
+  20.0 -> 11.0 while the full quantum set cancels the same fall at parsed
+  20.0; the charged nano saber leaves the 100 hp golem at exactly 85.0
+  where the quantum saber one-shots it by hit and by sweep;
+  `SELFTEST=quantum` inverts the fall-cancel assert.
+
+- **Slice 44 — the nano toggles** (`0.1.42`, pin `7ec3f5b`): deviation 42's
+  click/wheel remainder. Gate first (`toggles-0.1.42/gate.log`): the 0.1.41
+  Next slice and the nano10 2a/2b verdicts quoted, upstream
+  `ElectricToolItem.java:469-481`, `NanoSuitArmorItem.java:181-194`,
+  `EIClient.java:78-95` and `ModifyElectricToolSpeedPacket.java:19-41`
+  re-derived, licence/dispatch gates 0/0, merge state checked (PR #2447
+  open, main 0.1.40). Part 2a (inventory secondary-click) re-gated
+  expressible only through an offscreen click-slot drive; two hosted
+  offscreen runs (49729274858, 49731602094) failed before the toggles leg
+  at the pre-existing transformer redstone-gate leg, so the offscreen
+  launch is not a usable route for this harness on final bytes and all of
+  2a's product code (hook glue, pure toggle rules, click legs) was
+  reverted whole: `blocked(no headless inventory-click proof route)`
+  (headless click-slot answers no-renderer). Part 2b landed: the
+  `mouse_scrolling` hook (Alt held, adjustable-speed main-hand tool,
+  bounds) sends the `speedstep up|down` chat command the wheel sends
+  (buildinggadgets2 form) and the server command steps the speed with the
+  1..10 clamp (`wheel_speed_step_clamps_to_the_jars_bounds`); the wheel
+  EVENT drive headless stays `blocked(no gameplay-scroll ctl route)` (the
+  in-leg scroll-at probe answers `{"error":"no window yet"}` and stays
+  inert, rftoolsutility form), so the toggle is proved through the very
+  command the wheel sends. Proved hosted (run 49734147168, head
+  491fc709): the scroll-at probe stayed inert parsed while the
+  wheel-path speedstep stepped 5 -> 4 -> 5 clamped at 10 beside the inert
+  toolset control; the generic inverted `SELFTEST=1` leg failed early at
+  the LV panel (`EXIT:1`) and the named `SELFTEST=toggles` flip was not
+  reached hosted. 256 unit tests.
+
+- **Top-up gate audit (no bump, pin `7ec3f5b`, 2026-12-16)**: the notes-tail Next slice
+  re-gated against the unchanged pin and harness (`topup-0.1.42/gate.log`). Part 2a
+  (inventory secondary-click): `item_stacked_on_other` is present, but the only click drive
+  is `ctl open-inventory` + `click-slot`, which needs the screen renderer
+  (actuallyadditions `tools/e2e.sh:13`, akashictome notes:131) while this harness launches
+  `--headless` (`tools/e2e.sh:525`/`:562`) and has no phase selection; the `--offscreen`
+  alternative still fails the pre-existing transformer leg on final bytes (runs
+  49729274858/49731602094) -> `blocked(no headless inventory-click proof route)` stands.
+  Part 2b (Alt-wheel EVENT drive): `mouse_scrolling` is present, but the only wheel route is
+  `ctl scroll-at` (GUI pixels, `horizon-ctl-commands.md:99`) and the in-leg probe stays inert
+  (`tools/e2e.sh:5839-5845`, rftoolsutility form) -> `blocked(no gameplay-scroll ctl route)`
+  stands. The rows behind them re-checked and still pin-blocked: sweep row movement
+  (`teleport_to` places no general row), deviations 40 (no face on `can_place_item`, no
+  capability take hook), 41, 43, 45 (no item potion-effects read) and cross-dimension tesla
+  parked writes. No product change: 0.1.42 stays, package 507,207 B sha `4dfa9d0e…`; the
+  standing hosted run 49734147168 (head `491fc709`) is the unchanged-bytes proof.
+
+- **Top-up re-gate 2 (no bump, pin `7ec3f5b`, 2026-12-17)**: the notes-tail Next slice re-gated a
+  day after the first audit against the unchanged pin and harness (`topup-0.1.42/gate.log`,
+  "Top-up re-gate 2026-12-17"). Part 2a (inventory secondary-click): `item_stacked_on_other` is
+  present, but the only click drive is `ctl open-inventory` + `click-slot`, which needs the
+  renderer (`agent/mod.rs:1049` "no renderer yet") while this harness launches `--headless`
+  (`tools/e2e.sh:525`/`:563`) with no `--offscreen` option and no phase selection; the offscreen
+  alternative still fails the pre-existing transformer leg on final bytes (runs
+  49729274858/49731602094) -> `blocked(no headless inventory-click proof route)` stands.
+  Part 2b (Alt-wheel EVENT drive): `mouse_scrolling` is present, but the only wheel route is
+  `ctl scroll-at` (GUI pixels, `horizon-ctl-commands.md:99`), the in-leg probe stays inert
+  (`tools/e2e.sh:5839-5845`) -> `blocked(no gameplay-scroll ctl route)` stands. The rows behind:
+  the creative-flight attribute is absent from 26.3's attribute registry (only
+  `minecraft:flying_speed`), sweep row movement stays
+  `blocked(EntityRef::teleport_to does not place general rows)`
+  (`place_teleport_in_level`: `Target::General(_) => {}`), and deviations 40 (no face on
+  `can_place_item`, no capability take hook), 41 (static `ModEnergyBuffer`, no energy admission
+  hook), 43 (no nested-container, mod-slot contents or fuel-remainder surface) and 45 (no
+  potion-effects read) plus cross-dimension tesla (parked-level writes in-place only) all stand
+  pin-blocked. No product change: 0.1.42 stays, package 507,207 B sha `4dfa9d0e…`; the standing
+  hosted run 49734147168 (head `491fc709`) is the unchanged-bytes proof.
+
+  Visual: headless (audit-close slice, no in-game run: the harness launches --headless and exports no frame), no frames, no visual claim
+  CI: backend=github (standing run 49734147168 on test/github-actions-extended_industrialization is the unchanged-bytes proof; no new dispatch in this audit-close slice); single backend: no other backend tried
+
+- **Slice 45 — the robot auto feeder's nested container extraction** (`0.1.43`, pin `7ec3f5b`):
+  deviation 43's nested part, finished by adoption: the predecessor session was interrupted by
+  the 2026-12-18 harness cancellation with the work unrecorded (manifest bumped, notes untouched,
+  its queued run never picked up), so this slice re-derived, completed, hosted-verified and
+  recorded it. Gate first (`topup-0.1.43/gate.log`): licence/dispatch gates 0/0, registry main
+  head 0.1.42 and no open PR (0.1.43 unused), upstream semantics from `FINDINGS.md:608`
+  (`RobotAutoFeederItem.inventoryTick` extracts from the inventory, then Curios mod slots, then
+  nested `ItemHandler.ITEM` containers; the tin can returns to the origin handler, else the
+  inventory, else a drop), and the pin surfaces re-derived: `ITEM_ITEMS` answers for a stack's
+  `item_container` slots (only for items a mod declares) or its `bundle_contents`
+  (`item_place.rs:348`), `ResourceHandler` has size/resource/insert/extract (`resource.rs:489-535`),
+  `ItemPlace::PlayerSlot` + `capability` reach them, and `HostTransaction::transaction` journals
+  the moves. Landed: the pure `feeder_first_source` (any loose stack first, then the first nested
+  row in read order; unit test
+  `feeder_source_order_is_inventory_then_nested`), the glue `feeder_nested_rows` over every
+  inventory stack's `ITEM_ITEMS` handler, and the nested branch (extract one in a transaction,
+  feed, then the tin can into the origin handler, else the inventory). Blocked: Curios mod-slot
+  contents (`blocked(no mod-slot contents surface in this package)`) and vanilla container items
+  such as a shulker box (`blocked(no ITEM_ITEMS handler for vanilla items)` — the pin's
+  `native_hooks/item_container.rs` says "vanilla's items have none"; only bundles are provable
+  here). Proved in game hosted (run 50277909592): a bundle holding 2 canned food feeds the
+  hunger-10 player to 12 for exactly 2,560 FE with the bundle parsing `[tin_can, canned_food x1]`
+  and no loose canned food or tin can in the inventory. `SELFTEST=nestedfeeder` flips the bundle
+  fed assertion (the hosted inverted leg is the generic `SELFTEST=1`, failing at the LV panel
+  `EXIT:1` as before). Ladder: fmt 0, clippy 0, 257 unit tests, package built twice
+  byte-identical (509,045 B, sha256
+  `677e932dae776071d72da46a36bb17afbdd4fda04bcf24fc92445dda5cb203f7`), check/fits 0, e2e `PASS`
+  `EXIT:0`. Red leg kept: the first full attempt on these bytes (run 50274370723) failed at the
+  pre-existing loot-table leg (the canning-machine break recorded no drops) and the identical
+  bytes passed on the retry 50277909592 with the same package sha256 — recorded as a harness
+  flake, no product change between them.
+  Visual: headless (the harness launches --headless only and exports no frame; --offscreen fails this harness's earlier legs on final bytes), no frames, no visual claim
+  CI: backend=groundbox (ROUTE_DECISION backend=groundbox kind=full run=50277909592 runner_label=groundbox-2vcpu-ubuntu-2404); single backend: no other backend tried
+
+- **Slice 46 — the steam chainsaw's burnt-fuel crafting remainder** (`0.1.44`, pin `7ec3f5b`):
+  deviation 43's remainder row. Gate first (`topup-0.1.44/gate.log`): licence/dispatch gates 0/0,
+  registry main head 0.1.43 and no open PR (0.1.44 unused), upstream semantics from
+  `SteamChainsawItem.java:318-337` (`consumeFuel` decrements the stored fuel and reinserts
+  `burnt.getCraftingRemainingItem()` through
+  `ContainerItem.ItemHandler.insertItem(0, …, false, true, true)`), MI 2.5.12's handler
+  (`canInsert || ignoreFilter`; blank-or-same under `ignoreLock`; capacity the remainder's own max
+  stack; the overflow answer ignored), and the pin surfaces re-derived
+  (`Host::item_crafting_remainder` a Metadata read, `item_key`/`max_stack_size`/`item_burn_time`,
+  `ItemStack::new`). Landed: the pure `SteamChainsaw::insert_remainder` and `take_fuel`, the glue
+  `steam_remainder_of` resolving the burnt fuel's remainder and refreshing the cached burn to the
+  remainder's, and the `steamtake <count>` command as the containing-item slot's extract (the GUI
+  click the command replaces). Proved in game hosted (run 50297083771, re-run on the README-carrying bytes as run 50303263289): a fresh saw strips a log on
+  a lava bucket's burn and parses back `fuel minecraft:bucket x1 (burn 0)`, a coal insert over the
+  bucket is refused parsed, `steamtake` empties it, and 2 coal then insert parsed.
+  `SELFTEST=steamremainder` inverts the bucket assertion (the hosted inverted leg failed at it,
+  `EXIT:1`). Ladder: fmt 0, clippy 0, 258 unit tests, package built twice byte-identical
+  (510,502 B, sha256
+  `236aa99b0f826e283f0abfa36f80b1a6e1353b8e681807cd8b8e285cee7a2c41`), check/fits 0, e2e `PASS`
+  `EXIT:0`.
+  Visual: headless (the harness launches --headless only and exports no frame; --offscreen fails this harness's earlier legs on final bytes), no frames, no visual claim
+  CI: backend=groundbox (ROUTE_DECISION backend=groundbox kind=full run=50303263289 runner_label=groundbox-2vcpu-ubuntu-2404); single backend: no other backend tried
+
+- **Slice 57 - the farmer's tilling task** (`0.1.55`, pin `7ec3f5b`): deviation 28's remaining
+  task. Gate first (`topup-0.1.55/gate.log`): licence-gate exit 0 (`MIT status=ported ->
+  dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never
+  an Add`), registry `main` head 0.1.54 with no open `submit/extended_industrialization-*` PR
+  (0.1.55 unused), delivered package 534,132 B sha256 `ba717b54…e98d` (manifest 0.1.54), and the
+  licence-cache jar's census (`TillingFarmerTask`, `FarmerTaskType`, `FarmerComponent`). Upstream
+  `Swedz/Extended-Industrialization` at `f028c60c` (tag `1.16.5-1.21.1`) re-read as source
+  analysis only: `TillingFarmerTask.run` returns early unless the GUI `tilling` toggle is on and
+  `hasWater` (a 50 mB `consumeWater` SIMULATE - it spends no water), then walks `blockMap.tiles()`
+  and for a `BlockTags.DIRT` tile asks vanilla's hoe transform (`getToolModifiedState(fake
+  diamond hoe, HOE_TILL, true)`, air above required) and sets it, ending after
+  `operations.operate()` reaches TILLING's max 1; `FarmerComponent` saves the boolean `tilling`
+  and computes `hasWater` once a tick; TILLING is first in `FarmerTaskType`'s order at interval
+  (1, 1) on both tiers. No Java code was copied.
+  Landed: the pure `farmer_till_result` (the 26.3 hoe transformer's rules -
+  `turns_into_farmland` with air above -> farmland, coarse dirt with air above -> dirt, rooted
+  dirt -> dirt, behind the dirt-tag gate), `FarmerTill`/`FarmerTillCell`,
+  `FarmerTier::tilling_interval`, the `tilling` field on `Farmer` (saved under upstream's
+  `tilling` key; `farmertill <pos> on|off` is its surface), the `till` task before hydrating,
+  `FarmerTick.tilled`, the readout's `tilling on|off` field, and the ports' `tillable_tile`
+  (tag reads through `Host::block_in_tag`) / `set_tile_block`.
+  TDD red (run 50656130930, branch `9eabe65`): fmt `EXIT:0`, unit `EXIT:101` - 280 passed,
+  exactly the new test failed
+  (`the_tilling_task_turns_a_dirt_tile_into_farmland_and_the_hydrating_task_waters_it`, at the
+  `tick.tilled` assertion), the e2e job skipped by the `needs: ladder` gate. (The first red
+  attempt 50655279349 failed fmt only; fixed by hand - no host toolchain.)
+  A first green attempt (run 50658569841, branch `9a64c87`) had the ladder green (281 tests,
+  clippy 0, package 537,323 B `c67e222c…` twice identical) but its new e2e phase failed: the
+  harness filled the disc with sand, a falling block, so the floating disc collapsed before the
+  shape match; the phase now uses netherrack (an explicit `farmer_dirt` tag member that does not
+  fall). Proved in game hosted (run 50662551291, branch `a8ad174`, push-triggered so
+  `SELFTEST_NAME` was the default 1; GitHub-hosted ubuntu-24.04): ladder green (fmt 0, **281
+  unit tests**, clippy 0 warnings), package built twice byte-identical **537,323 B** sha256
+  `c67e222caa83d5326949794e95fed8cce281110786329faf0943ab6c0e48a9e5`, check/fits `EXIT:0`,
+  `SHOT_GATE=PASS frames=9`; in game a formed electric farmer over a netherrack disc with one
+  dirt tile read `tilling off` fresh, `farmertill … on` answered `Farmer tilling set to on.`,
+  and after ten paid ticks it parsed `tilling on, water 450 mB`, `10880/32000 FE` at
+  `process 33/1200` (32,000 - 640 x 33) with its tile `minecraft:farmland[moisture=7]` - the till
+  spent no water and the hydrating task watered the new farmland for exactly 50 mB; the
+  toggle-off twin parsed `tilling off, water 500 mB`, `3200/32000 FE` at `process 35/1200` with
+  its tile `minecraft:dirt`, and the water-less toggle-on twin parsed `tilling on, water 0 mB`,
+  `0/32000 FE` at `process 30/1200` with its tile `minecraft:dirt` (the `hasWater` gate).
+  Default e2e `PASS` + `EXIT:0`; the inverted `SELFTEST=1` leg failed at the LV panel assertion
+  with `EXIT:1` (the generic inversion - a named `SELFTEST=till` dispatch was not available:
+  GitHub's queue backlog was at cap, so dispatch admission refused and the push-triggered run
+  is the evidence). The nine vision frames were read-open and agreed with their parsed scenes
+  (verdict + sha256 in
+  `ports/_shared/evidence/extended_industrialization/shots-50662551291/read-open-verdict.txt`,
+  the PNGs deleted after the verdict).
+
+- **Slice 55 - the farmer's planting mode** (`0.1.53`, pin `7ec3f5b`): deviation 30's second
+  half. Gate first (`topup-0.1.53/gate.log`): licence-gate exit 0 (`MIT status=ported ->
+  dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never
+  an Add`), registry `main` head 0.1.51 with PR #3316 open carrying 0.1.52 (0.1.53 unused),
+  delivered package 528,941 B sha256 `fac874…f7d48` (manifest 0.1.52), and the licence-cache
+  jar's census (`PlantingMode`, `PlantingFarmerTask`, `FarmerBlockMap`, `FarmerTile`,
+  `FarmerComponentPlantableStacks`, `PlantableConfigurableItemStack`, the `farmer_plantable`
+  tag). Upstream `Swedz/Extended-Industrialization` at `f028c60c` (tag `1.16.5-1.21.1`) re-read
+  as source analysis only: `PlantingMode` (AS_NEEDED answers index -1, ALTERNATING_LINES
+  `line % plantables.size()`, QUADRANTS `quadrant % plantables.size()`; only AS_NEEDED drops
+  empty stacks), `PlantingFarmerTask.run` (per tile the mode's index picks the one type,
+  AS_NEEDED tries every type in order, one operation a run), `FarmerBlockMap.fromOffsets`
+  (`line = Math.abs(dirtPos.getX() - minX)` with `minX` from the **template** offsets, the
+  quadrant around the controller's back position), `ElectricFarmerBlockEntity` (default
+  ALTERNATING_LINES, canChoose true), `SteamFarmerBlockEntity` (AS_NEEDED, canChoose false)
+  and `FarmerComponent.readNbt` (the saved `planting_mode` name, an unknown one falling back
+  to the tier default). No Java code was copied.
+  Landed: the pure `PlantingMode` (AsNeeded/AlternatingLines, `word`/`from_word`/`index`),
+  `FarmerTier::default_planting_mode`/`can_choose_planting`, `Farmer::planting_mode` with the
+  mode-aware `plant()` (`FarmerTileCell { pos, line }` through `FarmerPorts::empty_tiles`, the
+  line from the new `farmer_tile_line`), the glue's `empty_tiles` line computation, the saved
+  `planting_mode` name read/written by `farmer_planting`/`store_farmer_planting`, the readout
+  field `planting <mode>` and the `farmerplanting <pos> <as_needed|alternating_lines>` harness
+  command (the steam farmer refused, upstream's `canChoosePlantingMode` false).
+  TDD red (run 50625372866, branch `410d5ab`): fmt `EXIT:0`, unit `EXIT:101` - 275 passed,
+  exactly the three new mode tests failed (`alternating_lines_plants_the_type_its_line_selects`,
+  `as_needed_falls_back_to_the_next_plantable_where_alternating_does_not`,
+  `a_line_type_that_cannot_stand_leaves_its_tile_empty`), the e2e job skipped by the
+  `needs: ladder` gate.
+  Proved in game hosted (run 50628523620, branch `d7e22e6`, dispatched manually with
+  `gh workflow run -f selftest_name=plantingmode`): ladder green (fmt 0, **278 unit tests**,
+  clippy 0 warnings), package built twice byte-identical **532,696 B** sha256
+  `a434b782673cf2d00350d17d48217cb576a3273ecda2c2d7e9eec8fa5c30029d`, check/fits `EXIT:0`,
+  `SHOT_GATE=PASS frames=8`; in game on a formed electric farmer (default readout `planting
+  alternating_lines`) an oak sapling in slot 0 and sugar cane (water beside its soil) in slot 1
+  on two empty tiles in different lines planted `minecraft:oak_sapling` on the even line and
+  `minecraft:sugar_cane` on the odd line with both inputs spent one each; after `farmerplanting
+  … as_needed` the same tiles planted the sapling on both and the cane stayed in its input;
+  with one type the first tile planted on one interval while the second stayed empty; the
+  steam farmer read `planting as_needed` and refused a change. Default e2e `PASS` +
+  `EXIT:0`; the named `SELFTEST=plantingmode` inverted leg failed at `FAIL: SELFTEST: the even
+  line planted its own oak sapling, so the assertion is alive (selftest: must fail)` with
+  `EXIT:1`. The eight vision frames were read-open and agreed with their parsed scenes
+  (verdict + sha256 in
+  `ports/_shared/evidence/extended_industrialization/shots-50628523620/read-open-verdict.txt`,
+  the PNGs deleted after the verdict). Hosted runs fixed by hand from their logs before this
+  green (no host toolchain): 50622216604 and 50623973658 rustfmt-only; 50624864832 a name
+  collision (`farmer_line` already names the info-line formatter - the pure rule is
+  `farmer_tile_line`); 50625919412 one bench assertion after the take stopped removing its
+  entry; 50626540288 the e2e's fill/setblock ran before the teleport, so the chunks were not
+  loaded (`That position is not loaded`) - the tp now comes first.
+
+- **Slice 43 - the travelling saber sweep entity** (`0.1.41`, pin `7ec3f5b`):
+  deviation 42's sweep part. Gate first (`sweep12-0.1.41/gate.log`): the
+  deferred verdict quoted (general entity declaration plus the general
+  spawn present new versus `11cd443`), upstream constants re-derived
+  (`NanoSaberSweepEntity.java:70` velocity 3 a tick, `:140-148` block clip
+  plus expanded-bbox hit rule, `:164-219` 200-tick discard and the
+  nano-sweep source, `ElectricToolItem.java:876-895` spawn point, motion
+  and power, `:911-920` 8192 EU and the 20-tick cooldown), the landed
+  instant cone cited (4.5 blocks, quantum power `Integer.MAX_VALUE`),
+  pin surfaces per part (declaration, spawn with velocity, tick, clip,
+  damage, discard) — every part expressible, with row movement called
+  out unproven. Landed: the `nano_saber_sweep` general entity (Misc,
+  1.5 by 6/16, tracking 4, interval 10, saving) spawns from the saber use
+  branch at the upstream spawn point with the look velocity, and its Part
+  ticks the upstream segment clip (a block hit discards before that
+  segment's hits), expanded-bbox living hits under the
+  `nano_saber_sweep` and `nano_saber_sweep_beheading` damage types
+  (direct the sweep, causing the owner), and the 200-tick discard; the
+  instant cone is removed. Measured pin gap: `teleport_to` does not
+  place general rows at this pin and the engine tick dispatches only, so
+  across two hosted runs the 3-block hit landed and the 10-block target
+  was missed — travel is therefore computed in Part state (origin plus
+  velocity times ticks) and the row stays at its spawn point until
+  discarded, recorded `blocked(EntityRef::teleport_to does not place
+  general rows)` for row movement in deviation 42. Proved hosted
+  (run 49685963913): the 10-block golem fell parsed 100.0 -> 85.0 where
+  the instant 4.5-block form misses (off-axis control stayed 100.0), the
+  wall shot fired for its 81920 FE with the target kept at 100.0 and the
+  same shot landing 100.0 -> 85.0 once the wall was removed, the quantum
+  travelling sweep one-shot its 10-block golem, and the nano shot spent
+  163840 -> 81920 FE with the immediate second use refused by the
+  cooldown. `SELFTEST=sweep` guards the 10-block assert in the harness;
+  the workflow inverted leg failed as required (`EXIT:1`).
+
 - **Slice 12 — the large furnace family** (`0.1.11`, pin `11cd443`): four batching
   multiblock controllers (`extended_industrialization:{large_steam_furnace,large_electric_furnace,large_steam_macerator,large_electric_macerator}`,
   the jar's `EIMachines.java:145-210` — the brief named three; the jar's fourth, the steam
@@ -920,9 +1264,11 @@ the next slice's first candidate (below).
   tank. `pumpingTicks` is saved upstream; so is it here. A level-0 hive is pumped for the full
   100 ticks and gives nothing (`canOperate` asks only for a hive), and pumping ticks are kept
   while unpowered.
-- the **redstone control** upstream wraps the tick (`RedstoneControlComponent`, default ignore)
-  is not ported, as for the panels: the extractor runs whenever powered. Its fluid auto-extract
-  is likewise left to the fluid capability, which is the automation path.
+- the **redstone control** upstream wraps the tick in (`RedstoneControlComponent`, no module by
+  default) is ported since slice 49: a fitted module gates the whole tick by its polarity at the
+  neighbour signal, and the saved module word rides `exRs` (the `extractorrs` command is its
+  harness surface). Its fluid auto-extract is still left to the fluid capability, which is the
+  automation path.
 
 Every input the rule names is carryable at `11cd443` (checked before writing code): the honey
 fluid is this package's own declared tank-only fluid (slice 5); the neighbour test is a block
@@ -1106,8 +1452,9 @@ the tag source at commit `f028c60c` and the jar's blockstates/models/loot/guide 
   (wrapping at 1,200). Tasks then run on their intervals in upstream's order: tilling (off by
   default; its GUI toggle is not ported), hydrating, fertilizing (electric only), harvesting,
   planting. Harvesting: steam 1 operation every 40 ticks, electric unbounded every 5; planting
-  1 operation every 10 (steam) / 5 (electric). The port runs harvesting and planting (deviation
-  28); a crop is harvested only when every non-voidable drop fits the outputs on simulation,
+  1 operation every 10 (steam) / 5 (electric); hydrating 1 operation every tick. The port runs
+  hydrating, harvesting and planting (deviation 28); a crop is harvested only when every
+  non-voidable drop fits the outputs on simulation,
   voidable drops (the jar's `farmer_voidable` tag) are discarded when they do not fit.
 - **harvestables ported**: the tall crops of the jar's `farmer_simple_tall_crop_size` data map
   (cactus, sugar cane; a column taller than one block, capped at the map's scan height), drops
@@ -1123,6 +1470,15 @@ the tag source at commit `f028c60c` and the jar's blockstates/models/loot/guide 
   buffer on electric) — deviation 27. The casing blocks are this package's own
   (`extended_industrialization:bronze_plated_bricks` etc.) for slice 3's steam-fluid reason:
   a package may only own its namespace, and upstream's casings are MI's.
+- **redstone control (slice 51, `0.1.49`)**: upstream's `ElectricFarmerBlockEntity` registers a
+  `RedstoneControlComponent` (default ignore) and overrides `isEnabled()` with
+  `redstoneControl.doAllowNormalOperation(this)`, so a fitted module gates the whole paid tick
+  by its polarity at the live neighbour signal (no module always allows, a low-signal module
+  only with no signal, a high one only with one). The saved module word rides `fmRs`,
+  `farmerrs <pos> <mode>` is its harness surface and the electric info line prints
+  `redstone <mode> signal <high|low> allowed <yes|no>` (MI's module item is not carried). The
+  steam twin has no module upstream (`FarmerBlockEntity.isEnabled()` is true); its
+  enchantment module and upgrades remain not ported.
 
 Every input is carryable at `11cd443` (checked before writing code): the shape is a pure
 runtime rule over block reads (the level's block ids), crops are read by id and `age`
@@ -1130,8 +1486,8 @@ property, drops roll through `level.block_drops`, harvested blocks leave with
 `level.set_block(air)` and planted ones go in with `level.set_block` of the item's block
 state, and the tanks/slots/buffer are slices 1–10's declarations on the controller block. No
 `blocked(<symbol>)` was needed; the hatch blocks, the GUI shape/task selection, tilling,
-hydrating, fertilizing, trees and growing plants are recorded deviations below, not absent
-pin surfaces.
+fertilizing, trees and growing plants are recorded deviations below, not absent pin
+surfaces (hydrating left that list in slice 52, above).
 
 ## What slice 12 is (the large furnace family)
 
@@ -2385,7 +2741,7 @@ creative tab is the entry point.
 | canning machine, generated canned-food recipes (every food) | **tested** (slice 23, `0.1.22`) — the 44 vanilla foods and the mulch, regenerated by `tools/gen_canning_recipes.py`; in game 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE with both inputs consumed and a glass-bottle wrong-container control inert (`SELFTEST=canned` inverts, `EXIT:1`); the table, counts and remainders are unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_canned_food_run_takes_the_tin_cans_and_the_food`). **Runtime-resolved at 0.1.31** (slice 32, mojangtables gate): the rows derive per input from the food component and remainder at run time (unit-tested `the_canned_candidate_rules_follow_upstreams_generator`, `a_canned_food_run_takes_the_tin_cans_and_the_food` over the candidate the glue derives); the in-game leg parses the same 2,000 FE / 2 canned food outcome. Blacklisted upstream (`canned_food`, `ominous_bottle`) generate no row; the crystallized-honey row is **tested** (slice 28, `0.1.27`) — see the next row |
 | crystallized honey item + its canned row (`EIItems.java:102`: plain food, nutrition 3, no remainder) | **tested** (slice 28, `0.1.27` at `11cd443`) — gated first (`crystallizedhoney-0.1.27/gate.log`); registered as an apple-template content item with `minecraft:food` nutrition 3 / saturation 1.8 and the fast consumable, jar generated model/texture/lang and creative tab entry. In game on the electric canning machine: the glass-bottle wrong-container control is inert parsed (slots and 2,000 FE unchanged, `active none`), then 2 tin cans + 1 crystallized honey are taken at the run start and fill to 2 canned food in slot 2 with both inputs consumed parsed and exactly 2,000 FE spent; the slot accepts prove registration (an unknown id fails `item replace`). `SELFTEST=crystallizedhoney` inverts (`EXIT:1`). Unit-tested (`the_table_holds_the_generated_canned_food_rows`, `a_crystallized_honey_run_takes_two_tin_cans_and_the_honey` incl. its wrong-container half). Its MI production routes (blast furnace honey -> 3; macerator -> 3 sugar) are **not carried** (minimal subset; no MI blast/macerator surface in this package) |
 | canning machine, generated bucket recipes (every bucket) | **tested** for the carried pairs — the vanilla water/lava pairs (slice 23, unit-tested) the EI honey pair (slice 25: in game 1 empty bucket + parsed 1,000 mB of honey fills to `extended_industrialization:honey_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a blazing-essence wrong-fluid control inert (a manure control until slice 27 paired manure; `SELFTEST=bucket` inverts, `EXIT:1`; unit `a_honey_bucket_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_vanilla_bucket_rows`) and the EI distilled water pair (slice 26: in game 1 empty bucket + parsed 1,000 mB of distilled water fills to `extended_industrialization:distilled_water_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a blazing-essence wrong-fluid control inert; `SELFTEST=bucketfluids` inverts, `EXIT:1`; unit `a_distilled_water_bucket_run_takes_1000_mb_and_the_bucket`) and the EI manure pair (slice 27: in game 1 empty bucket + parsed 1,000 mB of manure fills to `extended_industrialization:manure_bucket` (1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and 1,000 mB in tank 1, with a 999 mB insufficient-amount control inert parsed; `SELFTEST=manureacids` inverts, `EXIT:1`; unit `a_manure_bucket_run_takes_1000_mb_and_the_bucket`). The composted-manure and four acid/fertilizer pairs are carried on the identical generated shape (unit rows in `the_table_holds_the_generated_vanilla_bucket_rows`; their in-world pour/pickup rides the pin's world-fluid buckets, not re-proved). The steam and blazing essence pairs are `blocked(WorldFluid.gas)` (no gas form; deviation 44) |
-| canning machine, **steel (steam) tier** (the jar's `EIMachines.java:254` `.steel()` machine over the shared recipe table) | **tested** (slice 24, `0.1.23`) — the steam slot reads 4,000 mB; the steam-less control runs nothing (parsed steam 0 unchanged, glass bottle and 350 mB of water untouched, `active none`); with exactly 200 mB of steam filled the filling run spends all 200 mB (parsed 200 -> 0) for one water bottle in output slot 2 with the bottle and water consumed (`SELFTEST=steelcanning` inverts, `EXIT:1`); the tier numbers and both runs are unit-tested (`the_steel_canning_tier_is_the_jars_steel_numbers`, `a_steamless_steel_canning_machine_runs_nothing`, `the_steel_canning_machine_fills_a_water_bottle_paying_200_mb_of_steam`, `the_steel_canning_machine_declares_its_tanks`) |
+| canning machine, **steel (steam) tier** (the jar's `EIMachines.java:254` `.steel()` machine over the shared recipe table) | **tested** (slice 24, `0.1.23`) — the steam slot reads 4,000 mB; the steam-less control runs nothing (parsed steam 0 unchanged, glass bottle and 350 mB of water untouched, `active none`); with exactly 200 mB of steam filled the filling run spends all 200 mB (parsed 200 -> 0) for one water bottle in output slot 2 with the bottle and water consumed (`SELFTEST=steelcanning` inverts, `EXIT:1`); the tier numbers and both runs are unit-tested (`the_steel_canning_tier_is_the_jars_steel_numbers`, `a_steamless_steel_canning_machine_runs_nothing`, `the_steel_canning_machine_fills_a_water_bottle_paying_200_mb_of_steam`, `the_steel_canning_machine_declares_its_tanks`) The generated **bucket** row runs on the steel tier too (no bump, `0.1.45` at `7ec3f5b`, 2026-12-19): in game 1,000 mB of honey + 1 empty bucket filled `extended_industrialization:honey_bucket x1` for exactly 200 mB of steam (parsed 200 -> 0, honey 1,000 -> 0, bucket consumed) while the steam-less control stayed inert (`active none`, steam 0, honey and bucket unchanged); the named `SELFTEST=steelbucket` inverted leg failed at the fill assertion (`(selftest: must fail)`, `EXIT:1`) The **emptying** row's in-game proof (no bump, `0.1.45` at `7ec3f5b`, 2026-12-19): the steam-less control kept the honey bucket and left the output tank empty (`active none`, steam 0), then with exactly 200 mB of steam the machine gave `minecraft:bucket x1` into output slot 2 and `out: 1000 mB of extended_industrialization:honey` (steam parsed 200 -> 0, out 0 -> 1,000, the honey bucket consumed); the named `SELFTEST=steelbucketempty` inverted leg failed at the emptied-tank assertion (`EXIT:1`) |
 | the canning machine block | **tested** — placed, read back; the break drops one of its own item (loot); an unmodded game answers `Unknown block type` |
 | the machine's four slots | **tested** — `/item replace block … container.N` fills slot 0 and 1 and clears slot 2; the info line reads every slot back |
 | the machine's two tanks | **tested** — the fluid control inserts through the capability (1000 mB read back), and the two runs move 350 mB out of tank 0 and 350 mB into tank 1 |
@@ -2408,12 +2764,14 @@ creative tab is the entry point.
 | **a boiler's state across a relaunch** | **tested** — steam 812 mB, water 3,929 mB and 50% calcification are identical before and after save + quit + relaunch |
 | **distilled water in a boiler** | **tested** (slice 4) — a fresh bronze boiler filled with 4,000 mB of distilled water makes steam at 4 mB/t and reads `calcification 0%` after 40 ticks. The curve moves 1% per 2,160 ticks, so both boilers are then set just below the 50.5% rounding edge: after 60 ticks the plain-water boiler reads 51% and the distilled one stays 50% (its ticks never count). The rule stays unit-tested (`distilled_water_does_not_calcify_the_boiler`) |
 | **the boilers' three recipes** (bronze craft, steel craft, steel upgrade) | **not carried** — they name `modern_industrialization:fire_clay_bricks`, `bronze_boiler`, `steel_boiler`, `steel_upgrade`, `c:plates/silver` and `c:glass_blocks`, none of which this campaign's MI port registers; the creative tab is the entry point, as for slices 1–2 |
-| **the solar panel's auto-output and redstone control** | **not ported** — upstream pushes FE to neighbours (`EnergyHelper.autoOutput`) and reads a redstone control component; this slice publishes the extract capability instead (the automation path) and runs regardless of a signal (upstream's default is ignore) |
+| **the solar panel's auto-output and redstone control** | **tested** (slice 48, `0.1.46`) — in game the LV panel pushed exactly its 320 FE/t into its north neighbour across 37 ticks (11,840 FE parsed, no drain command); a low-signal module with a redstone block beside it read `redstone low signal high allowed no`, froze the machine (23,680 -> 23,680) and the cell's wear, and resumed at 320 FE/t when the block left (+9,280 across 29 ticks); a covered sky froze both (0 -> 0); an MV panel holding 128,000 FE pushed nothing into an LV neighbour; unit-tested (`a_panel_auto_output_moves_only_what_fits`, `the_panel_config_round_trips_its_saved_words`) |
 | bending machine, alloy smelter (data recipes) | **not ported (gate re-derived, bendingalloy slice, pin `11cd443`)** — all 37 jar material rows (22 bending at 2 EU x 50/100/200/400 by hardness, 15 alloy at 4 EU x 200/1800) are `blocked(<item>)`: every bending output is a `modern_industrialization:<material>_curved_plate`/`_ring` over unregistered `c:plates/*`/`c:rods/*` inputs, every alloy output a `modern_industrialization:<alloy>_ingot` (brass `create:brass_ingot`) over unregistered dust/ingot/nugget/storage-block tags, and the one EI output (silver curved plate) is `blocked(c:plates/silver)`. The five machine blocks (bronze/steel/electric bending, steel/electric alloy smelter) are surface-expressible but `blocked(no carryable row over registered materials)` — see deviation 34 |
 | **the electric honey extractor** (the block) | **tested** (slice 6, `0.1.5` at `11cd443`) — placed facing east beside a `minecraft:beehive[honey_level=3]`; the readout sees `hive 3`; breaking it with a stone pickaxe drops its own item (26.3 loot, `drops:{…electric_honey_extractor:1}`), and an unmodded game answers `Unknown block` for it |
 | **the extractor's generated rule** (100 ticks × 4 EU → one level → 400 mB) | **tested** (slice 6) — with exactly 4,000 FE in the buffer the run ends at `honey 400/32000 mB`, `0/32000 FE`, the hive block itself reading `honey_level=2`; the 400 mB then leaves tank 0 through the fluid capability (`Extracted 400 mB of extended_industrialization:honey from tank 0.`). Unit-tested (`the_extractor_pumps_100_ticks_then_takes_one_honey_level`, `the_extractor_spends_nothing_without_a_hive_in_front`, `the_extractor_pumps_a_dry_hive_but_takes_nothing_from_it`, `a_full_tank_keeps_the_honey_level`, `the_extractor_holds_its_pumping_ticks_while_unpowered`, `the_hive_sits_in_the_facing_direction_only`) |
 | **the extractor's hive-less control** | **tested** — a fully powered extractor facing plain stone reads `hive none`, banks 0 pumping ticks, holds 32,000 FE and harvests 0 mB after 40 ticks |
 | **the extractor's tank and buffer** | **tested** — the tank is declared output-only (32,000 mB; `the_extractors_tank_is_32_buckets_of_honey_and_only_gives`), the buffer insert-only at 32,000 FE; `energy 4000` sets it through the command and the harvest spends exactly that |
+| **the extractor's redstone control** (the `RedstoneControlComponent` wrapping its tick) | **tested** (slice 49, `0.1.47` at `7ec3f5b`) — in game a low-signal module fitted by `extractorrs` with a redstone block beside the extractor read `redstone low signal high allowed no`, and 120 ticks banked `pumping 0/100`, held `4000/32000 FE` and took no honey level (the hive block still `honey_level=3`, tank `0/32000 mB`); when the block left the pump resumed to its harvest (`honey 400/32000 mB`, `0/32000 FE`, hive `honey_level=2`, `redstone low signal low allowed yes`); a no-module twin beside the same block read `redstone none signal high allowed yes` and harvested 400 mB (the differential). Unit-tested (`the_extractor_redstone_module_gates_its_pump`); the saved word round-trips `exRs` through the readout and the `extractorrs` command |
+| **the extractor's fluid auto-extract** (`MIInventory.autoExtractFluids`: the output tank into the neighbour on the output face every tick, outside the redstone gate) | **tested** (slice 53, `0.1.51` at `7ec3f5b`) — in game a powered extractor facing a level-3 hive with a canning machine on its north output face read `output north` after `extractorout` and its harvested 400 mB left with no drain command: the extractor parsed `honey 0/32000 mB` (hive `honey_level=2`) and the neighbour `in: 400 mB of extended_industrialization:honey`, while a same-harvest extractor with no neighbour parsed `honey 400/32000 mB` (the differential). Unit-tested (`the_auto_extract_moves_exactly_what_the_neighbour_takes`, `the_tank_keeps_its_fluid_until_the_push_empties_it`); the saved word round-trips `exOut` through the readout and the `extractorout` command |
 | **the steel honey extractor** (the block) | **tested** (slice 7, `0.1.6` at `11cd443`) — placed facing east; the steam-less control at `-4,100,2` faces a `minecraft:beehive[honey_level=3]`; breaking the harvest machine with a stone pickaxe drops its own item (26.3 loot, `drops:{…steel_honey_extractor:1}`, 35 ticks), and an unmodded game answers `Unknown block type` for it |
 | **the steel extractor's generated rule** (100 ticks × 2 mB steam → one level → 200 mB) | **tested** (slice 7) — with exactly 200 mB of steam in tank 0 the run ends at `steam 0/16000 mB`, `honey 200/16000 mB`, the hive block itself reading `honey_level=2` (parsed delta 200 → 0 mB); the honey leaves tank 1 through the fluid capability (`Extracted 200 mB of extended_industrialization:honey from tank 1.`). Unit-tested (`the_steel_extractor_pumps_100_ticks_then_takes_one_honey_level`, `the_steel_extractor_spends_nothing_without_steam`, `the_steel_extractor_spends_nothing_without_a_hive_in_front`, `the_steel_extractor_pumps_a_dry_hive_but_takes_nothing_from_it`, `a_full_honey_tank_keeps_the_honey_level`, `the_steel_extractor_uses_the_jars_numbers`) |
 | **the steel extractor's steam-less control** | **tested** — facing a level-3 hive with no steam it reads `steam 0/16000 mB`, `pumping 0/100`, `hive 3` after 40 ticks, harvests 0 mB and the hive block still reads `honey_level=3`; `fluid … water` on it is refused ("holds … steam only") |
@@ -2427,12 +2785,21 @@ creative tab is the entry point.
 | **the waste collectors' generated rule** (300 paid ticks with an animal over the machine → multiplier × 500 mB of manure) | **tested** (slice 10, `0.1.9` at `11cd443`) — all three tiers in game: electric spends exactly 12,000 FE for 2,000 mB, steel exactly 600 mB of steam for 1,000 mB (parsed 600 → 0), bronze exactly 300 mB of steam for 500 mB; each tier's manure leaves through the fluid capability (`Extracted … from tank 0/1`). Unit-tested (`the_waste_tiers_are_the_jars_three_with_their_numbers`, `the_waste_area_is_the_column_above_the_machine`, `the_electric_waste_collector_pumps_300_ticks_then_gives_2000_mb`, `the_steel_waste_collector_pumps_300_ticks_paying_steam`, `the_bronze_waste_collector_pays_1_mb_a_tick_for_500_mb`, `the_waste_harvest_is_capped_by_the_tank_room`) |
 | **the waste collectors' source-less / steam-less controls** | **tested** (slice 10) — a powered electric collector with no animal over it holds 12,000 FE, banks 0 pumping ticks and harvests 0 mB after 40 ticks; a steam-less steel collector with a cow over it reads `steam 0/16000`, `pumping 0/300`, `animals 1` and harvests nothing. Unit-tested (`the_electric_waste_collector_spends_nothing_without_an_animal`, `the_electric_waste_collector_harvests_nothing_without_fe`, `the_steam_waste_collectors_spend_nothing_without_steam_or_an_animal`) |
 | **the waste collector blocks (bronze/steel/electric)** | **tested** (slice 10) — all three placed and read back; each breaks into its own item (26.3 loot, 35 ticks), and an unmodded game answers `Unknown block type` for all three. Tank sizes read 8,000 / 16,000 / 32,000 mB (unit-tested `the_waste_collectors_declare_their_tanks`) |
+| **the electric waste collector's redstone control** (the `RedstoneControlComponent` wrapping its tick) | **tested** (slice 50, `0.1.48` at `7ec3f5b`) — in game a low-signal module fitted by `wastecollectorrs` with a redstone block beside a powered collector and a cow over it read `redstone low signal high allowed no` and 320 ticks banked `pumping 0/300`, kept 12,000 FE and harvested no manure (`manure 0/32000 mB`, `animals 1`); when the block left the pump resumed and 300 paid ticks gave `manure 2000/32000 mB` with `0/32000 FE`; a no-module twin beside the same block read `redstone none signal high allowed yes` and harvested 2,000 mB for exactly 12,000 FE (the differential); the unpowered control stayed inert. Unit-tested (`the_waste_collector_redstone_module_gates_its_pump`) |
+| **the waste collectors' fluid auto-extract** (`MIInventory.autoExtractFluids`: the manure tank into the neighbour on the output face every tick) | **tested** (slice 53, `0.1.51` at `7ec3f5b`) — in game the electric collector with a cow over it read `output north` after `wastecollectorout` and its harvested 2,000 mB of manure left with no drain command: the collector parsed `manure 0/32000 mB` and the neighbour `in: 2000 mB of extended_industrialization:manure`, while a no-neighbour twin parsed `manure 2000/32000 mB` (the differential). The steel twin's 1,000 mB harvest also left its tank (it entered the steel brewery standing on the old default north face, which is why that phase now points the collector south first). Unit-tested as the extractor's two rules |
 | the waste collectors' own craft/assembler/packer/unpacker recipes | **not carried** — they name MI components (`fluid_pipes`, `copper_rotor`, `bronze_machine_casing`, `pump`, `tin_rotor`, `basic_machine_hull`, `tin_cable`, `steel_upgrade`), none of which this campaign's MI port registers; the creative tab is the entry point |
-| **the farmers' shape** (`FarmerShapeMatcher` / `ShapeWrapper`: base layers, pipe layers, dirt disc; steam sizes 0–1, electric 0–3) | **tested** (slice 11, `0.1.10` at `11cd443`) — the pure rule generates every size (26 base + 9·(size+1) pipe blocks; discs of 52/128/212/340 tiles) and matches a built shape block-for-block; in game both tiers' smallest shapes form (controller readout `formed yes`) facing south, and the steam farmer missing its centre pipe block reads `formed no`. Unit-tested (`the_farmer_shapes_are_the_jars_tower_over_a_dirt_disc`, `the_farmer_template_rotates_as_mi_s_shape_matcher_does`, `a_complete_farmer_shape_matches_and_a_wrong_block_breaks_it`). Hatch blocks in the pipe layer are **not ported** (deviation 27) |
-| **the farmers' harvesting cycle** (tall crops of the jar's data map; bush crops at max age) | **tested** (slice 11) — in game a two-high sugar cane column is harvested for 2 sugar cane in slot 2 with the store spent to 0 (electric 3,200 FE parsed, steam 1,280 mB parsed), the column gone (`minecraft:air` read back) and the product taken out through the container capability; unit-tested (`the_steam_farmer_spends_1280_mb_of_steam_to_harvest_one_cactus_column`, `the_electric_farmer_spends_320_eu_in_5_ticks_and_harvests_every_column`, `the_harvestable_kinds_are_the_jars_data_map_and_the_bush_crops`, `a_farmer_with_full_outputs_harvests_nothing_but_still_spends`, `a_voidable_drop_is_discarded_when_the_outputs_are_full`). Trees and growing plants are **not ported** (deviation 29) |
-| **the farmers' planting** (`farmer_plantable` block items onto empty disc tiles) | **tested** (slice 11) — in game the electric farmer plants an oak sapling from its input slot onto its first empty tile for another 320 EU (`minecraft:oak_sapling` read back at the tile, the input spent); unit-tested (`the_farmer_plants_on_its_planting_interval_from_its_inputs`). Non-block-item plantables (seeds and crops carried as items) are **not ported** (deviation 30) |
+| **the farmers' shape** (`FarmerShapeMatcher` / `ShapeWrapper`: base layers, pipe layers, dirt disc; steam sizes 0–1, electric 0–3) | **tested** (slice 11, `0.1.10` at `11cd443`) — the pure rule generates every size (26 base + 9·(size+1) pipe blocks; discs of 52/128/212/340 tiles) and matches a built shape block-for-block; in game both tiers' smallest shapes form (controller readout `formed yes, shape 0`) facing south, and the steam farmer missing its centre pipe block reads `formed no`. **The larger shapes tested** (slice 62, `0.1.60` at `7ec3f5b`): the matched index is read off the built tower (the smallest template that completes, as the processing array reads its active shape) instead of a GUI selection, so in game the size-1 electric tower reads `formed yes, shape 1` and plants its sapling on the disc tile at template `(5, -1, 3)` (x² + z² = 29, beyond the size-0 radius 20 and inside size 1's 42) while the size-0 twin's same offset stays `minecraft:air` and the twin plants only inside its own disc. Unit-tested (`the_farmer_shapes_are_the_jars_tower_over_a_dirt_disc`, `the_farmer_template_rotates_as_mi_s_shape_matcher_does`, `a_complete_farmer_shape_matches_and_a_wrong_block_breaks_it`, `a_larger_farmer_shape_is_matched_by_its_tower_and_works_tiles_beyond_the_smallest_disc`). **The steam tier's larger shape tested in game** (slice 63, evidence-only at `0.1.60`): the steam size-1 tower (five layers: base, base, pipe, pipe, base) reads `formed yes, shape 1` and plants its sugar cane on the far tile at template `(5, -1, 3)` (x² + z² = 34, beyond size 0's 20 and inside size 1's 42; the slice-62 sentence's 29 is a mislabel, its membership conclusion unchanged) with slot 0 spent, while the size-0 steam twin reads `shape 0`, plants only its inside tile and the same offset stays `minecraft:air`; `SELFTEST=shapes2` inverts the far-tile assertion (`EXIT:1`). Hatch blocks in the pipe layer are **not ported** (deviation 27) |
+| **the farmers' harvesting cycle** (tall crops of the jar's data map; bush crops at max age) | **tested** (slice 11) — in game a two-high sugar cane column is harvested for 2 sugar cane in slot 2 with the store spent to 0 (electric 3,200 FE parsed, steam 1,280 mB parsed), the column gone (`minecraft:air` read back) and the product taken out through the container capability; unit-tested (`the_steam_farmer_spends_1280_mb_of_steam_to_harvest_one_cactus_column`, `the_electric_farmer_spends_320_eu_in_5_ticks_and_harvests_every_column`, `the_harvestable_kinds_are_the_jars_data_map_and_the_bush_crops`, `a_farmer_with_full_outputs_harvests_nothing_but_still_spends`, `a_voidable_drop_is_discarded_when_the_outputs_are_full`). **Growing plants tested** (slice 58, `0.1.56` at `7ec3f5b`): in game a formed electric farmer over a water-covered disc took a two-block kelp column whole - both blocks read back `minecraft:water` (the fluid's block, not air) and slot 2 parsed `minecraft:kelp x2` (one drop per block) for `32000 - 640` per process tick - while a one-block kelp control stayed `minecraft:kelp` and an unpowered farmer harvested nothing; unit-tested (`the_growing_plant_family_is_the_upward_growing_plants`, `a_growing_plant_column_is_harvested_top_down_only_when_two_or_more`). **Trees tested** (slice 59, `0.1.57` at `7ec3f5b`): in game a formed electric farmer over a dirt disc took two trees whole - a sapling tile under a three-log trunk and a grown four-log trunk with a five-leaf canopy at the cell - reading both origin cells and the canopy back as `minecraft:air` while a one-log control stayed `minecraft:oak_sapling`/`minecraft:oak_log`; the drops were slot 2 `minecraft:oak_log x7` (3 + 4, one loot roll per block) and slot 3 `minecraft:oak_sapling x1`, an unpowered farmer harvested nothing, and the logs left through the container capability; unit-tested (`the_tree_family_is_a_sapling_or_a_log`, `a_tree_is_a_two_log_trunk_and_its_reachable_canopy_taken_top_down`, `the_tree_canopy_gather_is_capped`) |
+| **the farmers' planting** (`farmer_plantable` entries onto empty disc tiles, the item's block planted) | **tested** (slice 11 block items; the seed family slice 60, `0.1.58` at `7ec3f5b`) - in game the electric farmer plants an oak sapling from its input slot onto its first empty tile for another 320 EU (`minecraft:oak_sapling` read back at the tile, the input spent); the seed half: vanilla wheat placed on a farmland disc tile stands and the soil stays farmland (the control), two dirt tiles refuse `minecraft:wheat_seeds` with both seeds kept (the differential), then the same tile as farmland plants `minecraft:wheat` at `age=0` and exactly one of two seeds leaves the input. Unit-tested (`the_farmer_plants_on_its_planting_interval_from_its_inputs`, `a_seed_plants_its_crop_block_on_crop_sustaining_soil`). **The remaining tag members tested** (slice 61, `0.1.59` at `7ec3f5b`): on a fresh formed electric farmer with one carved disc cell, netherrack refused sweet berries and azalea (the cell stayed air, both inputs kept), poplar and azalea planted on dirt and spent one each, kelp planted in a water cell over dirt and was refused in an air cell, and sweet berries planted `minecraft:sweet_berry_bush` on dirt and spent one of two. Unit-tested (`the_remaining_tag_plantables_follow_their_own_sustain_rules`). `#c:seeds`/`#c:crops` members with no 26.3 provider stay **not ported** (deviation 30) |
+| **the farmers' planting mode** (`PlantingMode`: `ALTERNATING_LINES` is the electric default, `AS_NEEDED` the steam default and the only steam mode, `QUADRANTS` selectable on the electric twin; a tile's line is `|world x - the template disc's minimum x|` and its quadrant is `FarmerBlockMap.quadrant` around the block behind the controller) | **tested** (slice 55, `0.1.53` at `7ec3f5b`) — in game on a formed electric farmer (readout default `planting alternating_lines`) with an oak sapling in slot 0 and sugar cane (water beside its soil) in slot 1, two empty tiles in different lines planted the even line's sapling and the odd line's cane with both inputs spent one each; after `farmerplanting … as_needed` the same two tiles planted the sapling on both and the cane stayed in its input (the first-suitable order), and with one type the first tile planted on one interval while the second stayed empty. The steam farmer reads `planting as_needed` and refuses a change. **`QUADRANTS` tested** (slice 56, `0.1.54` at `7ec3f5b`): two tiles in the same line but quadrants 2 and 3 both planted the birch sapling under alternating_lines (the line's type, the differential) and, after `farmerplanting … quadrants` (readout `planting quadrants`), the quadrant-2 tile planted the oak sapling and the quadrant-3 tile the birch sapling. Unit-tested (`the_planting_modes_default_per_tier_and_parse_their_words`, `alternating_lines_plants_the_type_its_line_selects`, `as_needed_tries_every_plantable_on_each_tile`, `a_line_type_that_cannot_stand_leaves_its_tile_empty`, `farmer_lines_are_columns_from_the_discs_left_edge`, `quadrants_plant_the_type_their_quadrant_selects`). The GUI mode selector stays not ported (deviation 30) |
 | **the farmers' mis-shaped / unpowered controls** | **tested** (slice 11) — in game the steam farmer missing one pipe block spends no steam, banks no process ticks and harvests nothing over 45 ticks with 1,280 mB in its tank, then forms and harvests once completed; unit-tested (`an_unformed_or_unpowered_farmer_spends_nothing_and_advances_nothing`) |
-| the farmers' tilling, hydrating and fertilizing tasks, GUI shape/task/planting-mode selection, redstone control, enchantment module, upgrades, auto-extract | **not ported** — deviations 27–28 (tilling defaults off upstream; the toggles are GUI-only) |
+| **the electric farmer's redstone control** (`ElectricFarmerBlockEntity`'s `RedstoneControlComponent` wrapping its tick) | **tested** (slice 51, `0.1.49` at `7ec3f5b`) — in game two fresh farmers stood far from every machine: the low-signal module fitted by `farmerrs` beside a redstone block read `redstone low signal high allowed no`, and 40 ticks banked `process 0/1200`, kept `3200/32000 FE` and harvested nothing (the sugar cane column still standing, slot 2 empty); when the block left the 5-tick interval harvested 2 sugar cane for exactly 320 EU (`3200/32000 FE` → `0/32000 FE`, `process 5/1200`); a no-module twin beside the same block read `redstone none signal high allowed yes` and harvested for exactly 320 EU (the differential). Unit-tested (`the_farmer_redstone_module_gates_its_tick`); the saved word round-trips `fmRs` through the readout and the `farmerrs` command |
+| **the farmers' hydrating task** (`HydratingFarmerTask`: a farmland tile below moisture 7 is set to 7, paying 50 mB of water a tile out of the water input, on the every-tick interval, one operation a run) | **tested** (slice 52, `0.1.50` at `7ec3f5b`) — in game a formed electric farmer with a farmland disc tile at moisture 0 and 500 mB of water read the tile back at `moisture=7` after a paid tick, its info line parsed `water 450 mB of minecraft:water` and its FE parsed `32000 - 640` per process tick (64 EU a paid tick); a water-less twin beside it paid the same ticks and left its farmland at `moisture=0` (the differential). Unit-tested (`the_hydrating_task_waters_a_dry_farmland_tile_for_50_mb`); the named `SELFTEST=hydrate` inverted leg failed at the watered assertion (`EXIT:1`) |
+| **the farmers' fertilizing task** (`FertilizingFarmerTask`: a potency fluid scanned out of the fluid inputs, one charge, a grow on its tick rate, bone meal then bounded random ticks on one growing crop) | **tested** (slice 54, `0.1.52` at `7ec3f5b`) — in game a formed electric farmer with a wheat tile at age 0 and 500 mB of npk fertilizer in its second tank grew the tile to `age=3` on its tenth paid tick (parsed `fertilizer 470 mB` = 500 - 30, `process 10/1200`, FE 6,400 -> 0), while a fertilizer-less twin paid the same 10 ticks and left `age=0` (the differential). Unit-tested (`the_farmer_fertilizer_potencies_are_the_jars_data_map`, `the_fertilizing_task_charges_one_potency_and_grows_on_its_rate`) |
+| **the electric farmer's enchantment module** (`EnchantmentModuleComponent`: the looting module at the LV fallback, level 1 for 32 EU a tick; the harvest tool it enchants and the per-stack looting bonus) | **tested** (slice 54) for the looting module — in game `farmerenchant` fitted it (readout `enchant extended_industrialization:looting_module level 1 +32 EU`), one paid tick cost exactly 96 EU (960 FE) where the plain twin spent 64 (640), and eight two-block sugar cane harvests gave `2 3 4 3 3 3 3 3` (24 drops) while the module-less twin gave exactly 2 a column (`2 2 2 2 2 2 2 2`, 16). Unit-tested (`the_farmer_module_surcharges_the_tick_and_raises_the_harvest_drops`). The **silk touch module** (the jar tag's other member) is `blocked(extended_industrialization:silk_touch_module not registered in this package)` |
+| **the farmers' tilling task** (`TillingFarmerTask`: first in the task order, only with its saved `tilling` toggle on and 50 mB of water present (a simulate check — it spends no water), the first dirt-tag tile a diamond hoe would change is set to the hoe's 26.3 result, one operation a run) | **tested** (slice 57, `0.1.55` at `7ec3f5b`) — in game a formed electric farmer over a sand disc with one dirt tile, toggled by `farmertill … on` (readout `tilling on`) and fed 500 mB of water, read its tile as `minecraft:farmland[moisture=7]` with `water 450 mB` (the till spent nothing; the hydrating task watered the new farmland for its 50 mB) and FE `32000 - 640` per process tick; a toggle-off twin kept its dirt tile and its 500 mB, and a water-less toggle-on twin kept its dirt tile (the `hasWater` gate). Unit-tested (`the_tilling_task_turns_a_dirt_tile_into_farmland_and_the_hydrating_task_waters_it`, `farmer_till_follows_the_26_3_hoe_rules`); the named `SELFTEST=till` inverted leg failed at the farmland assertion (`EXIT:1`). The trample/moisture-loss listeners the toggle also turns on upstream are carried since slice 64 (`0.1.61`, the row below). |
+| **the farmers' trample and moisture listeners** (`FarmerComponent`'s `FarmlandTrampleEvent` cancellation and `FarmlandLoseMoistureEvent` handler: both act only with the saved tilling toggle on and the position on the farmer's disc; the moisture loss cancels only while 50 mB of water is available and pays it) | **tested** (slice 64, `0.1.61` at `7ec3f5b`) - in game three formed electric farmers over netherrack discs with one farmland tile each: a two-block fall onto A's tile (tilling on, 4,000 mB) left it `minecraft:farmland[moisture=7]` while B (tilling off) was trampled to `minecraft:dirt` (the differential); after a random-tick drying window A still read `farmland[moisture=7]` with its water down 4,000 -> 3,350 in whole 50 mB steps while C (tilling on, no water) read `minecraft:dirt` (the second differential); a forced `setblock ... moisture=0` was restored by A for exactly 50 mB (3,350 -> 3,300) while C kept no water and its tile `moisture=0`. Unit-tested (`a_disc_cancels_trample_only_with_tilling_on`, `a_moisture_loss_queues_water_only_when_the_disc_can_pay`, `a_stale_disc_is_dropped_after_its_ttl`, `a_queued_debit_waits_for_water_and_survives_a_refresh`). Two pin-forced shapes (deviation 28): the listeners see the disc through the `DiscCache` the farmer's tick publishes, and the moisture spend is a one-tick deferral |
+| the farmers' GUI shape/task selection, upgrades, auto-extract | **not ported** — deviations 27–30 (the toggles are GUI-only; the planting-mode *rule* is carried since slice 55 with `farmerplanting` as its surface, but the GUI selector is not) |
 | **the farmer blocks (steam/electric) and the four casing blocks** | **tested** (slice 11) — both controllers placed, formed and broken into their own items (26.3 loot); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for both farmers |
 | the farmers' own craft/assembler recipes | **not carried** — they name MI components (`robot_arm`, `steel_machine_casing`, `large_motor`, `large_pump`, `analog_circuit`, `motor`, `steel_combine`, `bronze_machine_casing_pipe`), none of which this campaign's MI port registers; the creative tab is the entry point |
 | **the large furnaces' shapes** (`ShapeTemplate` layers: fire-clay/bronze, heatproof/coil, plated bricks roofed) | **tested** (slice 12, `0.1.11` at `11cd443`) — the pure rule generates every registered shape (25 members each) and matches a built shape per facing; in game all four documented shapes form (controller readout `formed yes`, the electric furnace at shape 0 on cupronickel then shape 1 on kanthal), and the steam furnace missing one fire-clay block reads `formed no`. Unit-tested (`the_batch_shapes_are_the_jars_three_layers`). Hatch blocks in the flagged layers are **not ported** (deviation 31) |
@@ -2441,9 +2808,9 @@ creative tab is the entry point.
 | **the batch machines' mis-shaped / unpowered controls** | **tested** (slice 12) — in game the steam furnace missing one fire-clay block spends no steam and smelts nothing over 45 ticks with 2,400 mB in its tank, then smelts its batch once completed; unit-tested (`a_misshaped_or_unpowered_batch_machine_spends_nothing`) |
 | **the batch blocks (four controllers) and the five casing/coil blocks** | **tested** (slice 12) — all four controllers placed, formed and broken into their own items (26.3 loot); the casings and coils are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for all four controllers |
 | **the processing array's shapes** (four registered templates, depths 3/5/7/9: casing, centre pipe column, glass middle-row sides; machine caps 8/16/32/64) | **tested** (slice 13, `0.1.12` at `11cd443`) — the pure rule generates every registered shape (26/44/62/80 members) and matches a built shape per facing, glass variants counting; in game the documented small shape forms (controller readout `formed yes`, shape 0). Unit-tested (`the_array_shapes_are_the_jars_four_sizes`, `an_array_shape_matches_block_for_block_and_glass_variants_count`). Hatch blocks in the flagged layers are **not ported** (deviation 33) |
-| **the array running the canning family** (placed machine's recipe type; `processingArrayEU` 1.0) | **tested** (slice 13) — in game one electric canning machine in slot 4 fills one glass bottle from 350 mB of water for exactly 2,000 FE (parsed FE 2000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:water) x1`, the product taken out through the container capability); unit-tested at batch 8 too (`the_array_batches_canning_eight_machines_for_eight_times_the_eu`, `one_machine_in_the_arrays_slot_caps_the_batch_at_one`) |
-| **the array running the composter family** | **unit-tested** (slice 13) — the runtime runs a composter batch on the array's surface (`the_array_runs_a_composter_batch_on_the_same_surface`); no in-game array leg carries it (the in-game leg proves the canning family) |
-| **the array running the brewery family** (generated rows resolve at run time; placed count caps the batch; `processingArrayEU` 1.0) | **tested** (slice 35, `0.1.34` at `7ec3f5b`) — in game one electric brewery in slot 4 brews 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence for exactly 4,000 FE (parsed FE 4000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:awkward) x4`, `active generated:brewing|minecraft:brewing/potion_water_nether_wart`), the empty-slot control with the same inputs parsed inert (FE 4000 and essence 1 intact, nothing taken); unit-tested (`the_array_brews_four_awkward_potions_for_one_placed_brewery`, `the_array_batches_two_breweries_for_twice_the_eu`). Supersedes slice 13's unit-only row. The generated canning/composter rows in the array remain deferred (deviation 46 as amended) |
+| **the array running the canning family** (placed machine's recipe type; `processingArrayEU` 1.0) | **tested** (slice 13) — in game one electric canning machine in slot 4 fills one glass bottle from 350 mB of water for exactly 2,000 FE (parsed FE 2000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:water) x1`, the product taken out through the container capability); unit-tested at batch 8 too (`the_array_batches_canning_eight_machines_for_eight_times_the_eu`, `one_machine_in_the_arrays_slot_caps_the_batch_at_one`). The **generated canned-food row** runs in the array too (slice 47, `0.1.45` at `7ec3f5b`): in game 2 tin cans + 1 apple turned into 2 canned food for exactly 2,000 FE (parsed FE 2000 → 0, batch 1, `active generated:canned_food\|minecraft:apple`) while the empty-slot control with the same inputs parsed inert (FE 2000 and both stacks intact, nothing taken); unit-tested (`the_array_cans_a_generated_food_row_for_one_batch`). The generated **bucket** rows (fluid in and out through the array's tanks) run in the array too (no bump, `0.1.45` at `7ec3f5b`, 2026-12-19): in game 1,000 mB of honey + 1 empty bucket filled the honey bucket for exactly 2,000 FE (parsed FE 2000 → 0, tank 1,000 → 0, bucket consumed, batch 1, `active generated:bucket_fill\|extended_industrialization:honey`), the honey bucket emptied back to a bucket and 1,000 mB in the output tank (parsed `out: 1000 mB of extended_industrialization:honey`), and the water-without-bucket control parsed inert (tank 1,000 mB and FE 2,000 unchanged, `active none`); the named `SELFTEST=arraybucket` inverted leg failed at the fill assertion (`EXIT:1`) |
+| **the array running the composter family** | **tested** for the generated row (slice 47, `0.1.45` at `7ec3f5b`) — in game 4 pumpkin pies were composted into 2 bone meal for exactly 2,000 FE (parsed FE 2000 → 0, batch 1, `active generated:compost\|minecraft:pumpkin_pie`) with the empty-slot control with the same inputs parsed inert; unit-tested (`the_array_composts_a_generated_row_for_one_batch`, `the_array_runs_a_composter_batch_on_the_same_surface`). The manager row in the array stays unit-tested |
+| **the array running the brewery family** (generated rows resolve at run time; placed count caps the batch; `processingArrayEU` 1.0) | **tested** (slice 35, `0.1.34` at `7ec3f5b`) — in game one electric brewery in slot 4 brews 4 awkward potions from 4 water bottles, 1 nether wart and exactly 1 mB of blazing essence for exactly 4,000 FE (parsed FE 4000 → 0, batch 1, slot 2 = `minecraft:potion(minecraft:awkward) x4`, `active generated:brewing|minecraft:brewing/potion_water_nether_wart`), the empty-slot control with the same inputs parsed inert (FE 4000 and essence 1 intact, nothing taken); unit-tested (`the_array_brews_four_awkward_potions_for_one_placed_brewery`, `the_array_batches_two_breweries_for_twice_the_eu`). Supersedes slice 13's unit-only row. The generated canning/composter rows in the array are carried since slice 47 (the rows above) |
 | **the array's acceptance gate** (which machine blocks its slot takes) | **tested** (slice 13) — the electric canning machine, electric composter and electric brewery are accepted (`the_array_accepts_the_electric_crafting_machines_this_port_registers`, which also refuses steam tiers, panels, boilers, farmers, batch controllers and unknown ids); the bending machine and alloy smelter families are **gated** — not ported in this package (their items are MI's), so the gate returns no family for them (deviation 34). The jar's default blacklist tag is empty (no data file), so no blacklist blocks acceptance here |
 | **the array's mis-shaped / machineless controls** | **tested** (slice 13) — in game the array missing one top casing corner spends no FE, takes no inputs and runs nothing over 45 ticks with a canning machine in its slot, then forms and batches once completed (parsed `formed yes`); unit-tested (`a_misshaped_or_machineless_array_spends_nothing`) |
 | **the processing array block and its two casing blocks** | **tested** (slice 13) — the controller is placed, formed and broken into its own item (26.3 loot; the placed canning machine spills from slot 4 as the engine spills container slots, deviation 9's shape); the casings are content blocks read back by the shape matcher. An unmodded game answers `Unknown block type` for the array |
@@ -2462,27 +2829,27 @@ creative tab is the entry point.
 | **a slot configured closed; an all-closed chest** | **tested** (slice 17) — `chestslot 0 … closed` then a west-face push of 3 answers `Inserted 3 …` with slot 0 still empty and the stack in slot 1 (`insert_closed [0]` read back), i.e. the capability refused the closed slot through `can_place_item`; all 54 slots closed, the same push answers `Inserted 0 …` and the chest reads `filled 0/54`. Unit-tested (`chest_admission_stops_at_the_slots_adjusted_capacity` — cap refusal included) |
 | **the chest's saved configuration** | **tested** (slice 17) — unit-tested round-trip (`the_chest_config_round_trip_through_its_saved_form`, `the_chest_config_round_trip_through_the_saved_compound`); in game the east output, extract toggle and closed-slot list are read back from the saved compound by `info` across the leg |
 | **the large configurable chest block** | **tested** (slice 17) — placed, read back (`filled 0/54` … `insert_closed […]`), and broken into its own item (26.3 loot); an unmodded game answers `Unknown block type` for it |
-| **per-face input/output/closed modes** (the brief's west-in/east-out pointer) | **blocked(no per-face container admission hook)** — upstream has no per-face slot modes at all (`registerItemApi` ignores direction; the one directional state is the output face), and at `11cd443` `ModContainer` faces are static at registration while `can_place_item` carries no face, so no face could be closed even as a deviation (deviation 40) |
-| **the per-slot extract gate on the capability/hopper path** | **blocked(no can-take/extract admission hook)** — `surface.json` has no take/extract admission hook and `outputs` is static, so a hopper or pipe can still pull a configured-closed slot; the port's own auto-extract tick honours the toggle (deviation 40) |
-| **locking a slot to one item** (`playerLocked`/`lockedInstance`), the GUI slot panel, the 9x6 menu and the sneak-wrench | **blocked(no item-id resolution in can_place_item)** for the lock — the hook's event carries no host and `ItemKey` is opaque, so an incoming stack cannot be compared with a locked item id; the GUI/menu/wrench are **not ported** (no menu is declared; `chestslot`/`chestout` are the command surface, deviation 4's shape) |
+| **per-face input/output/closed modes** (the brief's west-in/east-out pointer) | **blocked(no per-face container admission hook)** — upstream has no per-face slot modes at all (`registerItemApi` ignores direction; the one directional state is the output face), and at `7ec3f5b` (re-verified slice 40) `ModContainer` faces are static at registration while `can_place_item` carries no face, so no face could be closed even as a deviation (deviation 40) |
+| **the per-slot extract gate on the capability/hopper path** | **blocked(no can-take/extract admission hook)** — `surface.json` has no take/extract admission hook (re-verified slice 40 at `7ec3f5b`: the sole `can_take` hit is an unrelated BookView field) and `outputs` is static, so a hopper or pipe can still pull a configured-closed slot; the port's own auto-extract tick honours the toggle (deviation 40) |
+| **locking a slot to one item** (`playerLocked`/`lockedInstance`), the GUI slot panel, the 9x6 menu and the sneak-wrench | the item lock is **tested** (slice 40, `0.1.38` at `7ec3f5b`): a slot locked to cobblestone (readout `locks [0=minecraft:cobblestone]`) admits cobblestone x5, refuses stone (falls to slot 1, locked slot stays empty), and admits stone into slot 0 again once cleared — the incoming item id resolves host-free via `item_key_id` in `can_place_item`. Unit-tested (`a_chest_slot_lock_admits_only_its_item`). The GUI/menu/wrench are **not ported** (no menu is declared; `chestslot`/`chestout`/`chestlock` are the command surface, deviation 4's shape); the player lock (interaction refusal) stays **blocked(no verified locked-interaction surface in this package)** (deviation 40) |
 | **the universal transformer's buffer and capacity** (one store of `200 * max(from,to)` EU, LV/LV default) | **tested** (slice 18, `0.1.17` at `11cd443`) — a fresh transformer reads `0/64000 FE (0 EU), from lv to lv, output north, step-down`; set LV->MV it reads `0/256000 FE … from lv to mv, output west, step-up`. Unit-tested (`transformer_defaults_are_lv_to_lv_out_north`, `transformer_capacity_is_200_times_the_higher_tier`, `transformer_status_reports_the_dynamic_capacity`, `the_transformer_declares_the_ev_ceiling_both_ways`). The declared buffer is the static EV/EV ceiling (16,384,000 FE); the dynamic capacity rides in the saved config (deviation 41) |
 | **the equal-tier tick** (step-down/equal branch: every face but the output, TO-tier neighbours only) | **tested** (slice 18) — 25,600 FE pushed through the energy capability (`Inserted 25600 FE through the south face.`) drains on the tick to exactly 25,600 FE in the west LV receiver (source parsed back to 0), with the east MV hatch (wrong tier) and the north receiver on the output face (LV, wrong face) both parsed at 0. Unit-tested (`transformer_output_faces_follow_the_step_direction`, `transformer_accepts_only_the_to_tier`) |
 | **the step-up tick** (LV->MV: the output face only) | **tested** (slice 18) — 25,600 FE in drains to exactly 25,600 FE in the west MV hatch on the configured output face, with the east MV hatch (right tier, wrong face) and the north LV receiver (wrong tier) both parsed at 0; a superconductor pairing is refused (`Superconductor transformer pairs overflow the declared FE buffer; nothing was changed.`) |
 | **the universal transformer block** | **tested** (slice 18) — placed, read back (`info` store/tiers/output/routing), configured through the `transformer` command and broken into its own item (26.3 loot); an unmodded game answers `Unknown block type` for it |
-| **the from-tier admission on capability insert; the casing GUI slots/drops; the redstone gate; the item drain/charge use** | **blocked(no energy insert admission hook)** for source-tier admission — `BlockEntityPart` has no energy-side admission hook at `11cd443`, so any FE source fills any face (deviation 41); the casing slots, their hull items and drops, the redstone control and the right-click item exchange are **not ported** (`transformer`/`energypush` are the harness surface) |
+| **the from-tier admission on capability insert; the casing GUI slots/drops; the redstone gate; the item drain/charge use** | the redstone gate is **tested** (slice 41, `0.1.39` at `7ec3f5b`): mode high with no signal holds the filled buffer (6400 FE held, both receivers 0), a redstone block above opens it onto the east face only (6400 east, 0 west, buffer spent), readout `redstone high` — unit-tested (`a_redstone_gate_allows_by_its_signal_polarity`). Source-tier admission stays **blocked(no energy insert admission hook)** at `7ec3f5b` (re-verified slice 41), so any FE source fills any face (deviation 41); the casing slots stay blocked (MI tier hulls are not registrable in this namespace — `transformer`/`transformerrs` are the harness surface); the item exchange is **blocked(held-stack energy insert does not persist in use_item_on)** — drain direction persisted by both write routes in probes, charge direction by neither (slot write Ok with the applied stack carrying 1500 FE, held tool reads 0 after), so it was reverted rather than ship FE destruction (deviation 41) |
 | **superconductor transformer pairings** | **blocked(ModEnergyBuffer capacity i32 overflow)** — `200 * 128,000,000` EU is 2.56e11 FE against an i32 declared capacity, the SV hatch's gate (deviation 41); the tick never auto-feeds a neighbour presenting no tier (foreign blocks), recorded with it |
 | **electric tools: charge, mine, exact cost** (drill/chainsaw/saber/ultimate + quantum saber) | **tested** (slice 19, `0.1.18` at `11cd443`) — e2e: `toolcharge 40960` fills the held drill through its `ITEM_ENERGY` capability (read back `40960/98304000 FE`), one diamond ore mined with the diamond out spends exactly 20,480 FE (40960 -> 20480 parsed), a drained-flat drill's break drops nothing and spends nothing. Unit-tested (`tool_table_carries_the_jars_capacities_and_damage`, `charge_acceptance_clamps_to_the_buffer_room`, `uncharged_tool_refuses_and_pays_exact_costs`, `break_speed_is_zero_flat_and_setting_times_ten_charged`) |
-| **electric tools: strip, hit, modes, 3x3, sweep** | **tested** (slice 19) — in game the charged chainsaw strips `oak_log` -> `stripped_oak_log` for exactly 20,480 FE and one landed hit spends the same; mode enchantments, the 3x3 area price/plane and the saber sweep are unit-tested (`tool_modes_cycle_and_carry_the_jars_enchantments`, `tool_mine_charge` area cases in `uncharged_tool_refuses_and_pays_exact_costs`) with the sweep's travelling entity **blocked(no custom sweep entity type registration in package)** — instant-arc form ported (deviation 42). **Amended at 0.1.33**: strip and flatten resolve at run time (logs/bamboo tags + registry twin; turns_into_dirt_path + dirt_path existence), in game the charged drill flattens `grass_block` -> `dirt_path` for exactly 20,480 FE with plain dirt inert, and the steam saw's lit strips parse the same stripped block (slice 34) |
+| **electric tools: strip, hit, modes, 3x3, sweep** | **tested** (slice 19) — in game the charged chainsaw strips `oak_log` -> `stripped_oak_log` for exactly 20,480 FE and one landed hit spends the same; mode enchantments, the 3x3 area price/plane and the saber sweep are unit-tested (`tool_modes_cycle_and_carry_the_jars_enchantments`, `tool_mine_charge` area cases in `uncharged_tool_refuses_and_pays_exact_costs`) with the sweep travelling as the declared `nano_saber_sweep` general entity since slice 43 (upstream spawn point, velocity 3 a tick, segment clip, expanded-bbox hits, nano-sweep damage types, 200-tick discard; row travel computed in Part state because `teleport_to` does not place general rows at this pin), quantum sweep power `Integer.MAX_VALUE` carried (deviation 42). **Amended at 0.1.33**: strip and flatten resolve at run time (logs/bamboo tags + registry twin; turns_into_dirt_path + dirt_path existence), in game the charged drill flattens `grass_block` -> `dirt_path` for exactly 20,480 FE with plain dirt inert, and the steam saw's lit strips parse the same stripped block (slice 34). **Amended at 0.1.42 (slice 44)**: the wheel speed toggle landed through the `mouse_scrolling` hook sending the `speedstep` command (server clamp 1..10, `wheel_speed_step_clamps_to_the_jars_bounds`); in game the scroll-at probe stayed inert parsed while the speed stepped 5 -> 4 -> 5 clamped at 10 beside the inert toolset control. The wheel EVENT drive stays `blocked(no gameplay-scroll ctl route)` and the inventory secondary-click toggles stay `blocked(no headless inventory-click proof route)` (2a audit-closed, its code reverted whole) |
 | **nano suit: equip, protection, abilities** (9 pieces) | **tested** (slice 19) — in game the nano helmet equipped and charged through its capability (`suitcharge head 40960`) grants `minecraft:night_vision` (read through `ctl effects`) while draining 40 FE/t, reads `protection 6 armor`, and flat grants nothing (`protection none flat`, effect gone). Unit-tested (`suit_table_carries_the_jars_capacities_defence_and_abilities`, `suit_thresholds_and_tick_costs_match_the_jar`) |
-| **quantum suit/saber extras** (MI quantum attribute, infinite saber damage, creative-flight attribute) | **blocked(MIRegistries quantum attributes are MI's)** for invulnerability and infinite damage — quantum pieces ship the jar's empty defence map (0) and the saber its type damage (deviation 42); **blocked(no creative-flight attribute)** for the modifier route — flight is driven through `PlayerAbilities.may_fly` in the tick instead |
+| **quantum suit/saber extras** (MI quantum attribute, infinite saber damage, creative-flight attribute) | **tested** (slice 42, `0.1.40` at `7ec3f5b`) — EI-namespaced `quantum_armor`/`infinite_damage` attributes declared (MI's ids unregistrable here), pieces grant +1 and the damage hook cancels rolled pieces/4 (suitless fall parsed 20.0 -> 11.0, full quantum set stayed parsed 20.0), the quantum saber's hit and sweep amounts are `Integer.MAX_VALUE` (golem 100.0 -> 0.0 by hit and by sweep, nano control 85.0); unit-tested (`quantum_armor_prevents_a_rolled_share_of_hits`, `infinite_damage_replaces_the_amount_only_for_the_quantum_saber`); pieces still ship the jar's empty defence map (0). **blocked(no creative-flight attribute)** for the modifier route — flight is driven through `PlayerAbilities.may_fly` in the tick instead (deviation 42) |
 | **steam chainsaw: water fill** (use aimed at water → 18,000 mB; dry/stone aims fill nothing) | **tested** (slice 20, `0.1.19` at `11cd443`) — e2e: a fresh saw reads `water 0/18000`, a dry use on a log strips nothing and a stone aim fills nothing, then the water-block aim fills it to a parsed 18,000 mB. Unit-tested (`steam_chainsaw_fill_fuel_and_burn_match_the_jar`) |
 | **steam chainsaw: fuel, strip and burn drain** (one fuel lights it; 5 water + 5 burn a tick; no second fuel while lit) | **tested** (slice 20) — in game two coal inserted (`steamfuel`) light on the first strip (`oak_log` → `stripped_oak_log`, store parsed x2 → x1, burn a positive multiple of 5, water fallen from 18,000 by 5s), the second strip while burning consumes none, and over a 20-tick window water and burn fall by exactly the same amount (50–250). Unit-tested in the same test (trigger only from out, tick clamps, relight from store) |
 | **steam chainsaw: bucket auto-fill** (dry saw tops up from a water container in the inventory) | **tested** (slice 20) — in game at water 0 with a water bucket carried the saw reads back ≥17,000 mB and the bucket is emptied to a plain bucket (the drained-source fix for upstream's undrained `tryFillWater`, deviation 43) |
 | **steam chainsaw: dig, drops, silk, shear, hits** | **unit-tested** (slice 20) — `steam_break_speed` (8 correct / 1 / 0 unusable), the flat no-drops and attribute clearing and silk-on enchantment ride slice 19's hooks on the stack's own state; the strip leg proves the usable dig in game. Shear and hit fuel-lighting share the strip's `use_fuel` rule |
 | **robot auto feeder: feed cycle** (hunger ≤ 18, ≥256 EU, one canned food, tin can back) | **tested** (slice 20) — in game at food level 10 with 2,560 FE charged and 3 canned food carried, one feed window takes the level to 12 (parsed `ctl state` food), the feeder reads 0 FE (exactly 256 EU spent), canned food 3 → 2 and one tin can back in the inventory. Unit-tested (`robot_feeder_numbers_match_the_jar` — capacity 655,360 FE, cost 2,560 FE, trigger 18) |
 | **robot auto feeder: controls** (no food, full, flat) | **tested** (slice 20) — in game: hunger 10 with no canned food holds 10 and 2,560 FE over 45 ticks; food level 20 with food and charge spends and eats nothing; hunger 10 flat (0 FE) eats nothing |
-| **feeder nested extraction + Curios shoulders slot** (backpack/bundle contents, mod-slot contents) | **not ported** — expressible in principle (`ITEM_ITEMS` answers for `item_container`/`bundle_contents` stacks) but no container item exists in this package to prove it against, and no Curios slot type is registered here; the main-inventory extraction upstream also performs is ported (deviation 43) |
-| **steam chainsaw GUI fuel/water click; fuel crafting remainder** | **blocked(no inventory-click transfer hook)** for the click insert (`container_click` is cancel-only, `item_stacked_on_other` contract=cancel — harness `steamfuel` instead); the crafting remainder on a consumed fuel (a lava bucket's bucket, reinserted upstream) is **not ported** though `item_crafting_remainder` exists at the pin (deviation 43) |
+| **feeder nested extraction + Curios shoulders slot** (bundle contents, container contents, mod-slot contents) | **bundle route tested** (slice 45) — in game: a bundle holding 2 canned food feeds the hunger-10 player to 12 for exactly 2,560 FE and parses back `[tin_can, canned_food x1]` with no loose canned food or tin can; `blocked(no ITEM_ITEMS handler for vanilla items)` for `minecraft:container` (the pin says "vanilla's items have none") and `blocked(no mod-slot contents surface in this package)` for Curios; the main-inventory extraction upstream also performs is ported (deviation 43) |
+| **steam chainsaw GUI fuel/water click; fuel crafting remainder** | **blocked(no inventory-click transfer hook)** for the click insert (`container_click` is cancel-only, `item_stacked_on_other` contract=cancel — harness `steamfuel` instead); the crafting remainder on a consumed fuel is **tested** (slice 46, `0.1.44` at `7ec3f5b`): upstream's `consumeFuel` reinserts it through the containing-item slot with ignoreFilter/ignoreLock, so a burnt lava bucket leaves `minecraft:bucket x1` in the store (parsed), the store then refuses coal, and `steamtake` extracts the bucket so coal inserts again; `SELFTEST=steamremainder` inverts the bucket assertion. Unit-tested (`a_burnt_fuel_leaves_its_crafting_remainder_in_the_store`) |
 | **the tesla tower's shape** (five winding tiers of the 212-block, 17-layer template) | **tested** (slice 16, `0.1.15` at `11cd443`) — the pure rule decodes every registered tier (212 members: 23 S, 16 P, 129 T, 44 winding) and matches a built shape block-for-block; in game the copper shape forms (parsed `formed yes`, shape 0) and missing one silver block reads `formed no`. Unit-tested (`the_tower_shape_is_the_jars_212_blocks_over_17_layers`). The shape's energy-hatch blocks are **not ported** (deviation 39) |
 | **the tower/receiver cycle** (drain 640 FE, then 15,360 FE over the range cube at the same voltage) | **tested** (slice 16) — in game one cycle spends a 16,000 FE fill to 0 with the LV receiver reading back exactly 15,360 FE through `info` and drained through the capability. Unit-tested (`a_linked_in_range_receiver_gains_the_exact_fe`, `tesla_distribution_shares_fairly_after_the_smallest_room`) |
 | **the coil cycle** (drain 20 FE, transfer 2,560 FE/t, range 32) | **tested** (slice 16) — in game a 2,580 FE fill spends to 0 with its receiver reading back its 1,280 FE fair share beside the LV hatch. Unit-tested with the tower cycle |
@@ -2492,7 +2859,7 @@ creative tab is the entry point.
 | **handheld + player receivers** | **tested** (slice 22, `0.1.21` at `11cd443`) — plain use on the copper tower selects its key onto the handheld stack (tower readout then feeds the carrier, `receivers 1` parsed); one tower cycle parsed exact (tower 16,000 → 0 paying the 640 drain, the carrier's flat drill 0 → 15,360 FE through its `ITEM_ENERGY` capability, the still-unlinked block receiver 0); a cleared selection and an out-of-range carrier (37 blocks past the source) stayed flat under power (drill 0 FE, tower below its fill by drain alone) with no voltage check (an MV tower feeds a carrier — unit-tested). Unit-tested (`the_handheld_receiver_is_the_jars_item`, `a_carriers_inventory_charges_sequentially_not_fairly`, `a_linked_carrier_takes_its_fair_share_of_one_tower_cycle`, `an_unlinked_or_out_of_range_carrier_gains_nothing`, `a_carrier_has_no_voltage_check`). The modslot-contents part is **blocked(no mod-slot contents surface in this package)** (deviation 39) |
 | **interdimensional upgrade** | **tested** (slice 29, `0.1.28` at `11cd443`) — gated first (`teslaupgrade-0.1.28/gate.log`): the slice-16/21 `blocked(no tower upgrade-slot surface)` verdict is overturned (the controller-container surface carries the slot); the item is registered (stick template, max_stack_size 1, rarity epic, jar model/texture byte-identical 891 B), right-click on a formed copper tower consumes one copy from the hand into the empty slot (parsed inventory 1 -> 0, readout `upgrade extended_industrialization:tesla_interdimensional_upgrade x1`), and the linked far receiver past the copper range reads `too_far` inert through a powered cycle without it (near receiver takes the whole 15,360 FE) then `success` with it, taking its exact 7,680 FE fair share of one upgraded cycle beside the near receiver (tower 16,000 -> 0 paying the 640 drain). `SELFTEST=teslaupgrade` inverts (`EXIT:1`). Unit-tested (`an_interdimensional_tower_skips_range_but_voltage_still_gates`, `an_upgraded_tower_transmits_to_an_out_of_range_receiver`, `the_upgrade_slot_takes_the_upgrade_only_into_an_empty_slot`, `the_tesla_blocks_declare_their_buffers`). The slot's item-id admission filter is `blocked(no item-id resolution in can_place_item)` (any stack may enter; only the upgrade counts) and cross-dimension reception is **blocked(LevelRef::capability)** and **blocked(BlockEntityRef::merge_data)** (gate `crossdim-0.1.29/gate.log`: the parked-level scan/read is expressible, both FE writes are in-place-only; deviation 39) |
 | **the superconductor receiver hatch** | **blocked(ModEnergyBuffer capacity i32 overflow)** — its `30 * 20 * 128,000,000` EU buffer is 7.68e11 FE, past the declared i32 capacity (deviation 39); the superconductor tower tier likewise saturates its FE rates at i32 in the runtime constructor, unit-recorded in `the_tesla_numbers_are_the_jars` |
-| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The placer exclusion is **tested** (slice 33, `0.1.32`): a hand placement records the placer (readout `placer recorded`), and with the toggle on the placer keeps parsed 20.0 health over three paid hits (120 FE) while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit; the setblock differential (readout `placer none`) hurts the same player 20.0 -> 18.0 as a non-placer, with out-of-box and unpowered controls inert. Unit-tested (`the_lethal_coil_excludes_its_placer_only_with_the_toggle_on`, `the_lethal_placer_uuid_string_round_trips`). The fake-player source is **tested** (slice 36, `0.1.35` at `7ec3f5b`): with a placer recorded, the hurt's direct and causing entity is the fake player `Tesla` built from that UUID (readout `fake Tesla <placer uuid>`, parsed exact against the coil block entity's saved `placer` string), the in-box cow dies at exactly 40 FE a hit and the placer keeps parsed 20.0; with no placer recorded the readout is `fake none` and the setblock differential hurts the player 20.0 -> 18.0. Unit-tested (`lethal_fake_player`). The kill advancement is **tested** (slice 37, `0.1.36` at `7ec3f5b`): when the hurt kills and a placer is recorded and online, the criterion `extended_industrialization:killed_by_lethal_tesla_coil` fires on the real placer and its entity predicate is evaluated against the killed entity (readout `killcrit passed|mismatch|none` persisted on the coil) — a wither kill passes and grants the shipped kill-wither advancement (completed in game), a cow kill fires but mismatches, a placerless kill credits nobody. Unit-tested (`a_lethal_kill_only_matches_the_criterions_entity_type`, `the_kill_criterion_readout_names_each_test_outcome`). The enchantment-module surcharge is **tested** (slice 38, `0.1.37` at `7ec3f5b`): the looting module (the tag's one member) fits the coil's new one-slot container by hand use (readout `module extended_industrialization:looting_module`, mirrored onto the BE for the tick), and at the coil's fixed LV tier the datamap fallback surcharges each hit by 32 EU = 320 FE — **360 FE a hit** parsed exact (1800 -> 1440 on hit 1, readout `at 360 FE`), the kill still crediting fake `Tesla <placer uuid>` with killcrit mismatch and the placer kept at 20.0; a module-less hand coil is the plain 40 FE control. Unit-tested (`a_fitted_looting_module_surcharges_the_lethal_tick`, `a_surcharged_coil_only_hurts_when_it_can_pay_the_whole_cost`). Applying the module's enchantments to the fake's held diamond sword (upstream `EIDamageTypes:48-54`, a loot-effect surface) is **deferred** — the fake keeps the empty hand of upstream's no-module case (deviation 39) |
+| **the lethal tesla coil** (damage box, eu/8 a hit every 20 ticks) | **tested** (slice 21) — the `tesla` damage type registers from this package's content datapack file (probed: `/damage` applied 1.0, cow 10.0 to 9.0, matching the generic control) and the LV coil hurts its in-box cow 10.0 to 8.0 to 6.0 at exactly 40 FE a hit, unpowered and out-of-box controls untouched, the block dropping itself; the player keeps 20.0 with the toggle off and drops to 18.0 with it on. Unit-tested (`the_lethal_coil_pays_40_fe_and_hurts_every_20_paid_ticks`, `the_lethal_coil_freezes_its_counter_while_unpowered`). The placer exclusion is **tested** (slice 33, `0.1.32`): a hand placement records the placer (readout `placer recorded`), and with the toggle on the placer keeps parsed 20.0 health over three paid hits (120 FE) while the in-box cow falls 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit; the setblock differential (readout `placer none`) hurts the same player 20.0 -> 18.0 as a non-placer, with out-of-box and unpowered controls inert. Unit-tested (`the_lethal_coil_excludes_its_placer_only_with_the_toggle_on`, `the_lethal_placer_uuid_string_round_trips`). The fake-player source is **tested** (slice 36, `0.1.35` at `7ec3f5b`): with a placer recorded, the hurt's direct and causing entity is the fake player `Tesla` built from that UUID (readout `fake Tesla <placer uuid>`, parsed exact against the coil block entity's saved `placer` string), the in-box cow dies at exactly 40 FE a hit and the placer keeps parsed 20.0; with no placer recorded the readout is `fake none` and the setblock differential hurts the player 20.0 -> 18.0. Unit-tested (`lethal_fake_player`). The kill advancement is **tested** (slice 37, `0.1.36` at `7ec3f5b`): when the hurt kills and a placer is recorded and online, the criterion `extended_industrialization:killed_by_lethal_tesla_coil` fires on the real placer and its entity predicate is evaluated against the killed entity (readout `killcrit passed|mismatch|none` persisted on the coil) — a wither kill passes and grants the shipped kill-wither advancement (completed in game), a cow kill fires but mismatches, a placerless kill credits nobody. Unit-tested (`a_lethal_kill_only_matches_the_criterions_entity_type`, `the_kill_criterion_readout_names_each_test_outcome`). The enchantment-module surcharge is **tested** (slice 38, `0.1.37` at `7ec3f5b`): the looting module (the tag's one member) fits the coil's new one-slot container by hand use (readout `module extended_industrialization:looting_module`, mirrored onto the BE for the tick), and at the coil's fixed LV tier the datamap fallback surcharges each hit by 32 EU = 320 FE — **360 FE a hit** parsed exact (1800 -> 1440 on hit 1, readout `at 360 FE`), the kill still crediting fake `Tesla <placer uuid>` with killcrit mismatch and the placer kept at 20.0; a module-less hand coil is the plain 40 FE control. Unit-tested (`a_fitted_looting_module_surcharges_the_lethal_tick`, `a_surcharged_coil_only_hurts_when_it_can_pay_the_whole_cost`). Applying the module's enchantments to the fake's held diamond sword (upstream `EIDamageTypes:48-54`) is **blocked(fake_player online-UUID refusal)** since the slice 39 audit (2026-12-15): the pin's `fake_player` returns None for the placer's UUID while the placer is online, so no fake exists to hold the sword in the provable case (the enchantments component write route itself is verified in the slice 39 gate); consequently, when the placer is online the hurt also carries no causing entity in practice — the `fake Tesla <placer uuid>` readout names the recorded placer, and the kill criterion still fires on the real placer (deviation 39) |
 | **the tesla particle generator + arc/beam renderer, singing coil, casing hulls, receiver priority GUI** | **not ported** — client-only rendering/sound (the particle generator's whole behaviour) or GUI surfaces with no server state here (deviation 39) |
 | nano suit, electric tools | **not ported** — item/armour components and a client renderer |
 | 36 advancements, 10 loot modifiers, 4 damage types | **not carried** — they belong to the families above |
@@ -2583,10 +2950,17 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
 16. **No GUI, no `active` model state, no orientation** on the boilers: the readout and the tanks are
     the interface.
 
-17. **The extractor has no redstone control and no fluid auto-extract** (upstream's
-    `RedstoneControlComponent`, default ignore, and `autoExtractFluids` in the facing direction):
-    it runs whenever a hive is in front and powered, and a pipe drains its tank through the fluid
-    capability instead.
+17. **The extractor's redstone control (slice 49, `0.1.47`) and its fluid auto-extract (slice 53,
+    `0.1.51`) are ported**: a fitted module gates the whole harvesting tick as
+    `RedstoneControlComponent.doAllowNormalOperation` does (no module always runs, a low-signal
+    module only with no neighbour signal, a high-signal one only with one), and the saved module
+    word reads and writes `exRs` (the `extractorrs` command is its harness surface, like
+    `panelrs`). Every tick, outside the redstone gate, `MIInventory.autoExtractFluids` pushes the
+    honey output tank into the fluid handler of the neighbour on the saved output face - upstream's
+    `outputDirection`, a face separate from the hive-facing `facingDirection` - saved as `exOut`
+    (north by default; the `extractorout` command stands in for MI's wrench). Both extractors share
+    it; the steel twin pushes its honey output tank only, never its steam input. The `extractFluids`
+    GUI toggle is not carried (no GUI): the push always runs, as the panel's auto-output does.
 18. **The extractor's model is not directional**: the port-authored cube carries the front overlay
     on its north face and the side overlay on its east face, while the machine's working direction
     is its `facing` state. The behaviour follows `facing`; only the picture does not rotate.
@@ -2621,14 +2995,7 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     a 4-stack of potions by hand still needs a data/command path at this pin, because
     `/item replace … 4` refuses ("can only stack up to 1") and container inserts cap at the
     item's limit — the tick itself reads any count.
-26. **The waste collectors have no redstone control, no fluid auto-extract and no `active`
-    model state** (deviation 17's shape for the harvesting framework): upstream's electric
-    twin wraps its consumer in a `RedstoneControlComponent` (default ignore) and both twins
-    auto-extract fluids in the facing direction; the port runs whenever an animal stands over
-    a powered collector, and a pipe drains the manure tank through the fluid capability
-    instead. The model is a plain tier casing cube with the jar's top overlay; upstream's
-    `active` top variant is carried as a texture but not shown. No crafting recipes (see
-    Content); the creative tab is the entry point.
+26. **The waste collectors: the electric twin's redstone control (slice 50, `0.1.48`) and the three tiers' fluid auto-extract (slice 53, `0.1.51`) are ported; their `active` model state is not** (deviation 17's shape for the harvesting framework): upstream's electric twin wraps its consumer in a `RedstoneControlComponent` (default ignore) and both twins auto-extract fluids in the output direction; a fitted module now gates the electric twin's whole tick (no module always runs, a low-signal module only with no neighbour signal, a high one only with one), its word saved under `wsRs` (the `wastecollectorrs` command is the harness surface, like `extractorrs`), and every tier pushes its manure output tank into the neighbour on the saved output face (`wsOut`, north by default; `wastecollectorout` is the wrench surface), a pipe no longer being the only way out. The model is a plain tier casing cube with the jar's top overlay; upstream's `active` top variant is carried as a texture but not shown. No crafting recipes (see Content); the creative tab is the entry point.
 27. **The farmers declare their slots and tanks on the controller, not on hatches in the
     shape** (slice 11): upstream's item-input, item-output, fluid-input (and electric,
     energy-input) hatches are separate blocks matched into the pipe layer
@@ -2640,33 +3007,110 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     (`extended_industrialization:bronze_plated_bricks`, `…:bronze_machine_casing_pipe`,
     `…:steel_machine_casing`, `…:steel_machine_casing_pipe`): upstream's are MI's
     (`modern_industrialization:…`), and a package may only own its namespace, as with the
-    steam fluid (deviation 13). The shape index is fixed at the smallest (0) on both tiers:
-    upstream cycles shapes, tilling and planting modes in its GUI `ShapeSelection`, which is
-    not ported (deviation 4's shape); the runtime generates every registered size.
-28. **The farmers' tilling, hydrating and fertilizing tasks are not ported** (slice 11):
-    tilling is off by default upstream (`tilling` starts false) and only its GUI toggle turns
-    it on, so nothing observable is lost by its absence until that toggle exists; hydrating
-    (farmland moisture, paid 50 mB a hydrate from the fluid inputs) and fertilizing
-    (electric-only, fluid fertilizer) need the same GUI/task surface. The farmer ticks its
+    steam fluid (deviation 13). The shape index was fixed at the smallest (0) on both tiers
+    until slice 62 (`0.1.60`): upstream cycles shapes in its GUI `ShapeSelection` (not
+    ported, deviation 4's shape), and since then the runtime matches the built tower against
+    the registered templates smallest-first and the matched index drives the disc, line and
+    quadrant geometry (the processing array's discipline, deviation 33); the runtime
+    generates every registered size.
+28. **The farmers' tilling task is ported since slice 57 (`0.1.55`)**; **hydrating since slice
+    52 (`0.1.50`)** and **fertilizing since slice 54 (`0.1.52`)**:
+    `TillingFarmerTask` runs first in the task order: only with the saved `tilling` toggle on
+    (upstream's GUI checkbox; `farmertill <pos> on|off` is its harness surface here) and 50 mB of
+    water present (a `consumeWater` simulate check — the task itself spends **no** water, contrary
+    to a first reading of "paying per tile like hydrating"; the artefact governs), it walks the
+    disc tiles and sets the first dirt-tag tile a diamond hoe would change to the hoe's 26.3
+    result (dirt/grass path → farmland at moisture 0 when air is above, coarse dirt → dirt, rooted
+    dirt → dirt), one operation a run. Proved in game (slice 57): the tilled tile read
+    `moisture=7` after the hydrating task watered it for 50 mB, with the toggle-off and water-less
+    twins keeping their dirt. `FarmlandTrampleEvent` cancellation and the
+    `FarmlandLoseMoistureEvent` handler are carried since slice 64 (`0.1.61`): both act only with
+    the tilling toggle on and the position on the farmer's disc (`FarmerComponent`'s two
+    listeners), the trample one cancelling outright and the moisture one cancelling only while
+    50 mB of water is available and then spending it. Two pin-forced shapes are recorded there:
+    the listeners see the disc through a cache the farmer's tick publishes (the trample event is
+    given no level at all, the moisture event only a read-only one -
+    `ports/_shared/evidence/extended_industrialization-topup-0.1.60c/gate.md`), and the moisture
+    spend is a one-tick deferral (the listener queues 50 mB and the next farmer tick pays it from
+    its water input), where upstream pays inside the event.
+    `HydratingFarmerTask` waters a farmland tile below
+    moisture 7 to 7, paying 50 mB of water a tile out of the water input
+    (`FarmerComponent.consumeWater`) on the every-tick interval (one operation a run),
+    proven in game on the electric farmer (the tile read `moisture=7`, the info line
+    `water 500 -> 450 mB`, FE `32000 - 640` per process tick; a water-less twin stayed dry
+    at moisture 0). `FertilizingFarmerTask` scans the fluid inputs for a fertilizer (the
+    jar's potency data map: npk 30 mB a charge and a grow every 10 process ticks,
+    composted manure 150/25, manure 300/25), bone-meals one growing crop per charge (else
+    random-ticks it up to `farmerFertilizerMaxRandomTicks` 80), and saves its tick rate and
+    charges; electric only. A charge is taken only when the whole potency amount is present
+    (a partial tank is not drained for nothing). Proved in game: the wheat tile grew on the 10th paid tick with
+    the info line parsing `fertilizer 470 mB` (500 - 30), while a fertilizer-less twin
+    paid the same ticks and left its wheat at age 0. Tilling is off by default upstream
+    (`tilling` starts false); the `farmertill` command is its toggle's surface here (the GUI
+    checkbox is not carried). The farmer ticks its
     harvesting and planting tasks on upstream's process intervals and task order, and spends
     its EU on every paid tick whether or not a task fires, as upstream does. A crop whose
     drops do not fit is left standing, but its loot roll is not cached as upstream caches it
     (`HarvestingFarmerTask.cachedDrops`): the next interval re-rolls, which is observable
     only in the world's random sequence.
-29. **Tree and growing-plant harvesting are not ported** (slice 11): upstream's
-    `TreeHarvestable` (whole trees) and `GrowingPlantHarvestable` (kelp and vine columns in
-    water) are outside this slice's tall/bush crop families; a sapling tile is planted but a
-    grown tree is left standing. The farmer's model has no `active` front/top variant
-    (the jar's active overlay textures are carried but not shown), and the electric farmer's
-    redstone control, enchantment module and upgrades are not ported (deviations 17/26's
-    shape), so its EU cost is the flat 64 with no module surcharge.
-30. **Planting covers block items only** (slice 11): upstream's `StandardFarmerPlantable`
-    also requires a `BlockItem`, but its tag admits seeds and crops carried as items
-    (carrots, potatoes, wheat excluded by the tag's own remove list) whose placement is
-    special-plantable territory (`SpecialFarmerPlantable`); this port plants the block items
-    of the tag (cactus, sugar cane, bamboo, fungi, saplings) and always in upstream's
-    first-suitable-tile order — the electric farmer's default `ALTERNATING_LINES` mode
-    coincides with that order for a single plantable type but not for several.
+29. **Tree harvesting is ported since slice 59 (`0.1.57`), detected from block reads**;
+    **growing-plant harvesting since slice 58 (`0.1.56`)**: upstream's `TreeHarvestable`
+    matches a tile whose tree it recorded earlier from a `TreeGrowthEvent` (the blocks above
+    the origin, sorted top-down, saved under `trees` and dropped after the harvest; the
+    origin must stand on a dirt tile of the farmer's map). The pin has no tree-growth event
+    (`surface.json` carries no growth event; the sapling's grow is engine-internal), so the
+    port detects the tree itself: the tile's crop cell is a `minecraft:saplings`-tag block
+    (the farmer's own sapling, taken with the tree) or a `minecraft:logs`-tag trunk (a tree
+    that has already replaced its origin), a trunk of 2+ logs stands above it (walked at
+    most 32 up), and the canopy is every `minecraft:leaves`-tag block reachable from the
+    trunk (breadth-first, capped at 256 blocks). A single log over a sapling is no tree.
+    The blocks are sorted top-down (upstream's reverse y order), then x and z, so the drop
+    rolls are deterministic; upstream's saved `trees` map has no counterpart because there
+    is nothing to save - the tree is re-read each interval. The harvest then rolls each
+    block's loot on its own and leaves each block as its fluid's block, as every family does.
+    `GrowingPlantHarvestable` (upward-growing plant columns) is carried: any
+    `GrowingPlantBlock` with `growthDirection == UP` (the 26.3 census from the prepared
+    root's `block-behaviours.json`: kelp, kelp_plant, twisting_vines,
+    twisting_vines_plant), scanned `y = 0..=26` up from the tile's crop cell, taken whole
+    only at 2+ blocks (top-down), each block's loot rolled on its own, and each harvested
+    block left as its fluid's block (`createLegacyBlock`: water under kelp, air for a plant
+    in air). The farmer's model has no `active` front/top variant
+    (the jar's active overlay textures are carried but not shown). The electric farmer's
+    redstone control **is ported since slice 51 (`0.1.49`)**: a fitted module gates the whole
+    tick (deviation 17/26's shape; saved under `fmRs`, the `farmerrs` command is the harness
+    surface), and its **enchantment module since slice 54 (`0.1.52`)**: the looting module
+    (the one farmer-tag member this package registers) fits through `farmerenchant`, adds
+    its LV fallback 32 EU to every paid tick and enchants the harvest tool with looting +
+    fortune at level 1, whose looting bonus rolls 0..level per drop stack. The silk touch
+    module (the tag's other member) is `blocked(extended_industrialization:silk_touch_module
+    not registered in this package)`. Its upgrades are not ported.
+30. **Planting carries block items and the crop seed family** (slice 11; seeds slice 60):
+    upstream's `StandardFarmerPlantable` also requires a `BlockItem`, but its tag admits seeds
+    and crops carried as items (carrots, potatoes, wheat excluded by the tag's own remove list)
+    whose placement is special-plantable territory (`SpecialFarmerPlantable`); this port plants
+    the block items of the tag (cactus, sugar cane, bamboo, fungi, saplings) and, since
+    `0.1.58`, the `#minecraft:villager_plantable_seeds` crop items (wheat_seeds, potato,
+    carrot, beetroot_seeds, torchflower_seeds - pitcher_pod left out because
+    `PitcherCropBlock` is a double plant and the farmer writes one cell - each resolved to
+    the block it names through `Host::item_block` and required to stand on farmland, the one
+    block the 26.3 `supports_crops` tag holds). **The planting mode is carried
+    since slice 55 (`0.1.53`)**: `ALTERNATING_LINES` (the electric farmer's default) plants a
+    tile only the type its line selects (`line % plantables.size()`, the line being
+    `|world x - the template disc's minimum x|` as upstream's `FarmerTile.line` computes it),
+    and `AS_NEEDED` (the steam farmer's fixed mode; the electric one can switch) keeps the
+    first-suitable-tile order. `QUADRANTS` is carried since slice 56 (`0.1.54`): a tile plants
+    `plantables[quadrant % size]` over `FarmerBlockMap.quadrant` around the block behind the
+    controller (the exact upstream if-chain; the centre block itself has no quadrant, as upstream
+    throws there, and no disc tile can stand on it), with `farmer_tile_quadrant` as the pure rule.
+    A saved mode name the port does not know loads as the tier default. A locked-but-empty
+    input slot is not carried (no locked slots here), so upstream's `includeEmptyStacks`
+    nuance for alternating lines has no observable member.
+    **Since slice 61 (`0.1.59`) the remaining tag members are planted**: sweet berries, the
+    azalea/flowering-azalea/poplar saplings and kelp, each gated by its own 26.3 survival
+    rule read from the world's tags through `FarmerGround` (`VegetationBlock.mayPlaceOn`
+    for the vegetation plants, `AzaleaBlock`'s for the azaleas, `GrowingPlantBlock`'s
+    water-and-support rule for kelp). `#c:seeds`/`#c:crops` members with no 26.3 provider
+    stay unported.
 
 31. **The batch machines declare their slots, tank and buffer on the controller, not on
     hatches in the shape** (slice 12): upstream's item-input, item-output and fluid/energy
@@ -2884,8 +3328,11 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     `enchantment_module` for the tick, and surcharges each hit by the LV
     datamap fallback 32 EU = 320 FE — 360 FE total, readout `module <id>`
     and `at 360 FE`); applying the module's enchantments to the fake's
-    held sword stays deferred (the fake keeps upstream's no-module empty
-    hand), and its paid-tick counter is saved on the block
+    held sword is `blocked(fake_player online-UUID refusal)` since the
+    slice 39 audit (2026-12-15: the pin refuses a connectionless fake
+    carrying an online player's UUID, so while the placer is online no
+    fake exists and the hurt carries no causing entity — the readout
+    still names the placer), and its paid-tick counter is saved on the block
     entity where upstream's is transient. Further shape deviations in this
     slice: (a) the tower
     declares one LV 192,000 FE insert-only buffer on the controller in place
@@ -2924,8 +3371,9 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     setblock placements recording nobody). The tesla blocks'
     own recipes are not carried (see Content); the creative tab is the entry point.
 
-40. **The chest has no per-face modes, no capability extract gate and no slot
-    lock; its GUI, menu and wrench are command surfaces** (slice 17): upstream's
+40. **The chest has no per-face modes and no capability extract gate; its
+    slot lock shipped in slice 40; its GUI, menu and wrench are command
+    surfaces** (slice 17, lock corrected slice 40): upstream's
     chest is one 54-slot pool whose item handler ignores direction
     (`registerItemApi`), whose per-slot config is `pipesInsert`/`pipesExtract` +
     `adjCap` (+ the player lock), and whose only directional state is the single
@@ -2939,9 +3387,13 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     `blocked(no can-take/extract admission hook)` — there is no take-side hook in
     `surface.json` and `outputs` is static, so a hopper can still pull a
     closed slot, while the port's own auto-extract tick does honour it; and
-    lock-by-item is `blocked(no item-id resolution in can_place_item)` — the hook
-    receives no host and `ItemKey` is an opaque slot, so an incoming stack can
-    never be compared with a locked item id. What ships: the static 54-slot
+    lock-by-item shipped in slice 40 (`0.1.38`, gate
+    `chestmodes-0.1.38/gate.log`): at `7ec3f5b` the incoming stack's item
+    id resolves host-free through `mod_api::__private::item_key_id`, so
+    `can_place_item` refuses any item but the slot's saved locked id
+    (per-slot `chestLock{index}` strings, `chestlock` harness command,
+    `locks [...]` readout) — slice 17's no-host reason no longer holds.
+    What ships: the static 54-slot
     all-faces container, the insert toggle + adjusted-capacity refusal through
     `can_place_item` (a partial fill that crosses the cap in one insert is
     refused only once the slot is already at it — the hook judges the incoming
@@ -2990,10 +3442,18 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     <face>`, saved as tier words where upstream saves the stacks), the
     casing drops on break are not ported with them, the output face
     defaults north (upstream sets it from the placer's view; `onPlaced`
-    has no port surface here), the redstone gate on the extractable side
-    is not ported (every slice's precedent), and the right-click item
-    drain/charge exchange is not ported (no held-stack energy exchange
-    precedent in this port). Superconductor pairings are
+    has no port surface here); the redstone gate shipped in slice 41
+    (`0.1.39`, gate `transformer-0.1.39/gate.log`: saved mode
+    none|low|high gates the tick's extract side against the live neighbor
+    signal — `level_has_neighbor_signal` — the capability-side pull
+    refusal staying `blocked(no energy extract admission hook)` with the
+    static faces); and the right-click item drain/charge exchange is
+    `blocked(held-stack energy insert does not persist in use_item_on)`
+    since the slice 41 probes (2026-12-15: drain direction persists by
+    both the capability and inventory-slot routes, charge direction by
+    neither — slot write returns Ok with the applied stack carrying the
+    energy yet the held tool reads 0 after; shipping it would destroy
+    FE, so the exchange was reverted whole). Superconductor pairings are
     `blocked(ModEnergyBuffer capacity i32 overflow)` — `200 * 128,000,000`
     EU overflows the declared i32 FE capacity, the SV hatch's gate — and
     the command refuses the tier with that message. The transformer's own
@@ -3001,8 +3461,9 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     tab is the entry point.
 
 42. **Electric items keep their FE on the stack; flight rides abilities, the
-    sweep has no travelling entity, and MI's quantum attributes are not
-    this package's to grant** (slice 19): upstream's tools and suit pieces
+    sweep's travelling entity is carried with computed travel, and the quantum attributes are
+    this package's own-namespace equivalents** (slice 19, amended slices 42-43):
+    upstream's tools and suit pieces
     hold energy in MI's `ENERGY` component behind GrandPower's
     `ISimpleEnergyItem`; here each declares the pin's `ITEM_ENERGY`
     capability over the stack's own `minecraft:custom_data horizon_energy`
@@ -3017,20 +3478,41 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     `PlayerAbilities.may_fly` while a flight piece provides (and drains
     the gravichestplate's 1024 EU/t only while actually flying, as
     upstream's tick does); the saber's sweep travels as a custom
-    `NanoSaberSweepEntity`, for which no entity type can be registered
-    here (`blocked(no custom sweep entity type registration in package)`)
-    — the ported sweep is instantaneous: living targets in the facing cone
-    within 4.5 blocks take the hit at once (the 8192 EU cost and cooldown
-    are upstream's); the 3x3 and ability toggles are inventory
-    secondary-clicks and the speed setting a client key packet upstream
-    (`blocked(no inventory-click hook)`,
-    `blocked(no client-to-server key action)`) — the `toolset` harness
-    command is their surface, as `chestslot` was the chest GUI's; MI's
-    `QUANTUM_ARMOR` and `INFINITE_DAMAGE` attributes belong to MI's
-    namespace (`blocked(MIRegistries attributes are MI's)`), so quantum
-    pieces ship the jar's empty defence map and the quantum saber its
-    type damage of 14, and quantum invulnerability/infinite damage are
-    not ported. Suit durability rides the diamond templates (upstream's
+    `NanoSaberSweepEntity` upstream — carried since slice 43 as a declared
+    general entity (`declare_general_entity`, `LevelRef::spawn_entity`)
+    ticking in `general_entity_tick` with the upstream segment clip,
+    expanded-bbox hits, nano-sweep damage types and 200-tick discard, the
+    instant cone removed (the 8192 EU cost and 20-tick cooldown are
+    upstream's, and the quantum sweep's power is `Integer.MAX_VALUE` as
+    upstream's). Row movement stays `blocked(EntityRef::teleport_to does
+    not place general rows)`: at this pin the general tick dispatches
+    only and teleport placement for a general row is empty (measured in
+    game on runs 49666576541 and 49676702698: 3-block hit, 10-block miss),
+    so travel is computed in the Part's state (origin plus velocity
+    times ticks) and the row stays at its spawn point until discarded;
+    the 3x3 and ability toggles are inventory
+    secondary-clicks and the speed setting an Alt-wheel client packet
+    upstream. Slice 44 re-gated both: the speed setting lands as the
+    `mouse_scrolling` hook (Alt bit, adjustable main-hand tool, bounds)
+    sending the `speedstep up|down` chat command with the server's 1..10
+    clamp (pure rule `wheel_speed_step_clamps_to_the_jars_bounds`),
+    while the wheel EVENT drive headless stays `blocked(no
+    gameplay-scroll ctl route)` (scroll-at targets GUI pixels; the in-leg
+    probe stayed inert), the toggle proved through the command the wheel
+    sends; the inventory click is audit-closed `blocked(no headless
+    inventory-click proof route)` (headless click-slot answers
+    no-renderer, and the offscreen launch fails this harness's earlier
+    legs on final bytes; 2a's code is reverted whole) and the `toolset`
+    harness command remains the 3x3/ability surface, as `chestslot` was
+    the chest GUI's; MI's `QUANTUM_ARMOR` and `INFINITE_DAMAGE`
+    attributes belong to MI's namespace and the registrar refuses foreign
+    attribute declarations, so this package declares its own
+    `extended_industrialization:quantum_armor` / `:infinite_damage`
+    equivalents (slice 42): quantum pieces grant +1 each and the damage
+    hook rolls pieces/4 to cancel (full set always), and the quantum
+    saber grants only the infinite modifier with hit and sweep amounts
+    set to `Integer.MAX_VALUE`. Quantum pieces still ship the jar's empty
+    defence map (0) as their content defence. Suit durability rides the diamond templates (upstream's
     `ArmorItem` type durability is not reproduced per piece), dye/rainbow
     components, wing/meow decorations and their renderers are not ported,
     and the tools'/suit's craft/assembler recipes are not carried (MI
@@ -3057,14 +3539,24 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     the toggles'. The feeder's nested extraction from container items and
     its Curios mod-slot contents (upstream's `EIModSlot` contents and
     `Capabilities.ItemHandler.ITEM` scan, with the tin can returning to the
-    origin handler) are not ported: `ITEM_ITEMS` answers for
-    `item_container`/`bundle_contents` stacks in principle, but no container
-    item exists in this package to prove a nested leg against, and no Curios
-    shoulders slot type is registered here — the feeder ticks from the main
+    origin handler) are part-ported (slice 45, `0.1.43`): the
+    bundle-contents route is carried and proved in game (a bundle holding
+    two canned food feeds for exactly 2,560 FE and the tin can returns to
+    the bundle), while Curios mod-slot contents stay
+    `blocked(no mod-slot contents surface in this package)` and a vanilla
+    container item (a shulker box's `minecraft:container`) stays
+    `blocked(no ITEM_ITEMS handler for vanilla items)` — the pin answers
+    `ITEM_ITEMS` only for items a mod declares
+    (`native_hooks/item_container.rs`: "vanilla's items have none"), and
+    this package declares none. The feeder still ticks from the main
     inventory exactly as upstream's `inventoryTick` also does. A consumed
-    fuel's crafting remainder (a lava bucket's empty bucket, which upstream
-    reinserts into the tool) is not ported though `item_crafting_remainder`
-    exists at the pin; remainder fuels lose the remainder. The chainsaw's
+    fuel's crafting remainder is **carried** (slice 46, `0.1.44`): upstream
+    reinserts it into the tool's containing-item slot through
+    `ContainerItem.ItemHandler` with `ignoreFilter`/`ignoreLock`, so the port
+    bypasses the burnable filter and lock, admits it only into a blank-or-same
+    slot up to its own max stack and drops the overflow as upstream does; a
+    burnt lava bucket leaves its bucket, and the `steamtake` command is the
+    slot's extract (the GUI click the command replaces). The chainsaw's
     custom tooltip component (the water bar) is rendered as tooltip lines
     instead, and the chainsaw's and feeder's craft recipes are not carried
     (MI components); the creative tab is the entry point.
@@ -3120,17 +3612,16 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
     reload through an intern cache. Revisit when the pin gains a potion-effects
     read; the assertion then is slice 14's, unchanged: the applying fill spends
     to 0 with `minecraft:speed` read back on the player in range.
-46. **The processing array's generated canning/composter families are deferred;
-    the brewery family is carried** (slices 32, 35): the array's candidate search
-    reads the jar rows (canning) and the manager row (composter) from shipped
-    data, so a generated canned/compost row does not run in the array
-    (`blocked(no batch candidate resolution)` for those generated halves; the
-    single-machine families carry them). The brewery family batch-resolves its
-    runtime candidate through the placed machine's recipe type (slice 32's
-    `minecraft:brewing` route): `ArrayRecipeRef` carries the candidate by name
-    through the multiplied stages (item/fluid multipliers, FE at
-    `processingArrayEU` 1.0), capped by the placed count exactly as upstream's
-    `getMaxMultiplier()`. Candidate runs anywhere persist their `generated:...`
+46. **The processing array's generated families are carried** (slices 32,
+    35, 47): the array's candidate search reads the jar rows (canning) and the
+    manager row (composter) from shipped data first, then the runtime-generated
+    canning and composter rows through the ports (slice 47), in each family's
+    own order as the single machines list them; the brewery family
+    batch-resolves its runtime candidate through the placed machine's recipe
+    type (slice 32's `minecraft:brewing` route). `ArrayRecipeRef` carries every
+    runtime candidate by name through the multiplied stages (item/fluid
+    multipliers, FE at `processingArrayEU` 1.0), capped by the placed count
+    exactly as upstream's `getMaxMultiplier()`. Candidate runs anywhere persist their `generated:...`
     id under the glue's `genRecipe` key and re-derive the row from the game's
     data each tick; a row a datapack removes mid-run resets the run
     (`usedEnergy` discarded), as upstream resets a lost recipe. The
@@ -3146,2040 +3637,256 @@ only in the case upstream loses honey. Worth an upstream report at the next pack
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
-## Next slice
-
-The remaining jar families, jar-first from tag `1.16.5-1.21.1` at `f028c60c`:
-the bending machine and alloy smelter families are gated closed (deviation 34
-re-derived: zero of the jar's 37 rows run over materials this package
-registers, each `blocked(<item>)` — revisit only if the parent MI port
-registers its plates/rods/ingots in a namespace this game loads alongside),
-and the canning machine's generated families are carried for the registered
-rows (slice 23, deviation 44), the steel (steam) canning tier is carried
-(slice 24), the honey bucket pair is carried (slice 25, deviation 44's
-honey row closed), and the distilled water bucket pair is carried (slice 26,
-`0.1.25`, deviation 44's distilled-water row closed), and the manure,
-composted-manure and four acid/fertilizer bucket pairs are carried (slice 27,
-`0.1.26`, deviation 44's remaining non-gas rows closed; gate
-`manureacids-0.1.26/gate.log`), so every EI bucket pair this pin can express
-is carried; `blazing_essence` and `steam` stay excluded
-`blocked(WorldFluid.gas)` until the pin gains a gas form (slice 26's explicit
-decision, re-grepped in slice 27's gate: `WorldFluid` still has no gas field).
-The crystallized-honey canned row is carried (slice 28, `0.1.27`, deviation
-44's crystallized row closed; gate `crystallizedhoney-0.1.27/gate.log`), so
-every EI generated-canning row over this package's own registrations now
-runs. The interdimensional upgrade is carried (slice 29, `0.1.28`, deviation
-39's slot gate overturned at `11cd443`; gate `teslaupgrade-0.1.28/gate.log`).
-The offhand placement link is carried (slice 30, `0.1.29`, deviation 39's
-deferred part closed at `11cd443`; gate `offhandlink-0.1.29/gate.log`).
-Cross-dimension tesla reception is gated closed (gate
-`crossdim-0.1.29/gate.log`): the parked-level scan/read is expressible
-(`Levels::list_levels`, `LevelRef::block_entities` on parked levels), but
-the FE credit is `blocked(LevelRef::capability)` /
-`blocked(BlockEntityRef::merge_data)` — both writes are in-place-only at
-`11cd443`. Revisit only when the pin gains a parked-level write (a
-capability or BE write that reaches a level not in place); then the
-assertion is the gated one: a receiver linked to the tower and placed in
-another dimension reads `link success` and takes its exact FE share of a
-powered cycle (parsed FE before/after at both ends), while the same
-receiver unlinked stays inert. The hatch replace-swap offhand read is
-carried (slice 31, `0.1.30`, deviation 39's remaining expressible part
-closed; gate `hatchswap-0.1.30/gate.log`). The mojangtables gate is carried (slice 32, `0.1.31`, gate
-`mojangtables-0.1.31/gate.log`): the five embedded vanilla tables are gone from
-the shipped source, four families resolve their rows from the player's game data
-at run time, and the beacon family stands `blocked(no potion-effects read in
-Host)` (deviation 45) — revisit its applying leg the moment the pin gains a
-potion-effects read (the assertion is slice 14's: the applying fill spends to 0
-with `minecraft:speed` read back in range). The lethal coil's placer
-exclusion is carried (slice 33, `0.1.32`, deviation 39's placer part closed at
-`11cd443`; gate `lethalplacer-0.1.32/gate.log`): a hand placement records the
-placer UUID and the toggle-on hurt spares exactly that player, proved with the
-cow falling 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit while the placer
-keeps parsed 20.0. The smalllists runtime reads are carried (slice 34, `0.1.33`, gate
-`smalllists-0.1.33/gate.log`): the farmer disc, the tool strip and the tool flatten all
-resolve from the player's game data at run time and the shipped source greps clean for the
-three list names. The array's generated brewery batch is carried (slice 35,
-`0.1.34`, gate `arraybatch-0.1.34/gate.log`; deviation 46 as amended — a placed
-brewery in the array brews 4 awkward potions for exactly 4,000 FE, parsed).
-Behind that, the gated parts of shipped families when their gates open: the
-lethal coil's fake-player source is carried (slice 36, `0.1.35`, gate
-`fakeplayer-0.1.35/gate.log` — a kill in the box credits the fake player
-`Tesla` named for the recorded placer UUID, parsed exact against the saved
-`placer` string, while the placer keeps 20.0), then the chest's per-face modes, capability extract gate and
-lock-by-item (deviation 40), the transformer's casing slots, redstone gate,
-item exchange and dynamic capacity/face routing (deviation 41), the nano
-suite's sweep entity, inventory-click/key toggles, creative-flight attribute
-and MI quantum attributes (deviation 42), and slice 20's nested feeder
-extraction, Curios shoulders slot and fuel crafting remainder (deviation
-43), plus the lethal coil's fake-held enchanted sword (the module
-surcharge itself is carried, slice 38; applying looting/fortune to the
-fake Tesla's diamond sword is the remaining sub-part, deviation 39).
-
 ## Changelog
 
-- **0.1.37 (slice 38, pin `7ec3f5b`)**: the lethal tesla coil enchantment module and EU surcharge (deviation 39's surcharge remainder). Gate first (`enchantmodule-0.1.37/gate.log`): upstream pays tier energy cost plus the fitted module's additional EU cost and hands the fake an enchanted diamond sword; this package registered neither the looting module item nor any slot. The looting module now registers (upstream model and texture carried verbatim), the coil declares a one-slot module container, hand use fits a tagged module into the empty slot, and at the coil's fixed LV tier the datamap fallback surcharges each hit by 320 FE - 360 FE a hit in total, readout module and at 360 FE. A criterion fire refused at the kill tick pends on the coil and retries bounded. Proved in game: fitted hits spend exactly 360 FE with the kill still credited to fake Tesla named for the placer and killcrit mismatch after the cow, placer kept at 20.0; the module-less control pays the plain 40 FE a hit; SELFTEST=enchantmodule inverts (EXIT:1, naming the observed 360 FE spend). Applying the enchantments to the fake's held sword stays deferred (the fake keeps the empty hand of upstream's no-module case). 491,481 B, sha256 d03eb6d1927dbf3dcd51df6e290070c0a7df78492e76c971f48f2db43112c8f5. 247 unit tests.
-- **0.1.36 (slice 37, pin `7ec3f5b`)**: the lethal tesla coil kill advancement (deviation 39's last lethal remainder besides the enchantment-module surcharge). Gate first (`killadvancement-0.1.36/gate.log`, adopted at the 2026-12-14 pause and resumed from its STOPPED.md): upstream fires the kill criterion on the real placer when the hurt kills; at this pin the criterion trigger fires on a live player through the pin surface and the criterion entity conditions reach the mod test, so it is expressible. When the coil hurt kills and a placer is recorded and online, the criterion fires on that placer, the entity predicate is evaluated against the killed entity, and the verdict persists on the coil as readout killcrit passed, mismatch or none; the kill-wither advancement ships parentless with a stone background. Proved in game: a cow kill fires and mismatches (wither predicate refuses), a wither kill passes and the game completes the advancement, a placerless setblock kill credits nobody, all at exactly 40 FE a hit with the placer kept at 20.0; SELFTEST=killadvancement inverts (EXIT:1, naming the observed killcrit passed). The enchantment-module surcharge stays blocked (no enchantment-module state on the lethal coil in this package). 486,646 B, sha256 4027bfc3d74e3a32eea5dd39a4714f8d6d6b5c46fa57ead5eda896595a133471. 244 unit tests.
-- **0.1.35 (slice 36, pin `7ec3f5b`)**: the lethal tesla coil fake-player damage source (deviation 39 remainder left by slice 33). Gate first (`fakeplayer-0.1.35/gate.log`): upstream builds the fake player named Tesla from the placer UUID and both the direct and causing entity of the tesla source are that fake player; at this pin the fake-player construction, the hurt with direct and causing entities and the readout parse are all expressible. With a placer recorded the hurt now hands that fake player as direct and causing entity (readout `fake Tesla <placer uuid>`); with no placer recorded the hurt still carries no source entity, so the setblock differential still hurts the player 20.0 -> 18.0. Proved in game on the adopted predecessor run (`e2e-0.1.35-default.log` PASS): the kill credits Tesla named for the recorded placer UUID parsed exact against the saved placer string, the cow dies at exactly 40 FE a hit and the placer keeps 20.0, with out-of-box and unpowered controls inert; `SELFTEST=fakeplayer` inverts on the final bytes (EXIT:1, naming the observed credit). The enchantment-module surcharge stays blocked (no enchantment-module state on the lethal coil in this package) and the kill advancement trigger stays deferred. Finished by adoption of the predecessor slice that died after the default PASS: logs re-verified, package sha256 unchanged at 483,618 B, sha256 60df0697bf4efe6015eaabbafd22a9ea9f8365d20dded1a868b71b3618824b87. 242 unit tests.
-- **0.1.34 (slice 35, pin `7ec3f5b`)**: re-cut at Horizon `7ec3f5b` first
-  (manifest flipped by `repin-port.sh --apply`; runtime 240 green at the new
-  pin, no signature-break adaptations; recut package 480,922 B sha256
-  `2ee3e7a5…55c1bd`, check/fits at the full pin, recut e2e PASS on recut
-  bytes), then the processing array's generated brewery batch (deviation 46,
-  brewery half). Gate first (`arraybatch-0.1.34/gate.log`): upstream batch
-  semantics and pin surfaces cited per part, every part expressible.
-  `ArrayRecipeRef` carries the runtime-resolved brewery candidate by name
-  through the multiplied stages; the placed count caps the batch
-  (`getMaxMultiplier`), the run persists under `genRecipe` and re-derives by
-  id each tick. Proved in game: the empty-slot control with brewery inputs
-  and 4,000 FE present is parsed inert, and one placed electric brewery
-  brews 4 awkward potions in slot 2 for exactly 4,000 FE (parsed 4000 → 0,
-  batch 1) with every input consumed; `SELFTEST=arraybatch` inverts
-  (`EXIT:1`). The generated canning/composter halves stay deferred
-  (deviation 46 as amended). 241 unit tests.
-- **0.1.33 (slice 34, pin `11cd443`)**: the smalllists runtime reads (PR #1930
-  item 4 remainder). The three embedded vanilla-derived lists leave the shipped
-  code: the farmer disc reads the shipped `farmer_dirt` tag through
-  `block_in_tag` at run time, the strip result resolves from the
-  logs/bamboo_blocks tags plus the stripped twin's registry existence, and the
-  flatten result from `turns_into_dirt_path` plus `dirt_path`'s existence
-  (plain dirt excluded). Gate `smalllists-0.1.33/gate.log`; unit-tested
-  (`strip_and_flatten_follow_the_runtime_tag_and_registry_answers`,
-  `farmer_planting_follows_the_glues_dirt_answer`); in game the disc tile swap
-  parses formed yes/no/yes, the strip legs parse the same blocks at the same
-  costs, and the drill flatten parses dirt_path at exactly 20,480 FE with dirt
-  inert. The 0.1.31 and 0.1.32 registry records on PR #1930 still name the
-  unfixed lists; the orchestrator drops them after this bump.
-
-- **0.1.32 (slice 33, pin `11cd443`)**: the lethal coil placer exclusion
-  (deviation 39's placer part). Gate first (`lethalplacer-0.1.32/gate.log`):
-  upstream MI records the placer's UUID as the saved `placer` string and the
-  lethal component hurts players only with its toggle on and never that
-  placer. At this pin the slice-30 placed-by notice writes that UUID onto the
-  fresh coil block entity, the tick reads it back, and the hurt loop spares
-  exactly that UUID under the toggle (pure `lethal_can_hurt`); the readout
-  gains `placer recorded|none`. Proved in game: the hand-placed placer keeps
-  parsed 20.0 health over three paid hits while the in-box cow falls
-  10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit (120 FE), out-of-box and
-  unpowered controls inert, and the setblock-placed differential hurts the
-  same player 20.0 -> 18.0; `SELFTEST=lethal` inverts (`EXIT:1`). The
-  fake-player source, enchantment surcharge and kill advancement stay
-  deviation 39 (gate verdicts in the slice 33 section). Finished at `11cd443`
-  as briefed: the campaign pin moved to `7ec3f5b` mid-slice and in-flight
-  `11cd443` slices finish as briefed; the `SELFTEST=lethal` leg re-ran on the
-  already-built `11cd443` launcher game after the launcher refused the old
-  pin's env (see the slice 33 ladder).
-- **0.1.31 (slice 32, pin `11cd443`)**: the mojangtables gate (PR #1930 item 4).
-  Gate first (`mojangtables-0.1.31/gate.log`): the five embedded vanilla 26.3
-  tables (canning 86 rows, compost 122, brewery 279, furnace 67, beacon potions
-  46) leave the shipped `src/runtime.rs`; four families resolve from the player's
-  game data at run time (canned food and buckets from food components and fluid
-  bucket reads, compost from resolved composting chances, brewery from the
-  `minecraft:brewing` recipes in force, furnace from the typed smelting recipes
-  in force — tag rows included), and the beacon family is gated
-  `blocked(no potion-effects read in Host)`: a potion in its slot is refused
-  whole (not consumed, nothing spent or applied, readout records the refusal)
-  while a previously loaded run still counts down. The five generator scripts
-  are deleted with the tables; the macerator table stays as disclosed MI data
-  (deviation 47) and the array's generated families are deferred (deviation 46).
-  Proved in game: each migrated family's sampled run parses identical to its
-  table-driven values with wrong-input controls inert, the beacon refuses
-  exactly as recorded, and `SELFTEST=beacon` inverts (`EXIT:1`); the hatch-swap,
-  offhand-link, tesla-upgrade, crystallized, manure, distilled, honey,
-  steel-canning and canned legs stay green in the same run. Entry surgery for
-  the orchestrator: drop the pre-fix versions (0.1.24–0.1.30) on PR #1930 and
-  keep this fixed version above the published 0.1.2.
-
-- **0.1.30 (slice 31, pin `11cd443`)**: the tesla hatch replace-swap.
-  Gate first (`hatchswap-0.1.30/gate.log`): the jar's tryReplaceHatch
-  (TeslaReceiverHatchBlockEntity.java:248-307 — a held hatch item of a
-  different tier swaps the block in place; the new block entity loads the
-  old saved data with the buffer clamped to the new capacity and the
-  saved key carried, the old item drops at the clicked-face neighbour in
-  survival, and a main-hand click whose offhand carries a selection
-  overwrites the key) and the pin's per-part surfaces (BlockPart
-  use_item_on on the hatch, block_state_id + set_block replacement, the
-  merge_data carry write, the slice-21 offhand hand-slot read) — every
-  part expressible over the declared tiers. One new block Part
-  use_item_on_block hook rides the LV/MV/HV/EV hatch clicks; the pure rule
-  tesla_hatch_swap carries the clamp and overwrite maths. Proved in game:
-  a copper-linked LV hatch charged to 12345 FE swapped by hand to MV with
-  the electrum-selected calibrator in the offhand reads link success to
-  the electrum tower at exactly 12345/768000 FE on the MV tier; an
-  unlinked LV hatch swapped with a selection-free offhand reads no_link
-  at its exact carried 6789 FE and stays inert through one powered
-  electrum cycle (tower 64000 to 0 paying the 2560 drain, the swapped
-  hatch taking its exact 61440 FE share); SELFTEST=hatchswap inverts
-  (EXIT:1). Deviation 39 updated (the replace-swap carries; swapping
-  into the superconductor hatch stays blocked on the i32 capacity
-  overflow); deviations 40-43 unchanged. Cross-dimension reception was
-  not retried: its parked-write blocks stand.
-- **0.1.29 (slice 30, pin `11cd443`)**: the tesla offhand placement link.
-  Gate first (`offhandlink-0.1.29/gate.log`): the jar's global
-  EntityPlaceEvent handler (TeslaCalibratorItem.java:36-57 — player
-  placement, offhand selection component present, placed block entity a
-  tesla receiver, key written at once; the receiver machine and the
-  hatch BEs both implement it) and the pin's per-part surfaces
-  (`ItemPart::on_block_placed_by` keyed by the placed stack's item, the
-  offhand slot read through slice 21's route, the merge_data link write)
-  — every part expressible. One placed-by Part now rides the receiver
-  item and each declared hatch item: a hand placement with a selected
-  calibrator (or handheld receiver) in the offhand writes that key onto
-  the fresh block entity, so the first readout already reads linked.
-  Proved in game: the empty-offhand control placement reads no_link on
-  its first readout and stays no_link at 0 FE under tower power; the
-  offhand-calibrator placement reads link success on its first readout,
-  counts in the tower fed set (receivers 3 parsed) and takes its exact
-  5120 FE third of one powered cycle; SELFTEST=teslaoffhand inverts
-  (EXIT:1). Deviation 39 updated (the placement link carries; the hatch
-  replace-swap offhand read, the slot admission filter and
-  cross-dimension reception stay deferred); deviations 40-43 unchanged.
-- **0.1.28 (slice 29, pin `11cd443`)**: the tesla interdimensional upgrade.
-  Gate first (`teslaupgrade-0.1.28/gate.log`): the jar's upgrade item
-  (EIItems.java:95, stacksTo 1, EPIC), the tower's one-stack upgrade slot
-  and its right-click consumption (TeslaTowerUpgradeComponent), and the
-  receiver checks (voltage first, then the interdimensional shortcut past
-  dimension and range) — and the pin surfaces per part (content item,
-  controller container, block-part use_item_on with set_item_slot,
-  block-entity enumeration). The slice-16/21 verdict
-  blocked(no tower upgrade-slot surface) is overturned: the tower
-  controller declares the upgrade slot, the held upgrade is consumed into
-  it by right-click, and while it holds the upgrade the network skips the
-  range test (scan by block-entity enumeration over loaded chunks within
-  512 blocks). The item is registered on the stick template (max_stack_size
-  1, rarity epic, jar generated model and byte-identical texture, lang,
-  creative tab); its MI assembler recipe is not carried. Proved in game:
-  the linked far receiver past the copper range reads too_far inert through
-  a powered cycle without the upgrade (near receiver takes all 15,360 FE),
-  the right-click consumes the upgrade from the hand (parsed 1 -> 0, slot
-  readout x1, receivers 2), and one upgraded cycle splits exactly (tower
-  16,000 -> 0 paying the 640 drain, far and near receivers 0 -> 7,680 FE
-  each); SELFTEST=teslaupgrade inverts (EXIT:1). Deviation 39 updated (the
-  slot admission filter stays blocked(no item-id resolution in
-  can_place_item); cross-dimension reception deferred); deviations 40-43
-  unchanged. The lethal coil's unpowered control is now asserted over two
-  windows (counter frozen at 0 FE) after a measured race at ticks 38 with
-  40 FE banked.
-- **0.1.27 (slice 28, pin `11cd443`)**: the crystallized honey food item and
-  its generated canned-food row. Gate first (`crystallizedhoney-0.1.27/gate.log`):
-  the jar's `EIItems.java:102` (plain item, food nutrition 3, saturation
-  modifier 0.3, fast, no remainder) and the pin's content-item template +
-  components surface against the canned-food precedent — every part
-  expressible. The item is registered on the apple template with
-  `minecraft:food` (nutrition 3, saturation 1.8) and the fast consumable,
-  the jar's generated model and byte-identical texture, lang and a creative
-  tab entry; its generated row (2 tin cans + 1 crystallized honey ->
-  2 canned food, 2 EU x 100, no remainder; 66 generated rows) joins the
-  shared canning table. Deviation 44's crystallized row is closed; its MI
-  blast-furnace/macerator production routes are deferred coverage.
-  `blazing_essence` and `steam` stay `blocked(WorldFluid.gas)`. Proved in
-  game: the glass-bottle wrong-container control inert parsed, then 2 tin
-  cans + 1 crystallized honey fill to 2 canned food with both inputs
-  consumed and exactly 2,000 FE spent; `SELFTEST=crystallizedhoney`
-  inverts (`EXIT:1`).
-- **0.1.26 (slice 27, pin `11cd443`)**: the EI manure and acid bucket pairs.
-  Gate first per fluid (`manureacids-0.1.26/gate.log`): the jar's bucket items
-  (`EIFluids.java:49-54`, holders register block + bucket item) and the pin's
-  `declare_world_fluid` surface re-verified — all six non-gas remaining fluids
-  expressible. Manure and composted manure switch to world fluids and
-  phosphoric acid, potassium chloride, potassium hydroxide and npk fertilizer
-  are declared as world fluids, bringing their liquid blocks and filled bucket
-  items, and their six generated fill+empty pairs (1,000 mB, 2 EU x 100; 65
-  generated rows) join the shared canning table. `blazing_essence` and `steam`
-  stay excluded `blocked(WorldFluid.gas)` (no gas form in `WorldFluid`,
-  re-grepped this slice); blazing essence is now the honey and distilled legs'
-  wrong-fluid control fluid. Proved in game: the 999 mB manure
-  insufficient-amount control inert parsed (bucket, 999 mB and 2,000 FE
-  unchanged), 1 empty bucket + 1,000 mB of manure fills to the manure bucket
-  (parsed 1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket
-  and 1,000 mB in tank 1; `SELFTEST=manureacids` inverts (`EXIT:1`).
-- **0.1.25 (slice 26, pin `11cd443`)**: the EI distilled water bucket pair. Gate
-  first per fluid (`bucketfluids-0.1.25/gate.log`): the jar's nine bucket items
-  (`EIFluids.java:44-56`, holders register block + bucket item) and the pin's
-  `declare_world_fluid` surface (bucket item, liquid block and flowing form
-  per fluid) — every non-gas remaining fluid expressible, none blocked except
-  the decided gas caveat. Minimal subset: distilled water switches to a world
-  fluid, bringing `extended_industrialization:distilled_water_bucket`, and its
-  generated fill+empty pair (1,000 mB, 2 EU x 100; 53 generated rows) joins the
-  shared canning table. `blazing_essence` and `steam` are excluded
-  `blocked(WorldFluid.gas)` (no gas form in `WorldFluid`); manure,
-  composted manure and the four acid/fertilizer pairs are deferred as
-  expressible (deviation 44). Proved in game: the manure wrong-fluid control
-  inert (parsed bucket, 1,000 mB and 2,000 FE unchanged), 1 empty bucket +
-  1,000 mB of distilled water fills to the distilled water bucket (parsed
-  1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and
-  1,000 mB in tank 1; the honey leg's wrong-fluid control moved to manure.
-  `SELFTEST=bucketfluids` inverts (`EXIT:1`); the honey, steel-tier,
-  canned-food and every earlier leg stay green.
-- **0.1.24 (slice 25, pin `11cd443`)**: the EI honey bucket pair. Gate first
-  (`buckets-0.1.24/gate.log`): the jar's nine bucket items
-  (`EIFluids.java:44-56`, holders register block + bucket item) and the pin's
-  `declare_world_fluid` surface (bucket item, liquid block and flowing form
-  per fluid; theurgy's sal-ammoniac bucket proves it in game at this pin) —
-  every deviation-44 fluid expressible, none blocked. Minimal subset: honey
-  switches to a world fluid, bringing `extended_industrialization:honey_bucket`,
-  and its generated fill+empty pair (1,000 mB, 2 EU x 100; 51 generated rows)
-  joins the shared canning table. The other EI fluids' pairs and the steam
-  pair are deferred as expressible (deviation 44; steam and blazing essence
-  with the no-gas-form caveat). Proved in game: the distilled-water
-  wrong-fluid control inert (parsed bucket, 1,000 mB and 2,000 FE unchanged),
-  1 empty bucket + 1,000 mB of honey fills to the honey bucket (parsed
-  1,000 -> 0 mB, 2,000 FE spent exact) and empties back to the bucket and
-  1,000 mB in tank 1. `SELFTEST=bucket` inverts (`EXIT:1`); the steel-tier,
-  canned-food and every earlier leg stay green.
-- **0.1.23 (slice 24, pin `11cd443`)**: the steel (steam) canning machine.
-  Gate first (`steamtier-0.1.23/gate.log`): the jar's steel tier
-  (`EIMachines.java:254-266`, `.steel().electric()`, steel-casing model and loot)
-  and every pin surface (fluids, container, block-entity tick) expressible —
-  no blocked part. MI's steel tier on the composter/brewery shape: a locked
-  4,000 mB steam slot ahead of the 16-bucket recipe tanks, no FE buffer, the
-  shared recipe table at a fixed 4 EU/t paid in steam (`SteelCanning` in the
-  runtime, `SteelCanningPart` in support; `info`/`fluid`/`fluiddrain` routed,
-  `energy` refused). Proved in game: the steam-less control runs nothing
-  (parsed steam unchanged, bottle and 350 mB of water untouched), and exactly
-  200 mB of steam buys one water bottle (parsed 200 -> 0, both inputs
-  consumed). `SELFTEST=steelcanning` inverts (`EXIT:1`); the canned-food and
-  every earlier leg stay green. Also fixed in this slice: the tesla
-  handheld/calibrator same-click clear race (guard widened by one tick).
-- **0.1.22 (slice 23, pin `11cd443`)**: the canning machine's generated families.
-  Gate first (`canning-0.1.22/census-verdicts.log`): 49 generated rows carry over
-  items this package or vanilla 26.3 registers — 45 canned-food rows (44 vanilla
-  foods plus the mulch; tin cans x ceil(nutrition/2) + 1 food -> that many canned
-  food, the stew/soups' bowl and the honey bottle's glass bottle coming back,
-  2 EU x 100) and the water/lava bucket fill+empty pairs (1000 mB, 2 EU x 100),
-  regenerated by tools/gen_canning_recipes.py. Blocked: the EI fluids' bucket
-  pairs and the steam pair (`blocked(extended_industrialization:<fluid>_bucket)`,
-  no bucket item registered here), the crystallized-honey row
-  (`blocked(extended_industrialization:crystallized_honey)`), other mods' foods
-  and fluids, and the steel canning tier (deviation 44). Proved in game:
-  2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE spent with both
-  inputs consumed, a glass-bottle wrong-container control inert.
-  `SELFTEST=canned` inverts the canned assertion (`EXIT:1`); every earlier leg
-  stays green in the same run.
-- **0.1.21 (slice 22, pin `11cd443`)**: the tesla handheld receiver and the
-  player receivers. The handheld receiver (`tesla_handheld_receiver`)
-  selects a transmitter's network key onto its stack by plain use (the
-  slot-write route slice 21 proved, no sneak), sneak-use air clears it, and
-  its carrier becomes a mobile receiver of that network in the transmitter
-  tick: no voltage check, link then per-axis range, one unified fair share
-  with the block receivers, and inside the carrier a sequential
-  armor-main-offhand fill through each item's energy capability. Blocked:
-  the modslot (Curios) contents part
-  (`blocked(no mod-slot contents surface in this package)`); the offhand
-  placement link and the interdimensional upgrade stand as deviation 39
-  records; craft recipes not carried (MI components). Proved in game:
-  selection flips the parsed tower readout to feed the carrier, one copper
-  cycle parsed exact (tower 16,000 to 0 paying 640 drain, the carrier's
-  flat drill 0 to 15,360 FE, the unlinked block receiver 0), a cleared
-  selection and an out-of-range carrier flat under power.
-  `SELFTEST=teslahandheld` inverts the carrier cycle (`EXIT:1`); every
-  earlier leg stays green in the same run.
-- **0.1.20 (slice 21, pin `11cd443`)**: the tesla calibrator and the lethal
-  coil, and the linking rule slice 16 deferred. The calibrator
-  (`tesla_calibrator`) selects a transmitter's network key onto its stack by
-  sneak-use and saves it on a receiver by plain use (written through the
-  inventory slot and the receiver's block entity — the routes slices 19-20
-  and the chest proved, where slice 16 read only the read-only use-event
-  field); a receiver now feeds only from its keyed transmitter (link, then
-  voltage, then range) and a fresh receiver is inert until calibrated. The
-  lethal coil (LV, 192,000 FE) hurts every living entity in its ±2 box for
-  2.0 from the package's own `tesla` damage type (registered from the
-  content datapack file, probed in game) every 20 paid ticks for 40 FE,
-  players behind the default-off toggle. Blocked/deviation: the handheld
-  and player receivers and the offhand placement link (expressible,
-  deferred), the interdimensional upgrade
-  (`blocked(no tower upgrade-slot surface)`), and the lethal coil's
-  fake-player source, placer exclusion, enchantment-module surcharge and
-  kill advancement (deviation 39); craft recipes not carried (MI
-  components). Proved in game: unlinked receivers inert under power
-  (`no_link`, 0 FE), the calibrator flipping the parsed `info` link to
-  `success` with slice 16's exact FE cycles (tower 16,000 to 0 paying 640
-  drain, receiver 0 to 15,360; coil fair shares), and the lethal cow falling
-  10.0 to 8.0 to 6.0 at exactly 40 FE a hit with unpowered and out-of-box
-  controls untouched and the player 20.0 kept (toggle off) to 18.0 (on).
-  `SELFTEST=tesla` and `SELFTEST=lethal` invert their legs (`EXIT:1`);
-  every earlier leg stays green in the same run.
-- **0.1.19 (slice 20, pin `11cd443`)**: the steam chainsaw and robot auto
-  feeder — the chainsaw holding an 18,000 mB water charge and fuel items on
-  the stack (aimed-at-water fill, one fuel item lights it, 5 water and 5 burn
-  ticks a tick while lit, log stripping, bucket auto-fill that drains its
-  bucket — the jar leaves the source full), and the feeder (655,360 FE)
-  feeding a hunger-≤18 carrier one canned food every 20 ticks for exactly
-  256 EU with the tin can back, plus the canned food and tin can items.
-  Behind the `steam`/`steamfill`/`steamfuel`/`feeder`/`feedercharge`/
-  `setfood` harness commands. Blocked/deviation: the fuel GUI click
-  (`blocked(no inventory-click transfer hook)`), nested-container feeder
-  extraction, the Curios shoulders slot and the fuel crafting remainder
-  (deviation 43); craft recipes not carried (MI components). Proved in game:
-  dry controls inert, the water aim fills to a parsed 18,000 mB, two coal
-  light on the first strip (exactly one consumed, none on the second while
-  burning) with water and burn falling together, the bucket top-up empties
-  its bucket, and the feeder takes hunger 10 to 12 for exactly 2,560 FE
-  (one canned food eaten, tin can back) with its no-food, full and flat
-  controls inert. `SELFTEST=steamfeeder` inverts the one-coal assertion
-  (`EXIT:1`); every earlier leg stays green in the same run.
-- **0.1.18 (slice 19, pin `11cd443`)**: the nano suit and electric tools — the
-  electric mining drill, electric chainsaw, nano saber, quantum nano saber and
-  ultimate laser drill (item energy buffers of 98,304,000 FE, the ultimate's
-  786,432,000 FE, at 2048 EU a use: a mined block, a landed hit, a strip, with
-  the 3x3 area at 6144 EU once and the saber sweep at 8192 EU; flat tools dig
-  at speed 0 and drop nothing, charged-correct at setting x10) and the nine
-  nano suit pieces (12,288,000 FE, the gravichestplate's 167,772,160 FE,
-  quantum pieces at the jar's empty defence map; a flat piece grants no
-  protection at all, a charged one 6 armor and its ability — night vision,
-  speed, step, flight through abilities). Behind the `tool`/`toolcharge`/
-  `toolset`/`suit`/`suitcharge` harness commands. Blocked/deviation: the
-  travelling sweep entity, the inventory-click and key-packet toggles, the
-  creative-flight attribute route, and MI's quantum attributes (deviation 42);
-  craft/assembler recipes not carried (MI components). Proved in game: the
-  drill charged through the capability mines diamond ore for exactly 20,480 FE
-  spent with the diamond out and the flat drill drops nothing, the chainsaw
-  strips for the same cost, one landed hit spends the same, and the worn
-  charged helmet grants night vision while draining 40 FE a tick (flat: none).
-  `SELFTEST=nanosuit` inverts the drill assertion (`EXIT:1`); every earlier
-  leg stays green in the same run.
-- **0.1.17 (slice 18, pin `11cd443`)**: the universal transformer — one buffer
-  of `200 * max(from,to)` EU (64,000 FE LV/LV, 256,000 FE LV/MV; declared at
-  the static EV/EV ceiling, deviation 41) whose tiers gate acceptance rather
-  than scale the FE: EU in is EU out, step-up feeds only the output face and
-  step-down/equal every other face, and the tick delivers only to TO-tier
-  neighbours. Set through the `transformer` command (from/to tiers + output
-  face saved), filled through the energy capability (`energypush`). Blocked:
-  source-tier admission (`blocked(no energy insert admission hook)`),
-  dynamic capacity/face routing in the static declaration, casing
-  slots/drops, the redstone gate and item exchange (deviation 41), and
-  superconductor pairings (`blocked(ModEnergyBuffer capacity i32 overflow)`);
-  the brief's conversion-ratio pointer corrected by the artefact (conserved
-  EU, tier gating). Proved in game: 25,600 FE filled through the capability
-  drains exactly to the LV receiver west in LV/LV (MV hatch east and the
-  north output-face receiver at 0), and exactly to the MV hatch on the west
-  output face in LV->MV step-up (east MV hatch and north LV receiver at 0),
-  with an SV pairing refused. `SELFTEST=transformer` inverts the equal-tier
-  assertion (`EXIT:1`); the chest, tesla, chainer, beacon, processing-array,
-  farmer, large-furnace, waste, composter, brewery, extractor, honey and
-  distilled legs stay green in the same run.
-- **0.1.16 (slice 17, pin `11cd443`)**: the large configurable chest — one 54-slot
-  pool (`large_configurable_chest`) open both ways on every face, each slot's pipe
-  insert/extract toggles and adjusted capacity saved per slot (the insert side
-  enforced through `can_place_item`, the extract side by the auto-extract tick),
-  and a tick that pushes the pipe-extractable stacks into the neighbour on its
-  configured output face when auto-extract is on. Behind the `chestslot`/
-  `chestout`/`itemput`/`itemtake` harness commands (no GUI, no menu). Blocked:
-  per-face modes (`blocked(no per-face container admission hook)`), the
-  capability extract gate (`blocked(no can-take/extract admission hook)`) and
-  lock-by-item (`blocked(no item-id resolution in can_place_item)`) — deviation
-  40; the brief's per-face routing pointer corrected by the artefact. Proved
-  in game: 5 cobblestone pushed through the west face land in slot 0, nothing
-  moves while auto-extract is off, a closed slot refuses the capability insert
-  (slot 0 empty, stack in slot 1) and an all-closed chest stores nothing, then
-  output east + extract on empties slot 0 into the east neighbour's slot 0 on
-  the tick and the stack leaves again through the item capability.
-  `SELFTEST=chest` inverts the moved assertion (`EXIT:1`); the tesla, chainer,
-  beacon, processing-array, farmer, large-furnace, waste, composter, brewery,
-  extractor, honey and distilled legs stay green in the same run.
-- **0.1.15 (slice 16, pin `11cd443`)**: the tesla family — the tesla coil
-  (LV, 192,000 FE buffer, 20 FE/t drain, 2,560 FE/t transfer, range 32), the
-  tesla tower multiblock (212 blocks over 17 layers in five winding tiers —
-  clean-stainless base, pipe centre, polished silver ball — matched fresh,
-  transmitting from its top-load source at the winding tier's
-  drain/transfer/range: copper 640 FE/t, 15,360 FE/t, 32), the tesla receiver
-  and the LV/MV/HV/EV receiver hatches (each `600 * eu` EU in FE), five
-  winding blocks and the polished silver casing. Linking is the
-  range-and-voltage rule (the calibrator family is
-  `blocked(no writable held-stack component in use hooks)`, the
-  superconductor hatch `blocked(ModEnergyBuffer capacity i32 overflow)`, the
-  lethal coil `blocked(no damage-type registration)` — deviation 39). Proved
-  in game: the copper tower forms (parsed `formed yes`, shape 0), a
-  mis-shaped tower holds its 16,000 FE fill and an unpowered one feeds
-  nothing, one cycle spends the fill to 0 (640 drain + 15,360 sent) with the
-  receiver reading back exactly 15,360 FE through `info` and drained through
-  the capability while the wrong-voltage MV hatch and the far receiver stay
-  inert, and the coil pays 20 FE and transmits 2,560 FE (1,280 FE fair share
-  to its receiver). `SELFTEST=tesla` inverts the tower cycle (`EXIT:1`); the
-  beacon, chainer, processing-array, farmer, large-furnace, waste, composter,
-  brewery, extractor, honey and distilled legs stay green in the same run.
-- **0.1.14 (slice 15, pin `11cd443`)**: the machine chainer and its relay — a
-  straight-line link machine (up to 64 connections: relays pass as filler, this
-  package's machines join, the first other block ends the chain, a parallel or cyclic
-  neighbouring chainer fails everything) whose energy handler forwards FE into each
-  linked electric machine's buffer capped at 3x the LV cable transfer (768 EU a tick)
-  from a declared 32,000 FE transit store, plus the plain machine chainer relay block.
-  The combined item/fluid handlers are `blocked(no proxy container/tank handler
-  registration)` (deviation 38). Proved in game: a stone in the line holds the store
-  at 2,000 FE with the target untouched, the relay linked with an empty store moves
-  nothing, and exactly one canning cycle's 2,000 FE forwards through the chain to
-  fill the chained machine's bottle with both stores parsed spent to 0 (product out
-  through the target's container). `SELFTEST=chainer` inverts the filled-bottle
-  assertion (`EXIT:1`); the beacon, processing-array, farmer, large-furnace, waste,
-  composter, brewery, extractor, honey and distilled legs stay green in the same run.
-- **0.1.13 (slice 14, pin `11cd443`)**: the electric beacon — a pyramid multiblock
-  controller (`electric_beacon`) over the jar's four registered shapes (34/83/164/285
-  members: beacon-base metal layers with a pipe-casing centre column over a steel casing
-  base) matched fresh in the runtime rule, reusing slice 11's casing blocks, and the
-  potion tick: one input slot and one bottle output slot on the controller with an LV
-  32,000 FE buffer, a potion consumed for its effects (instant effects skipped, at most
-  three, run length half the shortest effect — the 46-row vanilla table regenerated from
-  the pin's potion registry by `tools/gen_beacon_potions.py`) at 256 EU a tick per
-  effect, applied to the players in range (30/50/70/90 by layers) every 80 paid ticks.
-  Proved in game: the small shape forms (parsed `formed yes`), the mis-shaped,
-  beam-blocked, unpowered and out-of-range controls spend or apply nothing as upstream's
-  tick defines, and the applying fill's 32,000 FE spends to 0 with `minecraft:speed`
-  applied to the player in range (read back through `ctl effects`, the emptied bottle out
-  through the container). `SELFTEST=beacon` inverts the applied effect (`EXIT:1`); the
-  processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey
-  and distilled legs stay green in the same run.
-- **0.1.12 (slice 13, pin `11cd443`)**: the processing array — an electric multiplied
-  multiblock controller (`processing_array`) over the jar's four registered shapes
-  (depths 3/5/7/9, 26–80 members: clean stainless casing, centre pipe column, glass
-  middle-row sides) matched fresh in the runtime rule, two casing blocks in this package's
-  namespace, and a machine slot (slot 4) taking whole electric crafting machine items:
-  the placed machine's recipe type runs (canning, composter, brewery — the electric
-  families this port registers), the batch capped by the placed count clamped to the
-  shape's cap (8/16/32/64) at `processingArrayEU` 1.0. Proved in game: the small shape
-  forms (parsed `formed yes`), one canning machine fills one glass bottle from 350 mB of
-  water for exactly 2,000 FE (parsed FE 2000 → 0, batch 1) with the product out through
-  the container capability, and a mis-shaped control missing one casing corner spends and
-  runs nothing until completed. `SELFTEST=processing_array` inverts the product assertion
-  (`EXIT:1`); the farmer, large-furnace, waste, composter, brewery, extractor, honey and
-  distilled legs stay green in the same run.
-- **0.1.11 (slice 12, pin `11cd443`)**: the large furnace family — four batching
-  multiblock controllers (`large_steam_furnace`, `large_electric_furnace`,
-  `large_steam_macerator`, `large_electric_macerator`) over three-layer 3×3 shapes
-  matched fresh in the runtime rule (fire-clay/bronze plated layers, heatproof casing
-  around a cupronickel or kanthal coil layer, roofed plated-brick layers; 25 members a
-  shape), five casing/coil blocks in this package's namespace, and the multiplied tick
-  (batch multiplier from inputs present and output room, caps 8/16/16/32 by tier, EU
-  at 75% of the recipe's total). The furnace recipes are MI's smelting conversion (67
-  rows regenerated from the prepared 26.3 smelting recipes at 2 EU × cooking time);
-  the macerators carry the 13 plain deterministic vanilla rows. Proved in game: all
-  four shapes form (parsed `formed yes`), one batch cycle spends its store to 0
-  (steam 2,400 → 0 mB for 8 stone; FE 18,000 → 0 for 6 stone on cupronickel and
-  24,000 → 0 for 8 on kanthal; FE 24,000 → 0 for 16 cobblestone; steam 1,200 → 0 for
-  8 cobblestone) with products out through the container capability, and a steam
-  furnace missing one fire-clay block smelts nothing until completed.
-  `SELFTEST=large_furnace` inverts the steam-furnace batch (`EXIT:1`); the farmer,
-  waste, composter, brewery, extractor, honey and distilled legs stay green in the
-  same run.
-- **0.1.10 (slice 11, pin `11cd443`)**: the farmers in their steam and electric tiers
-  (`extended_industrialization:{steam,electric}_farmer`) — the first multiblock family: a
-  3×3 casing tower over a dirt disc matched fresh in the runtime rule (smallest shape built:
-  26 base blocks, 9 pipe blocks, 52 dirt tiles; all registered sizes generated and
-  unit-tested), four casing blocks in this package's namespace, and the tier ticks (steam
-  32 mB a tick harvesting every 40, electric 64 EU a tick harvesting and planting every 5)
-  over tall-crop and bush-crop harvesting (drops rolled per block through the pin's
-  block-drops read) and block-item planting. Proved in game: both documented shapes form
-  (parsed `formed yes`), one cycle spends its store to 0 (parsed FE 3,200 → 0, steam
-  1,280 → 0 mB) for 2 sugar cane out through the container capability, the electric farmer
-  plants a sapling from its inputs on a second cycle, and a steam farmer missing its centre
-  pipe block spends and harvests nothing until completed. `SELFTEST=farmer` inverts the
-  electric harvest (`EXIT:1`); the waste, composter, brewery, extractor, honey and distilled
-  legs stay green in the same run.
-- **0.1.9 (slice 10, pin `11cd443`)**: the waste collectors in their three tiers
-  (`extended_industrialization:{bronze,steel,electric}_waste_collector`) on slice 6–7's
-  fluid-harvesting framework — a locked steam input ahead of the manure output on bronze
-  (8 buckets, 1 mB a tick) and steel (16 buckets, 2 mB a tick), the 32-bucket manure tank
-  alone behind the LV buffer on electric (4 EU a tick = 40 FE a tick, 12,000 FE a 300-tick
-  cycle), no item slots. The source is an animal standing over the machine (one counted,
-  however many stand there); every 300 paid ticks harvests 500 / 1,000 / 2,000 mB of
-  `extended_industrialization:manure` (slice 8's declared fluid, the composter's input).
-  Proved in game on all three tiers: exactly one cycle's store spent to 0 (parsed FE
-  12,000 → 0, steam 600 → 0, steam 300 → 0) for the exact manure out through the fluid
-  capability; a source-less powered electric control and a steam-less steel control with an
-  animal over it spend and harvest nothing. `SELFTEST=waste` inverts the electric harvest
-  (`EXIT:1`); the composter, brewery, extractor, honey and distilled legs stay green in the
-  same run.
-- **0.1.8 (slice 9, pin `11cd443`)**: the brewery in its two tiers
-  (`extended_industrialization:{steel,electric}_brewery`) — three item inputs, three item
-  outputs, a 32-bucket blazing-essence input tank, the steel tier paying EU out of a locked
-  steam slot ahead of the recipe tank (4,000 mB at 4 EU/t), the electric tier on slice 1's LV
-  buffer and tick. `extended_industrialization:blazing_essence` is declared tank-only; the
-  jar holds no brewery data recipes, so the whole set is upstream's generated family (4 base
-  potions + 1 reagent + 1 mB essence → 4 brewed potions, 4 EU × 100; 279 vanilla rows at 26.3
-  regenerated from the prepared resources by `tools/gen_brewery_recipes.py`). Proved in game:
-  electric for exactly 400 EU and 1 mB of essence (4 awkward potions in slot 3), steel for
-  exactly 400 mB of steam after a steam-less control ran nothing. `SELFTEST=brewery` inverts
-  the slot-3 assertion (`EXIT:1`); the composter, extractor, honey and distilled legs stay
-  green in the same run.
-- **0.1.7 (slice 8, pin `11cd443`)**: the composter in its three tiers
-  (`extended_industrialization:{bronze,steel,electric}_composter`) — two item inputs, two item
-  outputs, 16-bucket manure-in and composted-manure-out tanks, the steam tiers paying EU out of
-  a locked steam slot ahead of the recipe tanks (bronze 2,000 mB at 2 EU/t, steel 4,000 mB at
-  4 EU/t), the electric tier on slice 1's LV buffer and tick. `extended_industrialization:manure`
-  and `…:composted_manure` are declared tank-only; the jar's one manager recipe (bone meal +
-  mulch + 150 mB manure → 200 mB composted manure, 4 EU × 100) and its generated family (every
-  vanilla compostable at upstream's amount → 2 bone meal, 2 EU × 100; 122 rows regenerated from
-  the prepared resources by `tools/gen_composter_recipes.py`) both run. Proved in game: electric
-  manager for exactly 400 EU (200 mB out of tank 1 through the capability), bronze generated for
-  exactly 200 mB of steam after a steam-less control ran nothing, steel manager for exactly
-  400 mB of steam (200 mB out of tank 2); 4 pumpkin pies → 2 bone meal in slot 2.
-  `SELFTEST=composter` inverts the manager-output assertion (`EXIT:1`); the extractor, honey and
-  distilled legs stay green in the same run.
-- **0.1.6 (slice 7, pin `11cd443`)**: `extended_industrialization:steel_honey_extractor` — the
-  steam twin of slice 6's electric extractor: a 16,000 mB steam input tank and a 16,000 mB honey
-  output tank, no FE buffer, no item slots, on the `minecraft:furnace` template so its `facing`
-  state names the hive it works. The runtime rule (upstream's generated one): 2 mB of steam a
-  tick with a hive in front, and every 100 paid ticks one `honey_level` for 200 mB of honey —
-  the level taken only when the whole amount fits (slice 6's fix kept). Proved in game: level
-  3 → 2 read off the hive block, the steam tank parsed 200 → 0 mB for 200 mB of honey, the
-  honey out through the fluid capability from tank 1; a steam-less control facing a hive
-  harvests and takes nothing. The steel phase runs before the electric one, so the extended
-  `SELFTEST=extractor` inverts on the steel harvest (`EXIT:1`); the electric extractor, both
-  honey-canning legs and both distilled phases stay green in the same run.
-- **0.1.5 (slice 6, pin `11cd443`)**: `extended_industrialization:electric_honey_extractor` — a
-  32,000 FE insert-only buffer, one 32,000 mB honey tank (output only), no item slots, on the
-  `minecraft:furnace` template so its `facing` state names the hive it works. The runtime rule
-  (upstream's generated one): 4 EU a tick with a beehive in front, and every 100 paid ticks one
-  `honey_level` for 400 mB of honey — the level taken only when the whole amount fits (the
-  full-tank defect above). Proved in game: level 3 → 2 read off the hive block, 400 mB in the
-  tank for exactly 400 EU spent, the honey out through the fluid capability; a hive-less powered
-  control spends and harvests nothing. `SELFTEST=extractor` inverts the harvest (`EXIT:1`).
-- **0.1.4 (slice 5, pin `11cd443`)**: `extended_industrialization:honey` declared (`declare_fluid`)
-  alongside steam and distilled water; the jar's two honey canning rows join the pure runtime
-  table (glass bottle + 250 mB honey → honey bottle; honey bottle → glass bottle + 250 mB, both
-  2 EU × 100); `/extended_industrialization fluid` takes a `honey` spelling (canning machine
-  only; panels and boilers refuse it). Proved in game on a second canning machine: 1,000 mB of
-  honey filled through the command, one glass bottle + 250 mB → one honey bottle with both
-  consumed (1,000 → 750 mB), emptying returns the glass bottle and 250 mB to tank 1; the water
-  pair and both distilled-water phases still run green in the same leg. `SELFTEST=honey` inverts
-  the honey-bottle assertion (`EXIT:1`).
-- **0.1.3 (slice 4, pin `11cd443`)**: re-cut to Horizon `11cd4438…` + mixins `e59da909…`.
-  `extended_industrialization:distilled_water` declared (`declare_fluid`) alongside steam;
-  `/extended_industrialization fluid <amount> <pos> <fluid>` takes `water` or
-  `distilled_water` (each machine refuses the other's water type), filling through the fluid
-  capability first and through the saved `fluids` compound where the capability refuses a mod
-  fluid. Proved in game: an LV panel on distilled water reads `rate 480 FE/t`, rises at 1.5×,
-  spends distilled water and wears its cell 27 ticks against the dry panel's 50 over the same
-  window; a bronze boiler on distilled water makes steam at `calcification 0%` after 40 ticks
-  and does not advance across the 50.5% rounding edge (50%) where the plain-water boiler beside
-  it crosses to 51%. `SELFTEST=distilled` inverts the 1.5× rise assertion (`EXIT:1`).
-
-## Verification
-
-Pin **`0a875da91dbb0fdcb7ba8c42c11341aa229af51a`**, mixins
-**`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`**; SDK `ports/_shared/sdk/0a875da/` (fetched into the
-port's `.horizon/sdk`, `build.commit` = the pin). Every build, test and game leg ran through
-`ports/tools/build-slot.sh` (never a bare `cargo`/`horizon.py` build; `CARGO_INCREMENTAL=0`; no
-`--target-dir`), and the game is the launcher's build of this package
-(`native-0a875da-b2fb5f3bcd58`, `native-mods.json` pin = the campaign pin). The second `fits` run is
-the one exception to the remote runner: the second machine's GitHub API answers 403, so `--build
-0b14f8a` ran with `BUILD_LOCAL=1` through the same slot.
-
-### Ladder — 0.1.37 (the lethal coil enchantment module, pin `7ec3f5b`)
-
-Gate first (`enchantmodule-0.1.37/gate.log`): upstream surcharge path
-cited (`LethalTeslaCoilMachineBlockEntity` cost supplier +
-`EnchantmentModuleComponent`, `EIDamageTypes.teslaFakePlayer:44-56`,
-tag = [looting_module], datamap LV fallback 32 EU / level 1); this
-package today had no item, no slot, no state (grep verdicts in the gate);
-pin surfaces per part (item carry-over, `block_container` + tower-insert
-precedent, `registry_entry_in_tag` admission, runtime surcharge table).
-Verdict: minimal module+surcharge subset expressible; the fake's
-enchanted sword deferred by proof scope. Queue at dispatch: local 5/5
-running, 13 waiting — compile steps forwarded first (`BUILD_LOCAL`
-unset); launcher/e2e scoped-local only after their logged forwarded
-failures of those exact legs (exit 7 / remote missing horizon-ctl), with
-the pin-built override. Two in-game findings fixed along the way: the
-tick reads the BE's mirrored module string, not the slot (a BE is out of
-the world during its own tick, `e2e-0.1.37-default-red-cowread.log`);
-a criterion fire refused at the kill tick pends and retries bounded
-(`killcrit_pending`, cap 100). Harness order note: the module legs run
-before the killadvancement wither leg, because once the advancement is
-granted in a run the pin legitimately never calls the criterion test
-again (`e2e-0.1.37-default-red-postgrant.log`). Legs `--headless`; no
-screenshot, every claim a parsed readout.
-
-| Step | Result |
-|---|---|
-| TDD RED | forwarded filtered test, exit 101 (`sdk-test-red.log`: module fns/consts missing, `step` arity); pending-helper red exit 101 (`sdk-test-red2.log`) |
-| unit | forwarded, **247 passed** (was 244: +2 surcharge tests, +1 pending test), 0 failed (`sdk-test-fresh2.log`) |
-| clippy / fmt | clippy exit 0 forwarded (`sdk-clippy3.log`); fmt-check exit 0 (`sdk-fmt4.log` lineage, fixes through scoped-local fmt slots) |
-| generators | `gen_casing.py --check` exit 0 forwarded (`sdk-generators.log`) |
-| package build x2 + check/fits | byte-identical, **491,481 B**, sha256 `d03eb6d1927dbf3dcd51df6e290070c0a7df78492e76c971f48f2db43112c8f5`; check/fits exit 0 at the full pin (`sdk-build-check-fits-final2.log`) |
-| dialect / verify | 54 files 26.3 dialect (`sdk-dialect-final2.log`); verify-package 1/1 exit 0 (`sdk-verify-package-final2.log`) |
-| launcher build | forwarded exit 7 (`launcher-build-forwarded.log`); scoped-local pin-built override exit 0, `native-7ec3f5b-8cc99e2a84a8` (`launcher-build-final3.log`; one transient export refusal at `launcher-build-final2.log` exit 10, succeeded on retry) |
-| in-game | **PASS** + `EXIT:0` (`e2e-0.1.37-default.log`, package line pins the sha256 above): fitted coil fresh readout `module extended_industrialization:looting_module` at `at 360 FE`; hit 1 parsed exact 1800 -> 1440 FE (360 spent, cow 10.0 -> 8.0, placer 20.0, log:1083); kill over five 360 hits with fake Tesla credit kept and `killcrit mismatch` after the cow (log:1092); module-less control plain 40 FE a hit (`at 40 FE`, 200 FE over five hits, killcrit mismatch, log:1113); then the killadvancement legs in the same run (cow mismatch log:1139, wither passed log:1153, differential none log:1174) and the fakeplayer, smalllists, arraybatch, mojangtables and tesla legs green, ending PASS + EXIT:0. Red legs kept: `-red-cowread` (tick slot read), `-red-killcrit`/`-red-stalegame` (refused fire), `-red-postgrant`/`-red-helper`/`-red-glob`/`-red-select`/`-red-wither` (harness order/helpers/wither freeze) |
-| counterfactual | forwarded attempt logged (`selftest-forwarded-attempt.log`); scoped-local `SELFTEST=enchantmodule` → `FAIL: SELFTEST: the fitted module surcharged the first hit by exactly 360 FE (1800 -> 1440, cow 8.0), so the surcharge assertion is alive` + `EXIT:1` (`e2e-0.1.37-selftest-enchantmodule.log:1163-1165`) |
-
-### Ladder — 0.1.36 (the lethal coil kill advancement, pin `7ec3f5b`)
-
-Resumed after the 2026-12-14 campaign pause from
-`killadvancement-0.1.36/STOPPED.md`: the gate and the two red tests were
-adopted; the red run was executed forwarded (exit 101, `sdk-test-red.log`),
-then implemented. Queue states seen: local slots saturated at dispatch
-(5/5, 16 waiting in the pre-pause check; 4/5, 0 waiting at resume), so every
-compile step ran forwarded first (`BUILD_LOCAL` unset, bare `cargo` via
-PATH); scoped-local only for the launcher builds and e2e legs after their
-logged forwarded failures (launcher exit 7, e2e remote missing horizon-ctl),
-with the pin-built launcher override. Two in-game defects were found and
-fixed during the proof legs, both in this slice's new code/data: a
-just-killed entity still reads as living in the hurt tick, so death is
-health None-or-zero, not `living` absence (`e2e-0.1.36-default-red-deathdetect.log`,
-probe run `e2e-0.1.36-default-red-none.log`); and a parentless shown
-advancement root without a background is rejected by the pin's advancement
-parser, so the shipped kill-wither advancement carries the vanilla stone
-background (`e2e-0.1.36-default-red-nobackground.log`). The legs are
-`--headless`; no screenshot exists and every claim is a parsed readout.
-
-| Step | Result |
-|---|---|
-| gate (adopted) | per-part citations (`killadvancement-0.1.36/gate.log`): upstream award path `:133-142`, trigger id, entity-predicate semantics; pin `player_trigger_criterion` + conditions-as-test-input + recorder readback — **expressible**, surcharge stays `blocked(no enchantment-module state on the lethal coil in this package)` |
-| TDD RED | forwarded filtered test, exit 101 (`sdk-test-red.log`: `LETHAL_KILL_TRIGGER_ID`, `lethal_kill_criterion_matches`, `lethal_killcrit_state` not found) |
-| unit | forwarded, **244 passed** (was 242: +2 kill-criterion tests), 0 failed (`sdk-test-fresh2.log`) |
-| clippy / fmt | clippy exit 0 forwarded (`sdk-clippy3.log`; first pass flagged three collapsible forms in the new code, `sdk-clippy.log`); fmt-check exit 0 forwarded (`sdk-fmt4.log`, fix applied through a scoped-local fmt slot) |
-| generators | `gen_casing.py --check` exit 0 forwarded (`sdk-generators.log`) |
-| package build x2 + check/fits | builds byte-identical, **486,646 B**, sha256 `4027bfc3d74e3a32eea5dd39a4714f8d6d6b5c46fa57ead5eda896595a133471`; check/fits exit 0 at the full pin (`sdk-build-check-fits-final2.log`) |
-| dialect / verify | 54 recipe/loot files in the 26.3 dialect (`sdk-dialect-final2.log`); verify-package 1/1 exit 0 (`sdk-verify-package-final2.log`) |
-| launcher build | forwarded exit 7 (remote lacks the 7ec nightly/MC install, `launcher-build-forwarded.log`); scoped-local pin-built override exit 0 (`launcher-build-final2.log`, `HORIZON_LAUNCHER_OVERRIDE` set, `native-7ec3f5b-0f21883d09da` the final game; intermediate probe builds `launcher-build-probe.log`) |
-| in-game | **PASS** + `EXIT:0` (`e2e-0.1.36-default.log`, package line pins the sha256 above): fresh hand coil readout `placer recorded, fake Tesla <uuid>, killcrit none` (log:1068); cow killed at exactly 40 FE a hit (5 hits, 200 FE) → `cow killcrit mismatch parsed exact` (log:1083, placer 20.0 kept); wither brought to 2 HP (`Applied 298.0 damage`, log:1088) and killed in the box → `wither killcrit passed parsed exact` (log:1117, placer 20.0; the same leg in `e2e-0.1.36-default-red-floor2.log` shows the game's completion chat `Player… has completed the challenge [advancements.extended_industrialization.lethal_tesla_coil_kill_wither.title]`); setblock differential (placer none, fake none, killcrit none fresh) cow killed at 40 FE a hit → `differential killcrit none parsed exact` (log:1138, player hurt to 11.0 as a non-placer over the five hits); fakeplayer (log:1058), placer exclusion + differential (log:1039), smalllists, arraybatch, mojangtables and tesla legs green in the same run, ending PASS + EXIT:0 |
-| counterfactual | forwarded attempt logged (`selftest-forwarded-attempt.log`, remote infra fail), then scoped-local: `SELFTEST=killadvancement` → `FAIL: SELFTEST: the wither kill fired the criterion on the placer and it passed (killcrit … killcrit passed …), so the criterion assertion is alive` + `EXIT:1` (`e2e-0.1.36-selftest-killadvancement.log:1196-1198`) |
-
-### Ladder — 0.1.35 (the lethal coil fake-player source, pin `7ec3f5b`)
-
-Finished by adoption. The predecessor slice died (provider denied) after the
-default PASS; its evidence in `fakeplayer-0.1.35/` was re-read claim by claim
-(package sha256 re-measured on disk, every exit line checked) and adopted.
-Adopted without rerun: gate `gate.log` (EXPRESSIBLE), TDD-red
-(`sdk-test-red.log`, exit 101, `lethal_fake_player` not found), unit
-(`sdk-test-fresh.log`, 242 passed, was 241), clippy (`sdk-clippy.log`,
-CLIPPY_EXIT:0), fmt (first check `sdk-fmt.log` FMT_EXIT:1 on this slice's
-spots, fixed, `sdk-fmt2.log` FMT_EXIT:0), generators
-(`sdk-generators.log`, GEN_EXIT:0), package build twice byte-identical plus
-check and fits (`sdk-build-check-fits.log`, BUILD1_EXIT:0, BUILD2_EXIT:0,
-CHECK_EXIT:0, FITS_EXIT:0, 483,618 B, sha256
-`60df0697bf4efe6015eaabbafd22a9ea9f8365d20dded1a868b71b3618824b87`), dialect
-(`sdk-dialect.log`, 54 recipe/loot files in the 26.3 dialect), verify-package
-(`sdk-verify-package.log`, 1/1 package(s) verified; its `tests 76 passed`
-line is that tool's own sdk-test.log artefact read, the fresh unit run above
-is the 242), launcher build (`launcher-build-forwarded.log` exit 7 remote
-lacks the nightly/MC install, then the pin-built override scoped-local
-`launcher-build-0.1.35.log` LAUNCHER_EXIT:0, native-7ec3f5b-505833823689)
-and the default in-game leg (`e2e-0.1.35-default.log` PASS + EXIT:0, package
-line pins the sha256 above). Redone by this finish: the missing
-`SELFTEST=fakeplayer` counterfactual on the final bytes, this notes finish
-and the fresh gates. Queue state at adoption: local slots saturated (5/5
-running, 11-12 waiting), no orphan extended_industrialization lease; no
-compile step was rerun, so placement needed no new decision. The legs are
-`--headless`; no screenshot exists and every claim is a parsed readout.
-
-| Step | Result |
-|---|---|
-| in-game (adopted default) | **PASS** + `EXIT:0` (`e2e-0.1.35-default.log`): hand-placed coil readout `placer recorded, fake Tesla 9377b6f7-558e-3e46-92cf-d0ff00ef78d8` (log:1006); three paid hits parsed exact (cow 10.0 -> 8.0 -> 6.0 -> 4.0 at exactly 40 FE a hit, placer 20.0 kept, log:1018-1030, out-of-box cow 10.0 and unpowered window inert); setblock differential readout `placer none, fake none` hurts the same player 20.0 -> 18.0 (cow 4.0 -> 2.0, coil 40 -> 0 FE, log:1033-1037); fake-credit leg: cow gone at 40 -> 0 FE with placer 20.0 kept (log:1053), saved placer data `9377b6f7-558e-3e46-92cf-d0ff00ef78d8` (log:1054), `fake-player credit parsed exact (fake Tesla 9377b6f7-558e-3e46-92cf-d0ff00ef78d8 == saved placer, cow died 40 -> 0 FE spent, placer 20.0 kept)` (log:1055-1056); tesla, mojangtables, smalllists and arraybatch legs green in the same run |
-| counterfactual (redone here) | forwarded attempt first (`selftest-forwarded-attempt.log`: forwarded to the remote runner, EXPORT_BUILD_EXIT:7, remote missing horizon-ctl, infra fail only), then scoped-local with `HORIZON_LAUNCHER_OVERRIDE` set to the pin-built launcher and the launcher env exported: `FAIL: SELFTEST: the lethal coil credited fake Tesla 0a07724c-77f8-3c44-89ae-28c9cd0f4138 (the recorded placer 0a07724c-77f8-3c44-89ae-28c9cd0f4138) as its cow died for exactly 40 FE, so the credit assertion is alive` + `EXIT:1` (`e2e-0.1.35-selftest-fakeplayer.log`, lines 1137-1139; package line 13 pins sha256 `60df0697...4b87`; the placer hits and the setblock differential parsed exact earlier in the same run, lines 1025 and 1038). A first scoped-local invocation exited 127 before launch on a wrong relative script path (`selftest-local-attempt1-127.log`); the rerun from the port directory is the leg above. The slot wrapper printed a post-release `e2e: command not found` (exit 127) after releasing the slot at exit 1; the leg's own EXIT:1 lines are the evidence. No product defect was exposed, so no source changed in this finish |
-
-### Ladder — 0.1.34 (the array brewery batch, pin `7ec3f5b`)
-
-Re-cut first at `7ec3f5b` (repin adoption landed beforehand): manifest pin
-flipped by `repin-port.sh --apply` (`repin-apply.log`), runtime 240 green at
-the new pin with no signature-break adaptations (`sdk-test-recut.log`), recut
-package built twice identical with check/fits at the full pin
-(`sdk-build-check-fits-recut.log`, `sdk-fits-recut2.log`: 480,922 B, sha256
-`2ee3e7a5…55c1bd`), and the recut e2e PASS on recut bytes
-(`e2e-0.1.33-recut-default.log`, package line pins that sha). Compile steps
-forwarded first (`BUILD_LOCAL` unset) throughout — the local queue was
-saturated (5/5 running, 17–19 waiting at every check). The launcher game
-builds used the pin-built launcher override
-(`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`,
-release 0.2.109 bypassed, logged in both launcher logs): the forwarded
-launcher build failed fresh with exit 7 (remote lacks the 7ec nightly/MC
-install, `launcher-build-forwarded.log`), the first scoped-local attempt
-exited 127 on a wrong relative path in my invocation (`launcher-build.log`,
-corrected in the override retry), and the override builds are exit 0
-(`native-7ec3f5b-dc4651200bf6` recut, `native-7ec3f5b-1a71286d83dc` 0.1.34).
-The e2e legs are scoped-local launcher-path slots (the script names absolute
-launcher-game paths the runner keeps local; the forwarded e2e cannot carry
-the local GAME/CTL).
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | upstream array/brewery citations + pin per-part greps at `7ec3f5b` (`arraybatch-0.1.34/gate.log`) | all parts **expressible**: placed-machine recipe type, count-capped multiplier, EU percent 1.0, generated brewery row (4+1+1 mB → 4, 4 EU x 100), slice-32 brewing candidates, array FE buffer |
-| the slice's tests (RED) | `cargo test --offline the_array_b` through the forwarded slot with the two batch tests and no implementation | **2 failed**, exit 101 (`sdk-test-red.log`: "the brewery batch started", "the two-brewery batch finished") |
-| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset) | **241 passed** (was 240: −1 deferred test, +2 batch tests), 0 failed (`sdk-test-fresh.log`) |
-| lints + format | `cargo clippy --all-targets --offline -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | clippy exit 0, 0 warnings (`sdk-clippy.log`); fmt-check exit 0 (`sdk-fmt.log`; first check `sdk-fmt-first.log` flagged only this slice's three spots, fixed to the rustfmt output) |
-| generators | `tools/gen_casing.py --check` through the forwarded slot (step probe) | exit 0, 8 textures match (`sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice, second build `cmp` against the first | **482,663 B**, SHA-256 `1fc85d4a340332a26a39ffd5adb21b6ef7235a50295714a3e121ec00e90c46c1`, `LADDER:builds-identical` (`sdk-build-check-fits.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 7ec3f5b46c…` in the same forwarded slot run | exit 0: `extended_industrialization 0.1.34 (native-mod, format native-1/7ec3f5b…/e59da909…, for 26.3)`, 482,663 bytes at the sha256 above; `7ec3f5b made for` (`sdk-build-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`sdk-verify-package.log`) |
-| launcher build | forwarded first: exit 7 (remote nightly/MC absent); scoped-local pin-built override | exit 0, `native-7ec3f5b-1a71286d83dc` with `0.1.34` (`launcher-build-0.1.34.log`; recut game `launcher-build-override.log`) |
-| in-game | launcher game through `build-slot.sh e2e` (scoped-local slot, launcher env exported) | **PASS** + `EXIT:0` (`e2e-0.1.34-default.log`, package line pins the sha256 above): empty-slot control parsed inert (FE 4000 intact, essence 1 intact, inputs intact, `active none`, log:652), placed brewery started `active generated:brewing|minecraft:brewing/potion_water_nether_wart` (log:656) and brewed 4 awkward potions in slot 2 for exactly 4,000 FE (parsed 4000 → 0, batch 1, log:657-659) with inputs consumed; the mojangtables (canning/compost/brewery standalone/furnace/beacon-refusal), lethal-placer (placer recorded, cow at 40 FE a hit, placer kept; setblock differential), tesla and smalllists legs stay green in the same run |
-| counterfactual | `SELFTEST=arraybatch tools/e2e.sh` (scoped-local slot, launcher env) | `FAIL: SELFTEST: the processing array brewed minecraft:potion(minecraft:awkward) x4 for exactly 4000 FE, so the assertion is alive` + `EXIT:1` (`e2e-0.1.34-selftest-arraybatch.log`) |
-
-One `InvalidStack` block-entity writeback rejection appears once in the
-selftest log's fail dump at the count-modify tick of the array leg (the x4
-water stack before the machine widens it); it has no parsed effect — both
-legs assert the same exact readouts. The legs are `--headless`; no
-screenshot exists and every claim is a parsed `ctl`/`info` readout.
-
-### Ladder — 0.1.33 (the smalllists runtime reads, pin `11cd443`)
-
-Finished at `11cd443` as briefed (PR-consistent fix for open PR #1930; the
-campaign pin moved to `7ec3f5b` mid-campaign and in-flight `11cd443` slices
-finish as briefed, frozen-evidence launcher-copy precedent of slices 32–33:
-the frozen `launcher-game-11cd443.sh` copy lives in this port's `tools/` and
-in the slice evidence dir, shared tooling untouched). Every compile step ran
-forwarded first (`BUILD_LOCAL` unset); the scoped-local steps are the launcher
-build and the e2e legs, each after its logged forwarded failure of that exact
-step (shared launcher script forwarded: exit 5 pin refusal
-`launcher-build-forwarded-shared.log`; frozen copy forwarded: exit 5 remote
-SDK-index refusal `launcher-build-forwarded.log`; forwarded e2e: EXIT:1
-missing horizon-ctl on the remote `e2e-0.1.33-forwarded-attempt.log`).
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | per-list upstream source + consumption sites + pin runtime-read greps at `11cd443` (`smalllists-0.1.33/gate.log`) | all three **expressible**: farmer dirt via the shipped EI `farmer_dirt` tag + `block_in_tag`; strip via `minecraft:logs`/`bamboo_blocks` + registry twin; flatten via `minecraft:turns_into_dirt_path` + `dirt_path` existence (dirt excluded) |
-| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the new rule tests and no implementation | compile failed, exit 101, 22 errors (`smalllists-0.1.33/sdk-test-red.log`) |
-| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset), fresh after fmt | **240 passed** (was 239), 0 failed (`sdk-test-fresh.log`) |
-| lints + format | `cargo clippy --all-targets --offline -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | clippy exit 0, 0 warnings (`sdk-clippy.log`); fmt-check exit 0 after layout fixes (`sdk-fmt.log` first check showed only this slice's spots, `sdk-fmt3.log` clean) |
-| generators + shipped-source grep | `tools/gen_casing.py --check` through the forwarded slot (step probe); grep of shipped `src/` for the three list names | gen exit 0 (`sdk-generators.log`); grep **0 hits**, exit 1 (`shipped-src-grep.log`, empty) — the names are gone, the package copy greps clean too |
-| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice, second build `cmp` against the delivered copy | **480,827 B**, SHA-256 `43c89d3fd9137444837b2957b83944e8c015c7df601c10aecc9f76bdbc1f7843`, `LADDER:builds-identical` (`sdk-build.log`, `sdk-check-fits.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | exit 0: `extended_industrialization 0.1.33 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 480,827 bytes at the sha256 above; `11cd443  made for` (`sdk-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`sdk-verify-package.log`) |
-| launcher build | forwarded first: shared script exit 5 (pin flip), frozen copy exit 5 (remote SDK index holds the 7ec3f5b index); scoped-local frozen copy for that exact step | exit 0, `native-11cd443-69c8b4f8e0c3` with `0.1.33` (`launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` (forwarded first: EXIT:1 missing horizon-ctl, `e2e-0.1.33-forwarded-attempt.log`; scoped-local launcher-path slot with the frozen copy's env exports) | **PASS** + `EXIT:0` (`e2e-0.1.33-default.log`, package line pins the sha256 above); farmer disc tile parsed exact (grass_block `formed yes`, stone `formed no`, dirt `formed yes`), chainsaw strip `oak_log -> stripped_oak_log` at exactly 20,480 FE spent, lit steam saw strips parsed, drill flatten `grass_block -> dirt_path` for exactly 20,480 FE with plain dirt inert, and the mojangtables (canning/compost/brewery/furnace/beacon-refusal), lethal-placer (placer recorded, cow 10.0 -> 8.0 -> 6.0 -> 4.0 at 40 FE a hit, placer 20.0 kept; setblock differential player 20.0 -> 18.0) and tesla legs stay green in the same run |
-| counterfactual | `SELFTEST=smalllists tools/e2e.sh` (scoped-local slot, launcher env) | `FAIL: SELFTEST: the charged drill flattened grass_block to dirt_path for exactly 20480 FE spent, so the assertion is alive` + `EXIT:1` (`e2e-0.1.33-selftest-smalllists.log`) |
-
-Red harness leg (disclosed): the first default run failed at the new farmer
-fixture — a sand disc tile fell out of the floating disc (gravity), reading
-`formed no`; the fixture now swaps to grass_block. That first run's log was
-overwritten by the rerun redirect (the FAIL line is quoted in the slice
-report). The legs are `--headless`; no screenshot exists and every claim is a
-parsed `ctl`/`info` readout.
-
-### Ladder — 0.1.31 (the mojangtables gate, pin `11cd443`)
-
-Adopted-and-reverified finish (provider-outage respawn, 2026-12-14): the gate, the
-runtime migration, the launcher build and both e2e legs are the predecessor's
-artifacts on disk; the light ladder steps below were re-run fresh (forwarded,
-`BUILD_LOCAL` unset) against the unchanged tree and rebuilt the identical package
-bytes, so the adopted launcher/e2e legs ran this exact sha256.
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | five-table inventory + per-family SDK runtime-read greps at `11cd443` (`mojangtables-0.1.31/gate.log`) | canning, compost, brewery and furnace **expressible** (`item_default_component`/`item_crafting_remainder`/`fluid_bucket`, `item_compost_chance`, `recipes_of_type("minecraft:brewing")` json snapshots, `recipes_of_type("minecraft:smelting")` typed); beacon **blocked(no potion-effects read in Host)** — gated refusal (deviations 45–47) |
-| the slice's tests (RED) | `cargo test --offline` through forwarded slots with the candidate-rule tests (predecessor) | exit 101 iterations: 233 passed / 4 failed (`mojangtables-0.1.31/sdk-test3.log`), then 236 passed / 1 failed (`sdk-test4.log`) |
-| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset), fresh on respawn | **237 passed**, 0 failed (`sdk-test-fresh.log`; predecessor `sdk-test.log` the same) |
-| lints + format | `cargo clippy --all-targets --offline -- -D warnings` and `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset), fresh on respawn | clippy exit 0, 0 warnings (`sdk-clippy-fresh.log`); fmt-check exit 0 (`sdk-fmt-fresh.log`) |
-| generators + shipped-source grep | the five Mojang-table generators are deleted with the tables; remaining `tools/gen_casing.py --check`; grep of shipped `src/` for the five table names | gen_casing exit 0, 8 textures match (`sdk-generators-fresh.log`); grep **0 hits** (`shipped-src-grep-fresh.log`, predecessor `shipped-src-grep.log` the same; only the disclosed macerator table and jar/manager rows remain) |
-| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice, fresh on respawn | **477,804 B**, SHA-256 `55c0ca8a46d5a9722ee84ccce226489526e319cb8a5620212e81ab73f2163c07`, `LADDER:builds-identical` (`sdk-build-fresh.log`; predecessor `sdk-build.log` identical bytes) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, fresh on respawn) | exit 0: `extended_industrialization 0.1.31 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 477,804 bytes at the sha256 above; `11cd443  made for` (`sdk-check-fits-fresh.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` (fresh) | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect-fresh.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` (fresh) | **1/1 package(s) verified**, exit 0 (`sdk-verify-package-fresh.log`; it cites the pre-existing top-level `sdk-test.log` 76-count by its exact-path preference — the fresh 237-count run is `sdk-test-fresh.log`) |
-| launcher build | forwarded first: `ports/tools/launcher-game.sh build extended_industrialization` failed EXIT:10 on the remote (ALSA/libudev dev files absent, `launcher-build-forwarded.log`); scoped-local slot for that exact step only | exit 0, `native-11cd443-ee3a8bddd1bc` (`launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` (scoped-local slot with the launcher env's `GAME`/`CTL` paths, as in 0.1.3–0.1.30; the package line in the log pins the sha256 above) — predecessor leg, adopted after the fresh rebuild reproduced the identical bytes | **PASS** + `EXIT:0` (`e2e-0.1.31-default.log`); migrated families parse identical to their table values (canned: 2 tin cans + 1 apple -> 2 canned food for exactly 2,000 FE; compost: 4 pumpkin pies -> 2 bone meal; brewery: 4 water bottles + 1 nether wart + 1 mB essence -> 4 awkward potions, active `generated:brewing|minecraft:brewing/potion_water_nether_wart`; furnace: generated smelting batches exact) with wrong-input/steam-less controls inert, the beacon refuses parsed exact (FE 32000 intact, swiftness kept, `blocked no potion-effects read`), and the hatch-swap, offhand-link, tesla-upgrade, crystallized, manure, distilled, honey, steel-canning and canned legs stay green in the same run |
-| counterfactual | `SELFTEST=beacon tools/e2e.sh` (scoped-local slot, as above) — predecessor leg, adopted | `FAIL: SELFTEST: the gated refusal recorded itself with FE intact and the potion refused, so the assertion is alive` + `EXIT:1` (`e2e-0.1.31-selftest-beacon.log`) |
-
-Red legs kept (harness defects, the port green throughout in the final run):
-`e2e-0.1.31-default-redprefix.log`, `e2e-0.1.31-default-redbrewery.log` (the harness
-brewery id string: the expected active recipe is
-`minecraft:brewing/potion_water_nether_wart`, matching the runtime-resolved recipe
-id) and `e2e-0.1.31-default-redlethal.log`, each FAIL + `EXIT:1`. The in-game legs
-are `--headless`; no screenshot exists and every claim is a parsed `ctl`/`info`
-readout.
-
-### Ladder — 0.1.32 (the lethal coil placer exclusion, pin `11cd443`)
-
-Finished at `11cd443` as briefed: the campaign pin moved to `7ec3f5b` mid-slice
-(2026-12-14) and in-flight `11cd443` slices finish as briefed. Every compile
-step below ran forwarded first (`BUILD_LOCAL` unset); the only scoped-local
-steps are the launcher build/e2e legs, each after its logged forwarded failure
-(launcher build EXIT:10 ALSA/libudev on the remote; forwarded e2e EXIT:1
-missing horizon-ctl on the remote). The `SELFTEST=lethal` leg re-ran on the
-already-built `11cd443` launcher game with the exact env exports the launcher
-build printed, after the launcher refused the old pin's env post-repin
-(`e2e-0.1.32-pinmove-attempt.log` keeps that refusal).
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | upstream placer semantics (MI `PlacedByComponent`, `LethalTeslaCoilComponent.canDamageEntity`, `EIDamageTypes.teslaFakePlayer`) + per-part pin greps at `11cd443` (`lethalplacer-0.1.32/gate.log`) | placer recording, BE saved-field and hurt discrimination **expressible** (placed-by notice + `PlayerRef::uuid`, `merge_data` string patch, `server_players()` entity->UUID join); fake-player surface exists but deferred by scope; surcharge `blocked(no enchantment-module state on the lethal coil in this package)`; kill advancement deferred |
-| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the placer-rule tests and no implementation | compile failed, exit 101, 15 errors (`lethal_can_hurt`/`LETHAL_PLACER_KEY`/uuid codecs absent) (`lethalplacer-0.1.32/sdk-test-red.log`) |
-| tests | `cargo test --offline` through the forwarded slot (`BUILD_LOCAL` unset), fresh after fmt | **239 passed** (was 237), 0 failed (`sdk-test-fresh.log`) |
-| lints + format | `cargo clippy --all-targets --offline -- -D warnings` and `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | clippy exit 0, 0 warnings (`sdk-clippy.log`); fmt-check exit 0 (`sdk-fmt2.log`; first check `sdk-fmt.log` showed only this slice's four spots, fixed to rustfmt layout) |
-| generators | `tools/gen_casing.py --check` through the forwarded slot (`BUILD_LOCAL` unset, step probe) | exit 0, 8 textures match (`sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot (`BUILD_LOCAL` unset), twice in one lease, built file copied to the port root | **479,411 B**, SHA-256 `afd4e89d89a5eb27c2c375d9b080ef6699ada9e0370fdda4f51a83560b256b8f`, `LADDER:builds-identical` (`sdk-build.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | exit 0: `extended_industrialization 0.1.32 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 479,411 bytes at the sha256 above; `11cd443  made for` (`sdk-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`sdk-verify-package.log`; it cites the pre-existing top-level `sdk-test.log`/`sdk-clippy.log` by its exact-path preference — the fresh 239-test and clippy runs are `sdk-test-fresh.log`/`sdk-clippy.log` in this slice's evidence dir) |
-| launcher build | forwarded first (`BUILD_LOCAL` unset): exit 10, remote lacks ALSA/libudev dev files (`launcher-build-forwarded.log`); scoped-local slot for that exact step only | exit 0, `native-11cd443-2f603399f557` with `0.1.32` (`launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` (forwarded first: EXIT:1 missing horizon-ctl on the remote, `e2e-0.1.32-forwarded-attempt.log`; scoped-local launcher-path slot for that exact step) | **PASS** + `EXIT:0` (`e2e-0.1.32-default.log`, package line pins the sha256 above); placer rig parsed exact (hand coil `placer recorded`, toggle on: cow 10.0 -> 8.0 -> 6.0 -> 4.0 at 120 -> 80 -> 40 -> 0 FE, placer 20.0 kept over three hits; out-of-box cow 10.0, unpowered cow/ticks frozen; setblock differential `placer none`: player 20.0 -> 18.0, cow 4.0 -> 2.0 at 40 FE), and the mojangtables legs (canning/compost/brewery/furnace/beacon-refusal) and tesla legs stay green in the same run |
-| counterfactual | `SELFTEST=lethal tools/e2e.sh` (scoped-local slot on the built `11cd443` game, manual launcher exports after the pin move) | `FAIL: SELFTEST: with the toggle on the placer kept parsed 20.0 health while the cow fell 10.0 -> 8.0 for exactly 40 FE, so the placer assertion is alive` + `EXIT:1` (`e2e-0.1.32-selftest-lethal.log`) |
-
-Red harness leg kept: `e2e-0.1.32-default-reddiff.log` — the first differential
-form (120 FE) raced its cow read (a second paid hit landed first, cow 0.0);
-the rig now spends exactly 40 FE there so one hit can ever land. The legs are
-`--headless`; no screenshot exists and every claim is a parsed `ctl`/`info`
-readout.
-
-### Ladder — 0.1.15 (the tesla family, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the tesla runtime tests and no implementation | compile failed (tesla API absent; a second red iteration, a test borrow, exit 101) (`tesla-0.1.15/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **181 passed** (was 173), 0 failed, clippy exit 0, `FMT_CHECK_EXIT:0` (`tesla-0.1.15/sdk-ladder.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`tesla-0.1.15/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **336,896 B**, SHA-256 `f2cec4bc6916e9e5ef53c4966493338b09834823583e171f2a4bbf42565052cd`, 412 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`tesla-0.1.15/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.15 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 336,896 B (`tesla-0.1.15/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **50** recipe/loot files, every one in the 26.3 dialect (`tesla-0.1.15/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`tesla-0.1.15/sdk-verify-package.log`; re-run fresh on respawn, still 1/1 and the same sha256) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-a1c9d574a184` (`tesla-0.1.15/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3-0.1.14; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`tesla-0.1.15/e2e-0.1.15-default.log`); the beacon, chainer, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for all thirteen tesla blocks |
-| counterfactual | `SELFTEST=tesla tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the copper tower paid 640 FE of drain and transmitted exactly 15360 FE to the linked receiver, spending to 0, so the assertion is alive` + `EXIT:1` (`tesla-0.1.15/e2e-0.1.15-selftest-tesla.log`) |
-
-The tesla lines quoted from `e2e-0.1.15-default.log`:
-
-```
-  tower info: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, winding extended_industrialization:copper_tesla_winding, lv, range 32, drain 640 FE/t, transfer 15360 FE/t, receivers 1, …
-  receiver info: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link success, transmitter 90,100,20, …
-  mv hatch info: …:mv_tesla_receiver_hatch at 86,100,34: 0/768000 FE (0 EU), mv, link mismatching_voltage, transmitter 90,100,20, …
-  far receiver info: …:tesla_receiver at 90,100,60: 0/192000 FE (0 EU), lv, link no_link, transmitter -, …
-  mis-shaped tower after 20 ticks: …:tesla_tower at 90,100,20: 16000/192000 FE (1600 EU), formed no, shape -, winding -, …
-  tower after one cycle: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, …
-  receiver after one cycle: …:tesla_receiver at 90,100,34: 15360/192000 FE (1536 EU), lv, link success, transmitter 90,100,20, …
-  one cycle parsed exact (tower 16000 -> 0, receiver 0 -> 15360 FE, wrong-tier and far receivers inert)
-  drain: Extracted 15360 FE.
-  coil receiver after one cycle: …:tesla_receiver at 135,100,30: 1280/192000 FE (128 EU), lv, link success, transmitter 135,100,20, …
-  the coil paid 20 FE of drain and transmitted its 2560 FE/t limit (1,280 FE to its receiver)
-```
-
-One red leg, a harness-order defect, kept (the port was green throughout):
-`e2e-0.1.15-default-red-order.log` (FAIL + `EXIT:1`) read the receiver after two
-transmissions (30,720 FE) instead of one cycle's 15,360 FE; the harness read was
-fixed and the final run parses exact. The leg is headless; no screenshot exists,
-and every claim is a parsed `ctl`/`info` readout.
-
-### Ladder — 0.1.19 (the steam chainsaw and robot auto feeder, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the steam/feeder runtime tests and no implementation | compile failed, exit 101, 28 errors (`SteamChainsaw`/`feeder_should_feed` not found) (`steamfeeder-0.1.19/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied with a scoped local `cargo fmt` in the port dir, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **210 passed** (was 208), 0 failed, clippy exit 0, fmt-check exit 0 (`steamfeeder-0.1.19/sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`steamfeeder-0.1.19/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **432,419 B**, SHA-256 `e5a2c5d913d2741c9da9c8e90acaf3b5aece014a08017d108b6f00adc26ab6d8`, 516 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`steamfeeder-0.1.19/sdk-build5.log`, `sdk-build6.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.19 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 432,419 B (`steamfeeder-0.1.19/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **52** recipe/loot files, every one in the 26.3 dialect (`steamfeeder-0.1.19/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`steamfeeder-0.1.19/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-e680ba0269b8` (`steamfeeder-0.1.19/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.18) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`steamfeeder-0.1.19/e2e-0.1.19-default.log`); the nano suit, transformer, chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run |
-| counterfactual | `SELFTEST=steamfeeder tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the first strip lit exactly one coal (x2 -> x1), so the assertion is alive` + `EXIT:1` (`steamfeeder-0.1.19/e2e-0.1.19-selftest-steamfeeder.log`) |
-
-The steamfeeder lines quoted from `e2e-0.1.19-default.log`:
-
-```
-  steam saw fresh: steam_chainsaw held: water 0/18000 mB (0%), burn 0/0 ticks, fuel none (burn 0), silk on, usable no, t=8852
-  dry steam saw use on oak_log: block(186,100,20) = minecraft:oak_log
-  steam saw after the water aim: steam_chainsaw held: water 18000/18000 mB (100%), …
-  steam chainsaw filled to 18000 mB from the water block (dry controls inert)
-  steamfuel: Steam fuel inserted 2 of minecraft:coal; store minecraft:coal x2.
-  steam saw after the strip: … water 17930/18000 mB (99%), burn 1530/1600 ticks, fuel minecraft:coal x1 (burn 1600), …
-  first strip consumed exactly one coal (x2 -> x1), burn 1530 ticks, water 17930 mB
-  second strip while burning consumed no fuel (store still x1)
-  steam saw drain window: water 17715 -> 17570, burn 1315 -> 1170 …
-  burning saw spent water and burn ticks together (145 of each over the window)
-  steam saw after the bucket top-up: … water 17865/18000 mB (99%), burn 935/1600 ticks, …
-  dry saw auto-filled from the bucket and the bucket emptied (the drained-source fix)
-  feeder no-food control: food 10 (robot_auto_feeder in slot 0: 2560/655360 FE, food level 10, …)
-  feeder fed: food 12 (robot_auto_feeder in slot 0: 0/655360 FE, food level 12, …), canned 2, tin_can 1
-  feeder fed once: food 10 -> 12, exactly 2560 FE spent, one canned food eaten, tin can back
-  full player: feeder inert, charge and canned food held
-  flat feeder: hungry player unfed, canned food held
-```
-
-Three defects the first legs found, each measured before fixing: the dry
-saw stripped a log for free (`e2e-0.1.19-default-red-dry.log`) — our Part
-refused, but the iron-axe content template's vanilla strip fired anyway;
-upstream's item is a plain `Item`, so the dry saw now swallows the click on
-a strippable block (deviation 43). The readout helper pinned the oldest
-chat line (`ctl messages` is newest-first, so `tail -1` never freshened;
-`e2e-0.1.19-default-red-readout.log`, `…-red-readout2.log`; probes
-`probe-messages.log`). And the world fill never fired aimed via
-`look-at-block`, which sets the crosshair but not the player's yaw/pitch
-the server scan reads (`probe-fill4.log`: `ctl turn` to east fills to
-18,000); the leg turns explicitly and stands off the dry-control log whose
-top surface put the eye a row above the water cell
-(`e2e-0.1.19-default-red-fill.log`, `…-red-fill2.log`). The leg is
-`--headless`; no screenshot was taken and every claim is a parsed `ctl`
-readout.
-
-### Ladder — 0.1.23 (the steel canning machine, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | jar census + upstream tag `1.16.5-1.21.1` at `f028c60c` (`EIMachines.java:254-266`) + pin `11cd443` SDK vocab greps (`steamtier-0.1.23/gate.log`) | steel tier expressible per part (content, BE Part tick, tanks 4,000/16,000/16,000, container, no buffer, shared recipes); steam-tier numbers 4 EU/t and the 4-bucket locked slot from MI `MachineTier.STEEL` via the slice 8/9 derivation; no `blocked(<symbol>)` |
-| the slice's tests (RED) | `cargo test --offline steel_canning` through the forwarded slot (`BUILD_LOCAL` unset) with the steel tests and no implementation | exit 101, 20 errors (`SteelCanning` and the tier constants missing) (`steamtier-0.1.23/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo test --offline` through forwarded slots (`BUILD_LOCAL` unset; after the guard fix below, clippy and tests re-run green — `sdk-clippy2.log`, `sdk-test2.log`) | **227 passed** (was 223: 3 runtime + 1 support declaration test), 0 failed, clippy clean, fmt clean |
-| generated tables | the five `tools/gen_*.py --check` generators from the port dir | all exit 0 (49 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`steamtier-0.1.23/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **462,786 B**, SHA-256 `1a201c9f0fd4b6aab90f404e2757ecb4249673eb028fa37a2bf6da037ff40c00`, `LADDER:builds-identical` (`steamtier-0.1.23/sdk-build-check3.log`; `sdk-build-check.log` hashed the stale 0.1.22 root file and is superseded by `sdk-build-check2.log`, then the guard fix's `sdk-build-check3.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset) | exit 0: `extended_industrialization 0.1.23 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 462,786 bytes at the sha256 above; `11cd443  made for` (`steamtier-0.1.23/sdk-check-fits2.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`steamtier-0.1.23/sdk-dialect2.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`steamtier-0.1.23/sdk-verify-package2.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg only; every compile step above forwarded with it unset) | exit 0, `native-11cd443-6112d2d137eb` with `0.1.23` (`steamtier-0.1.23/launcher-build2.log`; the pre-guard-fix build is `launcher-build.log`, superseded) |
-| in-game | launcher env exported (`launcher-game.sh env`), then `../tools/build-slot.sh e2e --job EI-steamtier --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** with `BUILD_LOCAL=1` (scoped launcher-path slot: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths) | **PASS** + `EXIT:0` (`steamtier-0.1.23/e2e-0.1.23-default.log`); the steel leg is proved (quotes below) and the canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
-| counterfactual | `SELFTEST=steelcanning tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the steel canning run gave minecraft:potion(minecraft:water) x1, so the assertion is alive` + `EXIT:1` (`steamtier-0.1.23/e2e-0.1.23-selftest-steeltier.log`) |
-
-The steel lines quoted from `e2e-0.1.23-default.log`:
-
-```
-  fresh steel canning machine: extended_industrialization:steel_canning_machine at 3,100,0: steam 0/4000 mB of extended_industrialization:steam, in: empty, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=705
-  steam-less steel canning machine after 40 ticks: extended_industrialization:steel_canning_machine at 3,100,0: steam 0/4000 mB of extended_industrialization:steam, in: 350 mB of minecraft:water, out: empty, slots [0=minecraft:glass_bottle x1, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=763
-  steel canning machine after the steam fill: extended_industrialization:steel_canning_machine at 3,100,0: steam 200/4000 mB of extended_industrialization:steam, in: 350 mB of minecraft:water, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=785
-  after the steel canning run: extended_industrialization:steel_canning_machine at 3,100,0: steam 0/4000 mB of extended_industrialization:steam, in: empty, out: empty, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], progress 0/1000, 0 EU/t, efficiency 0/0, active none, t=876
-  one glass bottle + 350 mB of water -> one water bottle, exactly 200 mB of steam spent (parsed 200 -> 0)
-```
-
-Red legs, measured before fixing and kept in `steamtier-0.1.23/`:
-
-- `e2e-0.1.23-default-red-steamrace.log` (FAIL + `EXIT:1`): with the glass
-  bottle in place, the run started on the steam fill itself, so the parsed
-  before-value read 168/4000 mB (32 mB already spent, progress 160/1000). The
-  runtime is untouched; the harness now takes the bottle out before the fill
-  and puts it back after the parsed 200 read, assertion unchanged
-  (200 -> 0 parsed, one water bottle out — see the quotes above).
-- `e2e-0.1.23-default-red-handheldrace.log` (FAIL + `EXIT:1`): the steel leg
-  passed, then the slice-22 tesla handheld leg failed — `Tesla handheld
-  receiver selected network …` printed and immediately `Tesla handheld
-  receiver selection cleared.`, so the tower read 0 receivers. Root cause
-  (systematic debugging): the same sneaked click that selects on the tower
-  also reaches the handheld's sneaked `use_item` clear hook; the 0.1.21 guard
-  only suppressed a clear in the select's own tick, and this slice's added
-  ticks shifted the phase so the clear arrived a tick later and passed the
-  guard. A plain (unsneaked) interact selects nothing here (no message at
-  all), so the harness sneak stands; the fix is in the runtime guard, widened
-  to one tick after the select for both the handheld and the calibrator
-  (`now - 1`), which is what upstream's consuming select means at this pin.
-  A genuine later clear still clears (slices 21/22 legs green in the final
-  run). This changed the package bytes, so the ladder above (build 3, check,
-  launcher build 2, and the final default leg) is the guard-fixed package.
-
-The leg is `--headless`; no screenshot was taken and every claim is a parsed
-`ctl`/`info` readout, stated here instead of a visual check.
-
-### Ladder — 0.1.27 (the crystallized honey food item, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | jar re-read (item model/texture/lang, blacklist tag, the two MI recipes) + upstream `EIItems.java:102` re-read + pin `11cd443` item surfaces grepped fresh (content item template/components, food/consumable precedent, `WorldFluid` no-gas re-check) (`crystallizedhoney-0.1.27/gate.log`) | every part of the minimal subset expressible (item registration, food component nutrition 3, assets, lang/creative tab, generated row); MI production routes deferred coverage; blazing essence and steam stay `blocked(WorldFluid.gas)` |
-| the slice's tests (RED) | `cargo test --offline crystallized` and `--offline the_table_holds` through forwarded slots (`BUILD_LOCAL` unset) with the crystallized tests and no implementation | exit 101, 3 failed (`a_crystallized_honey_run_takes_two_tin_cans_and_the_honey`, `the_table_holds_the_generated_canned_food_rows`, `the_table_holds_the_jars_two_water_recipes` count) (`crystallizedhoney-0.1.27/sdk-test-red.log`) |
-| tests + lints + format | `cargo test --offline`, `cargo clippy --offline --all-targets -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | **232 passed** (was 231), 0 failed, clippy clean, fmt clean after fixing two new test lines to the fmt output and re-checking (`sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`, `sdk-fmt2.log`) |
-| generated tables | the five `tools/gen_*.py --check` generators | all exit 0 (66 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`crystallizedhoney-0.1.27/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **467,386 B**, SHA-256 `991143aa255585ecaa851d74aa3564b96051d7c00f28229de1de0ec1e64ec505`, 548 entries, no packed `Cargo.lock`, `LADDER:builds-identical` (`crystallizedhoney-0.1.27/sdk-build-check2.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE` exported) | exit 0: `extended_industrialization 0.1.27 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 467,386 bytes at the sha256 above; `11cd443  made for` (`crystallizedhoney-0.1.27/sdk-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`crystallizedhoney-0.1.27/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`crystallizedhoney-0.1.27/sdk-verify-package.log`) |
-| launcher build | forwarded first (`BUILD_LOCAL` unset): exit 10, the remote runner lacks ALSA/libudev dev files (`launcher-build-forwarded2.log`; a first attempt with a port-relative path failed exit 127, also logged); then `launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, that exact step only) | exit 0, `native-11cd443-e4f4bbc23b4d` with `0.1.27` (`launcher-build.log`) |
-| in-game | launcher env exported, forwarded e2e first: exit 1, no horizon-ctl resolved on the remote (`forwarded-e2e-attempt.log`); then `BUILD_LOCAL=1 ../tools/build-slot.sh e2e --job EI-crystallizedhoney --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** (that exact step only) | **PASS** + `EXIT:0` (`e2e-0.1.27-default.log`); the crystallized leg is proved (quotes below), the manure, distilled, honey, steel-tier, canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
-| counterfactual | forwarded first: exit 1 on the same missing-ctl resolution (`forwarded-selftest-attempt.log`); then `SELFTEST=crystallizedhoney tools/e2e.sh` scoped local as above | `FAIL: SELFTEST: the crystallized-honey row gave extended_industrialization:canned_food x2, so the assertion is alive` + `EXIT:1` (`e2e-0.1.27-selftest-crystallizedhoney.log`) |
-
-The crystallized lines quoted from `e2e-0.1.27-default.log`:
-
-```
-  item replace container.1 <- extended_industrialization:crystallized_honey: {"chat":["Replaced 1 slot(s) at 10, 100, 0 with [Crystallized Honey]"],"ok":true}
-  crystallized wrong-container control after 40 ticks: extended_industrialization:electric_canning_machine at 10,100,0: 2000/32000 FE (200 EU), in: empty, out: empty, slots [0=minecraft:glass_bottle x2, 1=extended_industrialization:crystallized_honey x1, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=807
-  crystallized-honey run started: extended_industrialization:electric_canning_machine at 10,100,0: 1200/32000 FE (120 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 400/1000, 80 FE/t, efficiency 0/72, active extended_industrialization:canning_machine/generated/canned_food/extended_industrialization/crystallized_honey, t=824
-  after the crystallized-honey run: extended_industrialization:electric_canning_machine at 10,100,0: 0/32000 FE (0 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=extended_industrialization:canned_food x2, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=873
-  2 tin cans + 1 crystallized honey -> 2 canned food, both consumed, exactly 2,000 FE spent
-```
-
-The leg is `--headless`; no screenshot was taken and every claim is a parsed
-`ctl`/`info` readout, stated here instead of a visual check. The item's
-in-game eating was not exercised (the proved leg is its registration plus
-the generated canning row).
-
-### Ladder — 0.1.26 (the EI manure and acid bucket pairs, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | jar re-read (bucket model/texture/lang for the six fluids; no EI steam bucket) + pin `11cd443` surfaces re-grepped fresh (`declare_world_fluid`, `WorldFluid` fields — still no gas form) (`manureacids-0.1.26/gate.log`) | manure, composted manure, phosphoric acid, potassium chloride, potassium hydroxide and npk fertilizer expressible by `declare_world_fluid` — all six implemented; blazing essence and steam excluded `blocked(WorldFluid.gas)` (re-grepped decision) |
-| the slice's tests (RED) | `cargo test --offline bucket` through the forwarded slot (`BUILD_LOCAL` unset) with the manure/acid tests and no implementation | exit 101, 3 failed (`a_manure_bucket_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_vanilla_bucket_rows`, `honey_and_distilled_water_are_the_world_fluids_with_buckets`) (`manureacids-0.1.26/sdk-test-red.log`) |
-| tests + lints + format | `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | **231 passed** (was 230), 0 failed, clippy clean, fmt clean (one new test line fixed to the fmt output and re-checked clean) (`sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`; re-run after the harness-whitelist fix: `sdk-test2.log`, `sdk-clippy2.log`) |
-| generated tables | the five `tools/gen_*.py --check` generators from the port dir | all exit 0 (65 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`manureacids-0.1.26/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **465,594 B**, SHA-256 `26b4784eff13c3f4db83ab965962b7b3c9d33d7fe250624b4fe2756e3df8e04e`, 544 entries, no packed `Cargo.lock`, `LADDER:builds-identical` (`manureacids-0.1.26/sdk-build-check2.log`; the first build pair at 465,407 B was superseded by the harness-whitelist fix below) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE` exported) | exit 0: `extended_industrialization 0.1.26 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 465,594 bytes at the sha256 above; `11cd443  made for` (`manureacids-0.1.26/sdk-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`manureacids-0.1.26/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`manureacids-0.1.26/sdk-verify-package.log`) |
-| launcher build | forwarded first (`BUILD_LOCAL` unset): exit 10, the remote runner lacks ALSA/libudev dev files (`launcher-build-forwarded.log`); then `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, that exact step only) | exit 0, `native-11cd443-bc036c6ea71e` with `0.1.26` (`launcher-build.log`) |
-| in-game (RED) | launcher env exported, forwarded e2e first: exit 1, no horizon-ctl resolved on the remote (`forwarded-e2e-attempt.log`); then `BUILD_LOCAL=1 ../tools/build-slot.sh e2e --job EI-manureacids --port ports/extended_industrialization -- tools/e2e.sh` from the port dir | **FAIL** + `EXIT:1`: the honey leg's blazing-essence wrong-fluid control was refused by the canning machine harness whitelist (water/honey/distilled/manure only), so its tank never took the fluid (`e2e-0.1.26-default-red-blazing.log`). Fix: the whitelist now accepts every declared bucket fluid (upstream's tank is generic); the package was rebuilt above. |
-| in-game | same invocation, scoped local (that exact step only) | **PASS** + `EXIT:0` (`e2e-0.1.26-default.log`); the manure leg is proved (quotes below), the distilled, honey, steel-tier, canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
-| counterfactual | forwarded first: exit 1 on the same missing-ctl resolution (`forwarded-selftest-attempt.log`); then `SELFTEST=manureacids tools/e2e.sh` scoped local as above | `FAIL: SELFTEST: the manure bucket filling run gave extended_industrialization:manure_bucket x1, so the assertion is alive` + `EXIT:1` (`e2e-0.1.26-selftest-manureacids.log`) |
-
-The manure lines quoted from `e2e-0.1.26-default.log`:
-
-```
-  manure insufficient-amount control after 40 ticks: extended_industrialization:electric_canning_machine at 8,100,0: 2000/32000 FE (200 EU), in: 999 mB of extended_industrialization:manure, out: empty, slots [0=minecraft:bucket x1, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=1372
-  manure bucket machine after the manure fill: extended_industrialization:electric_canning_machine at 9,100,0: 0/32000 FE (0 EU), in: 1000 mB of extended_industrialization:manure, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=1397
-  after the manure bucket filling run: extended_industrialization:electric_canning_machine at 9,100,0: 0/32000 FE (0 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=extended_industrialization:manure_bucket x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=1449
-  after the manure bucket emptying run: extended_industrialization:electric_canning_machine at 9,100,0: 0/32000 FE (0 EU), in: empty, out: 1000 mB of extended_industrialization:manure, slots [0=empty, 1=empty, 2=minecraft:bucket x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=1508
-```
-
-The leg is `--headless`; no screenshot was taken and every claim is a parsed
-`ctl`/`info` readout, stated here instead of a visual check. The manure
-bucket's in-world pour/pickup (the pin world-fluid bucket placing and
-collecting the liquid block) was not exercised this slice.
-
-### Ladder — 0.1.25 (the EI distilled water bucket pair, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | jar re-read (nine bucket item models/lang keys, `EIFluids.java:44-56` holders register block + bucket item) + pin `11cd443` surfaces read fresh (`declare_world_fluid`, `WorldFluid` fields, honey slice-25 precedent) (`bucketfluids-0.1.25/gate.log`) | every non-gas remaining fluid expressible by `declare_world_fluid` (distilled water implemented as the minimal subset; manure, composted manure and the four acid/fertilizer fluids expressible, deferred); blazing essence and steam excluded `blocked(WorldFluid.gas)` by explicit decision (no gas form, would flow as liquids) |
-| the slice's tests (RED) | `cargo test --offline bucket` through the forwarded slot (`BUILD_LOCAL` unset) with the distilled bucket tests and no implementation | exit 101, 3 failed (`a_distilled_water_bucket_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_vanilla_bucket_rows`, `honey_and_distilled_water_are_the_world_fluids_with_buckets`) (`bucketfluids-0.1.25/sdk-test-red.log`) |
-| tests + lints + format | `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo fmt --check` through forwarded slots (`BUILD_LOCAL` unset) | **230 passed** (was 229), 0 failed, clippy clean, fmt clean (the first fmt check flagged two new test lines; fixed and re-run clean) (`sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
-| generated tables | the five `tools/gen_*.py --check` generators from the port dir | all exit 0 (53 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`bucketfluids-0.1.25/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **464,030 B**, SHA-256 `a4fcf148fd95eb83ebc607f0db02bd8e67819a711f58308f7ec64022cc005bb9`, 544 entries, no packed `Cargo.lock`, `LADDER:builds-identical` (`bucketfluids-0.1.25/sdk-build-check.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE` exported) | exit 0: `extended_industrialization 0.1.25 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 464,030 bytes at the sha256 above; `11cd443  made for` (`bucketfluids-0.1.25/sdk-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`bucketfluids-0.1.25/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`bucketfluids-0.1.25/sdk-verify-package.log`) |
-| launcher build | forwarded first (`BUILD_LOCAL` unset): exit 10, the remote runner lacks ALSA/libudev dev files (`launcher-build-forwarded.log`); then `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, that exact step only) | exit 0, `native-11cd443-950013c0adb3` with `0.1.25` (`bucketfluids-0.1.25/launcher-build.log`) |
-| in-game | launcher env exported, forwarded e2e first: exit 1, no horizon-ctl resolved for the launcher paths on the remote (`forwarded-e2e-attempt.log`); then `BUILD_LOCAL=1 ../tools/build-slot.sh e2e --job EI-bucketfluids --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** (that exact step only) | **PASS** + `EXIT:0` (`bucketfluids-0.1.25/e2e-0.1.25-default.log`); the distilled bucket leg is proved (quotes below), the honey, steel-tier, canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
-| counterfactual | forwarded first: exit 1 on the same missing-ctl resolution (`forwarded-selftest-attempt.log`); then `SELFTEST=bucketfluids tools/e2e.sh` scoped local as above | `FAIL: SELFTEST: the distilled water bucket filling run gave extended_industrialization:distilled_water_bucket x1, so the assertion is alive` + `EXIT:1` (`bucketfluids-0.1.25/e2e-0.1.25-selftest-bucketfluids.log`) |
-
-The distilled lines quoted from `e2e-0.1.25-default.log`:
-
-```
-  distilled wrong-fluid bucket control after 40 ticks: extended_industrialization:electric_canning_machine at 6,100,0: 2000/32000 FE (200 EU), in: 1000 mB of extended_industrialization:manure, out: empty, slots [0=minecraft:bucket x1, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=1165
-  distilled bucket machine after the distilled fill: extended_industrialization:electric_canning_machine at 7,100,0: 0/32000 FE (0 EU), in: 1000 mB of extended_industrialization:distilled_water, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=1189
-  after the distilled bucket filling run: extended_industrialization:electric_canning_machine at 7,100,0: 0/32000 FE (0 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=extended_industrialization:distilled_water_bucket x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=1241
-  after the distilled bucket emptying run: extended_industrialization:electric_canning_machine at 7,100,0: 0/32000 FE (0 EU), in: empty, out: 1000 mB of extended_industrialization:distilled_water, slots [0=empty, 1=empty, 2=minecraft:bucket x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=1299
-```
-
-The leg is `--headless`; no screenshot was taken and every claim is a parsed
-`ctl`/`info` readout, stated here instead of a visual check. The distilled
-bucket's in-world pour/pickup (the pin world-fluid bucket placing and
-collecting the liquid block) was not exercised this slice.
-
-### Ladder — 0.1.24 (the EI honey bucket pair, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| gate (first) | jar census + upstream tag `1.16.5-1.21.1` at `f028c60c` (`EIFluids.java:44-56`, holders register block + bucket item :73-74) + MI jar steam bucket + pin `11cd443` surfaces (`declare_world_fluid`, `WorldFluid.bucket`, `FluidLook::world_block/world_bucket`, pin `world_fluid_tests`, theurgy precedent) (`buckets-0.1.24/gate.log`) | bucket item for a declared fluid expressible for every deviation-44 fluid (honey implemented as the minimal subset; the rest expressible, deferred; blazing essence and steam with the no-gas-form caveat); no `blocked(<symbol>)` |
-| the slice's tests (RED) | `cargo test --offline bucket` through the forwarded slot (`BUILD_LOCAL` unset) with the honey bucket tests and no implementation | exit 101, 2 failed (`a_honey_bucket_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_vanilla_bucket_rows`) (`buckets-0.1.24/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo test --offline` through forwarded slots (`BUILD_LOCAL` unset) | **229 passed** (was 227: +1 runtime run test, +1 support world-fluid test; the generated-rows count assertion moved 49 -> 51 rows), 0 failed, clippy clean, fmt clean (`sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
-| generated tables | the five `tools/gen_*.py --check` generators from the port dir | all exit 0 (51 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`buckets-0.1.24/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset), the built file copied to the port root | **463,534 B**, SHA-256 `f1b1b754808bfc662ee4fbe75cdb02cc51ee5f49db94ccb24a0acfe56ff1eca4`, `LADDER:builds-identical` (`buckets-0.1.24/sdk-build-check.log`) |
-| check + fits | `cargo horizon-mod check` and `fits … --build 11cd4438…` through the forwarded slot (`BUILD_LOCAL` unset, `HORIZON_SDK_BASE` exported) | exit 0: `extended_industrialization 0.1.24 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 463,534 bytes at the sha256 above; `11cd443  made for` (`buckets-0.1.24/sdk-check-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py ports/extended_industrialization/extended_industrialization.hmod` | **54** recipe/loot files, every one in the 26.3 dialect (`buckets-0.1.24/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`buckets-0.1.24/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg only; every compile step above forwarded with it unset) | exit 0, `native-11cd443-618830f49215` with `0.1.24` (`buckets-0.1.24/launcher-build.log`) |
-| in-game | launcher env exported (`launcher-game.sh env`), then `../tools/build-slot.sh e2e --job EI-buckets --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** with `BUILD_LOCAL=1` (scoped launcher-path slot, as slices 14-24) | **PASS** + `EXIT:0` (`buckets-0.1.24/e2e-0.1.24-default.log`); the bucket leg is proved (quotes below) and the steel-tier, canned-food and every earlier leg stay green in the same run, with the unmodded control in the same run |
-| counterfactual | `SELFTEST=bucket tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the honey bucket filling run gave extended_industrialization:honey_bucket x1, so the assertion is alive` + `EXIT:1` (`buckets-0.1.24/e2e-0.1.24-selftest-bucket.log`) |
-
-The bucket lines quoted from `e2e-0.1.24-default.log`:
-
-```
-  wrong-fluid bucket control after 40 ticks: extended_industrialization:electric_canning_machine at 5,100,0: 2000/32000 FE (200 EU), in: 1000 mB of extended_industrialization:distilled_water, out: empty, slots [0=minecraft:bucket x1, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=959
-  bucket machine after the honey fill: extended_industrialization:electric_canning_machine at 4,100,0: 0/32000 FE (0 EU), in: 1000 mB of extended_industrialization:honey, out: empty, slots [0=empty, 1=empty, 2=empty, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/0, active none, t=984
-  after the honey bucket filling run: extended_industrialization:electric_canning_machine at 4,100,0: 0/32000 FE (0 EU), in: empty, out: empty, slots [0=empty, 1=empty, 2=extended_industrialization:honey_bucket x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=1037
-  after the honey bucket emptying run: extended_industrialization:electric_canning_machine at 4,100,0: 0/32000 FE (0 EU), in: empty, out: 1000 mB of extended_industrialization:honey, slots [0=empty, 1=empty, 2=minecraft:bucket x1, 3=empty], progress 0/1000, 0 FE/t, efficiency 0/72, active none, t=1096
-```
-
-The leg is `--headless`; no screenshot was taken and every claim is a parsed
-`ctl`/`info` readout, stated here instead of a visual check. The honey
-bucket's in-world pour/pickup (the pin world-fluid bucket placing and
-collecting the liquid block) was not exercised this slice.
-
-### Ladder — 0.1.22 (the canning machine's generated families, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| census (gate first) | jar + upstream tag `1.16.5-1.21.1` generation rule re-derived over this package's registrations and the prepared vanilla 26.3 items/fluids (`canning-0.1.22/census-verdicts.log`, with `census-raw.log`/`census-rows.log`/`census-package.log`) | carry 45 canned-food rows (44 vanilla foods + the mulch) and the water/lava bucket fill+empty pairs (49 rows); `blocked(extended_industrialization:crystallized_honey)`, the nine EI fluids' and the steam bucket pairs `blocked(extended_industrialization:<fluid>_bucket)`, other mods' foods/fluids as a class, and the steel canning tier (deviation 44) |
-| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the generated-row tests and no implementation | 219 passed, **4 failed** (`a_canned_food_run_takes_the_tin_cans_and_the_food`, `a_bucket_filling_run_takes_1000_mb_and_the_bucket`, `the_table_holds_the_generated_canned_food_rows`, `the_table_holds_the_generated_vanilla_bucket_rows`) (`canning-0.1.22/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo test --offline` in one forwarded slot lease (`BUILD_LOCAL` unset) | **223 passed** (was 219), 0 failed, clippy clean, `LADDER:fmt-ok`/`LADDER:clippy-ok`/`LADDER:test-ok` (`canning-0.1.22/sdk-ladder.log`) |
-| generated tables | `tools/gen_canning_recipes.py --check` with the composter, brewery, beacon-potion and furnace generators (from the port dir) | all exit 0 (49 canning rows; 122 compost; 279 brewery; 46 beacon potions; 67 furnace) (`canning-0.1.22/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease (`BUILD_LOCAL` unset) | **456,258 B**, SHA-256 `203aeaabde05f27e5f06e9f07f6053e7ca68eea4ac3f2556e2f8298aee1cb503`, `LADDER:builds-identical` (`canning-0.1.22/sdk-build-check.log`) |
-| check | `cargo horizon-mod check extended_industrialization.hmod` (same log) | exit 0 for the check itself: `extended_industrialization 0.1.22 (native-mod, format native-1/11cd4438/…, for 26.3)`, 456,258 bytes at the sha256 above |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, `LADDER:fits-ok`, exit 0 (`canning-0.1.22/sdk-fits.log`; the fits attempt inside `sdk-build-check.log` without `--build` failed on the remote channel path and is superseded by this log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **53** recipe/loot files, every one in the 26.3 dialect (`canning-0.1.22/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1 package(s) verified**, exit 0 (`canning-0.1.22/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-643e2a7b172f` (`canning-0.1.22/launcher-build.log`) |
-| in-game | launcher env exported (`launcher-game.sh env`), then `../tools/build-slot.sh e2e --job EI-canning --port ports/extended_industrialization -- tools/e2e.sh` **from the port dir** with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3–0.1.21: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths) | **PASS** + `EXIT:0` (`canning-0.1.22/e2e-0.1.22-default.log`); the generated canned-food row is proved (quotes below), and the tesla handheld, calibrator and lethal legs and every earlier leg stay green in the same run, with the unmodded control (`CONTROL_GAME` from the launcher env) in the same run |
-| counterfactual | `SELFTEST=canned tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the canned-food row gave extended_industrialization:canned_food x2, so the assertion is alive` + `EXIT:1` (`canning-0.1.22/e2e-0.1.22-selftest-canned.log`) |
-
-The canned lines quoted from `e2e-0.1.22-default.log`:
-
-```
-  wrong-container control after 40 ticks: … at 2,100,0: 2000/32000 FE (200 EU), …, slots [0=minecraft:glass_bottle x2, 1=minecraft:apple x1, 2=empty, 3=empty], …, active none, …
-  canned-food run started: … at 2,100,0: 1200/32000 FE (120 EU), …, slots [0=empty, 1=empty, 2=empty, 3=empty], …, active extended_industrialization:canning_machine/generated/canned_food/minecraft/apple, …
-  after the canned-food run: … at 2,100,0: 0/32000 FE (0 EU), …, slots [0=empty, 1=empty, 2=extended_industrialization:canned_food x2, 3=empty], …
-  2 tin cans + 1 apple -> 2 canned food, both consumed, exactly 2,000 FE spent
-```
-
-Red legs, all measured before fixing and kept: the first e2e attempt of the
-previous agent exited 127 from the campaign root (relative `tools/e2e.sh`
-beside the wrong cwd — stated in the respawn brief, not re-kept as a log);
-`e2e-0.1.22-default-red-env.log` — the launcher env was not exported, so the
-script stopped at `missing GAME` (fixed by exporting
-`launcher-game.sh env` before the slot call); and
-`e2e-0.1.22-default-red-feederrace.log` — the canned leg passed in that run,
-but the slice-20 feeder's full-player control then failed: the harness
-charged the feeder (2,560 FE) while the player's food was still 12, a feeder
-tick spent it before `setfood 20` landed, and the readout read
-`food 20` with `0/655360 FE`. The runtime rule is unchanged
-(`feeder_should_feed(20, …)` is false, unit-tested); the harness now sets
-food 20 **before** charging, with the assertion unchanged (charge and the
-two canned food held for 45 ticks at food 20). This is a harness-only
-change: the package bytes and sha256 above are unchanged. The leg is
-`--headless`; no screenshot was taken and every claim is a parsed
-`ctl`/`info` readout.
-
-### Ladder — 0.1.21 (the tesla handheld and player receivers, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the five handheld/player tests and no implementation | compile failed, exit 101, 17 errors (`TESLA_HANDHELD_RECEIVER_ID`/`TeslaPlayerTarget`/`tesla_player_charge`/`tesla_player_check` absent) (`teslahandheld-0.1.21/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo clippy --all-targets --offline -- -D warnings`, `cargo test --offline` in one forwarded slot lease (fmt fixes applied with a scoped local `cargo fmt`, the slot fmt-apply having run at the campaign root and been redone in the port dir; every compile forwarded with `BUILD_LOCAL` unset) | **219 passed** (was 214), 0 failed, clippy exit 0, fmt-check exit 0 (`teslahandheld-0.1.21/sdk-ladder.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`teslahandheld-0.1.21/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice in one lease with `check`/`fits` | **453,504 B**, SHA-256 `5d21bd141bafd58f233a3bb80a7055fa4f4579548c0afcea7788ea569cc49d31`, 538 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`teslahandheld-0.1.21/sdk-build-check.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.21 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 453,504 B (same log) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **53** recipe/loot files, every one in the 26.3 dialect (`teslahandheld-0.1.21/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`teslahandheld-0.1.21/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-750572eec0df` (`teslahandheld-0.1.21/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.20) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`teslahandheld-0.1.21/e2e-0.1.21-default.log`); the calibrator, lethal, steamfeeder, nano suit, transformer, chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run |
-| counterfactual | `SELFTEST=teslahandheld tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the carrier took the tower's whole 15360 FE fair share into its flat drill, spending the tower store to 0, so the assertion is alive` + `EXIT:1` (`teslahandheld-0.1.21/e2e-0.1.21-selftest-teslahandheld.log`) |
-
-The handheld lines quoted from `e2e-0.1.21-default.log`:
-
-```
-  tower with its carrier selected: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, …, receivers 1, …
-  drill held after the carrier cycle: …:electric_mining_drill held: 15360/98304000 FE (1536 EU), …
-  block receiver after the carrier cycle: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link no_link, transmitter -, …
-  one handheld cycle parsed exact (tower 16000 -> 0, carrier's drill 0 -> 15360 FE)
-  the unlinked carrier stayed flat (drill 0 FE, tower below its 16000 fill by drain alone)
-  the out-of-range carrier stayed flat (drill 0 FE, tower below its 16000 fill by drain alone)
-```
-
-Red legs, all measured before fixing and kept: `e2e-0.1.21-default-red-select.log`
-and `-red-select2.log` — plain and `--sneak` interacts from the spot above
-the tower base did not dispatch the use (fixed with the calibrator's proven
-key-shift-down + interact sequence at the same spot; the `probe-aim.log` and
-`probe-select.log` runs on a coil then showed plain dispatch working on an
-unoccluded block, and `…-red-helper.log` — the poll loop called `tool_fe_of`
-before its definition executed (the cycle itself parsed exact in that log:
-drill 15360, tower spent), fixed by defining the parser beside the tesla
-parsers; `…-red-drain.log` — the drain-only controls asserted the tower's
-remainder after one tick, but the tower pays its drain every tick (fixed to
-drill-flat plus drain-paid). The leg is `--headless`; no screenshot was
-taken; every claim is a parsed `ctl`/`info` readout.
-
-### Ladder — 0.1.20 (the tesla calibrator and lethal coil, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the forwarded slot with the calibrator link tests and no implementation | compile failed, exit 101, 14 errors (`tesla_network_key`/`TESLA_CALIBRATOR_ID`/link field absent) (`teslacalibrator-0.1.20/sdk-test-red.log`); the lethal tests likewise, 12 errors (`sdk-test-red-lethal.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied with scoped local `cargo fmt` slots, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **214 passed** (was 210), 0 failed, clippy exit 0, fmt-check exit 0 (`teslacalibrator-0.1.20/sdk-test.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`teslacalibrator-0.1.20/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the forwarded slot, twice | **447,621 B**, SHA-256 `ce40f9f1ccd5ec9427354ba127fbb9f0ea41b0138028f17ec6ae0d197a4cfe78`, 535 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`teslacalibrator-0.1.20/sdk-build.log`, `sdk-build2.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.20 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 447,621 B (`teslacalibrator-0.1.20/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **53** recipe/loot files, every one in the 26.3 dialect (`teslacalibrator-0.1.20/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`teslacalibrator-0.1.20/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-add2fcc5b639` (`teslacalibrator-0.1.20/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.19) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`teslacalibrator-0.1.20/e2e-0.1.20-default.log`); the steamfeeder, nano suit, transformer, chest, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run |
-| counterfactuals | `SELFTEST=tesla tools/e2e.sh` and `SELFTEST=lethal tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the copper tower paid 640 FE of drain and transmitted exactly 15360 FE to the linked receiver, spending to 0, so the assertion is alive` + `EXIT:1` (`e2e-0.1.20-selftest-tesla.log`); `FAIL: SELFTEST: the lethal coil's first hit took exactly 2.0 health for exactly 40 FE, so the assertion is alive` + `EXIT:1` (`e2e-0.1.20-selftest-lethal.log`) |
-
-The calibrator and lethal lines quoted from `e2e-0.1.20-default.log`:
-
-```
-  tower before any calibrator link: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, winding extended_industrialization:copper_tesla_winding, lv, range 32, drain 640 FE/t, transfer 15360 FE/t, receivers 0, …
-  receiver before the link: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link no_link, transmitter -, …
-  receiver after the powered unlinked wait: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link no_link, transmitter -, …
-  the unlinked control stayed inert under power (receiver 0 FE, link no_link)
-  tower with its receivers: …:tesla_tower at 90,100,20: 0/192000 FE (0 EU), formed yes, shape 0, …, receivers 1, …
-  receiver info: …:tesla_receiver at 90,100,34: 0/192000 FE (0 EU), lv, link success, transmitter 90,100,20, …
-  mv hatch info: …:mv_tesla_receiver_hatch at 86,100,34: 0/768000 FE (0 EU), mv, link mismatching_voltage, transmitter 90,100,20, …
-  one cycle parsed exact (tower 16000 -> 0, receiver 0 -> 15360 FE, wrong-tier and far receivers inert)
-  the coil paid 20 FE of drain and transmitted its 2560 FE/t limit (1,280 FE to its receiver)
-  lethal coil fresh: …:lethal_tesla_coil at 240,100,20: 0/192000 FE (0 EU), lv, damage 2 every 20 ticks at 40 FE, players no, ticks 0, range 2, …
-  first hit parsed exact (cow 10.0 -> 8.0, coil 120 -> 80 FE)
-  second hit parsed exact (cow 8.0 -> 6.0, coil 80 -> 40 FE)
-  unpowered control inert (cow still 6.0)
-  out-of-box control untouched (10.0)
-  player toggle parsed exact (off: 20.0 kept, on: 20.0 -> 18.0)
-  break lethal_tesla_coil: {…, "drops":{"extended_industrialization:lethal_tesla_coil":1}, …}
-```
-
-Red legs, all measured before fixing and kept: `e2e-0.1.20-default-red-link.log` —
-`ctl interact --sneak` does not set the shift-key input state the use hooks read, so the
-select never fired (fixed with `ctl key shift down/up` around the interact);
-`e2e-0.1.20-default-red-clear.log` — one click reaches both `use_on` and `use_item`, so
-the sneak-clear undid the selection in the same tick (fixed with the
-`ei_tesla_selected_at` same-tick guard); `e2e-0.1.20-default-probe1.log` — the damage
-probe's `@e[...]` selector matched no entity (cow wandered; fixed with NoAI cows and a
-player-relative selector, green in `e2e-0.1.20-default-probe2.log`: tesla type applied
-10.0 to 9.0, matching the generic control);
-`e2e-0.1.20-default-red-lethal.log` — fixed waits read the coil after the second hit had
-already paid (fixed with poll loops on the parsed energy/health);
-`e2e-0.1.20-default-red-lethal-player.log` and `…-player2.log` — a creative player is
-invulnerable (survival for the toggle section) and the break held the calibrator, not the
-pickaxe replaced into hotbar.0 (selected explicitly). The leg is `--headless`; no
-screenshot was taken; every claim is a parsed `ctl`/`info` readout.
-
-### Ladder — 0.1.18 (the nano suit and electric tools, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the eight tool/suit runtime tests and no implementation | compile failed, exit 101, 108 errors (`tool_of`/`suit_of`/`stripped_id` not found) (`nanosuit-0.1.18/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check`, `cargo test --offline`, `cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **208 passed** (was 199), 0 failed, clippy exit 0, fmt-check exit 0 (`nanosuit-0.1.18/sdk-ladder.log`, `sdk-clippy.log`, `sdk-fmt.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`nanosuit-0.1.18/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **415,769 B**, SHA-256 `4eb30f695150a32e6a50f1a123ea2b42f0bbb4bc573a49e7950c25141c271182`, 500 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`nanosuit-0.1.18/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.18 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 415,769 B (`nanosuit-0.1.18/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **52** recipe/loot files, every one in the 26.3 dialect (`nanosuit-0.1.18/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`nanosuit-0.1.18/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-689be74ed19d` (`nanosuit-0.1.18/launcher-build.log`; first attempt refused while another native build ran, as slice 16 recorded) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.17) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`nanosuit-0.1.18/e2e-0.1.18-default.log`); the transformer, chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the transformer |
-| counterfactual | `SELFTEST=nanosuit tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the charged drill mined for exactly 20480 FE spent, so the assertion is alive` + `EXIT:1` (`nanosuit-0.1.18/e2e-0.1.18-selftest-nanosuit.log`) |
-
-The nanosuit lines quoted from `e2e-0.1.18-default.log`:
-
-```
-  drill held charged: …:electric_mining_drill held: 40960/98304000 FE (4096 EU), mode silk_touch, speed 10, area off, t=8449
-  toolset: Tool mode set to fortune.
-  break diamond_ore with the charged drill: {"block":"minecraft:air",…,"drops":{"minecraft:diamond":1},…,"held":{"components":"{\"minecraft:custom_data\":{ei_mode:\"fortune\",horizon_energy:20480}}",…},…}
-  drill held after the mine: … held: 20480/98304000 FE (2048 EU), mode fortune, speed 10, area off, t=8498
-  charged drill mined diamond ore for exactly 20480 FE spent (40960 -> 20480), diamond dropped
-  break diamond_ore with the flat drill (10s): {"block":"minecraft:diamond_ore","error":"timed out before the block broke",…}
-  flat drill mined inert: ore unbroken at speed 0, 0 FE spent
-  chainsaw use on oak_log: block(176,100,20) = minecraft:stripped_oak_log
-  charged chainsaw stripped oak_log for exactly 20480 FE spent
-  attack the cow with the charged drill: {"alive":true,"health":2.0,"health_before":10.0,"hit":true,…}
-  one landed hit spent exactly 20480 FE (61440 -> 40960)
-  player effects (charged nano helmet worn): {"effects":{"active":[{"amplifier":0,"duration":2147483610,"id":"night_vision"}],…},…}
-  suit worn charged: head: …:nano_helmet 39360/12288000 FE, ability night_vision, on yes, protection 6 armor; …
-  worn charged helmet granted night vision and drained (40960 -> 39360 FE)
-  suit worn flat: head: …:nano_helmet 0/12288000 FE, ability night_vision, on yes, protection none flat; …
-  flat worn helmet granted nothing and read protection none flat
-```
-
-Three harness defects the first legs found, all in `tools/e2e.sh` (not the port):
-a creative break drops nothing whatever the tool, so the mine legs run in
-survival (`e2e-0.1.18-default-red-creative.log`: FE spent exactly, drops `{}`);
-the drill's default silk-touch mode drops the ore block itself, so the leg
-sets fortune through `toolset` first (`e2e-0.1.18-default-red-silk.log`); and
-the hurt/flat reads first matched stale chat lines, so they grep unique
-amounts (`61440 -> 40960`, `protection none flat`) — plus the leg clears the
-inventory and restores creative at its end so the loot section's
-empty-hand `select 1` invariant holds (`e2e-0.1.18-default-red-loot.log`).
-The leg is `--headless`; no screenshot oracle exists for this port, and every
-claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.17 (the universal transformer, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the transformer runtime tests, the declaration/NBT tests and no implementation | compile failed, exit 101, 36 errors (`TransformerConfig`/`transformer_battery`/`TRANSFORMER_ID` not found) (`transformer-0.1.17/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` through forwarded slots (fmt fixes applied through scoped local slots, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **199 passed** (was 190), 0 failed, clippy exit 0, `FMT_CHECK_EXIT:0` (`transformer-0.1.17/sdk-ladder.log`; the first compile iteration's host-borrow error in the tick was fixed by scoping the neighbour read before the insert) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`transformer-0.1.17/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **358,349 B**, SHA-256 `55645da7cdd37ed773a2ca68a3a5e8acabae0792cd55fe36381084317b5bc788`, 427 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`transformer-0.1.17/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.17 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 358,349 B (`transformer-0.1.17/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **52** recipe/loot files, every one in the 26.3 dialect (`transformer-0.1.17/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`transformer-0.1.17/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-5b06307e32fd` (`transformer-0.1.17/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.16) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`transformer-0.1.17/e2e-0.1.17-default.log`); the chest, tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the transformer |
-| counterfactual | `SELFTEST=transformer tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the LV transformer drained 25600 FE into the west LV receiver, so the assertion is alive` + `EXIT:1` (`transformer-0.1.17/e2e-0.1.17-selftest-transformer.log`) |
-
-The transformer lines quoted from `e2e-0.1.17-default.log`:
-
-```
-  transformer A info: …:universal_transformer at 157,100,20: 0/64000 FE (0 EU), from lv to lv, output north, step-down, t=8307
-  energypush: Inserted 25600 FE through the south face.
-  transformer A after the ticks: …: 0/64000 FE (0 EU), …
-  west LV receiver: …:tesla_receiver at 156,100,20: 25600/192000 FE (2560 EU), lv, …
-  east MV hatch: …:mv_tesla_receiver_hatch at 158,100,20: 0/768000 FE (0 EU), mv, …
-  north LV receiver (output face): …:tesla_receiver at 157,100,19: 0/192000 FE (0 EU), lv, …
-  LV->LV exact: 25600 FE in through the capability, 25600 FE out west, 0 east (wrong tier), 0 north (output face)
-  transformer sv refusal: Superconductor transformer pairs overflow the declared FE buffer; nothing was changed.
-  transformer: Transformer set to lv -> mv, output west.
-  transformer B info: …:universal_transformer at 161,100,20: 0/256000 FE (0 EU), from lv to mv, output west, step-up, t=8373
-  west MV hatch (output face): …:mv_tesla_receiver_hatch at 160,100,20: 25600/768000 FE (2560 EU), mv, …
-  east MV hatch (right tier, wrong face): …: 0/768000 FE (0 EU), mv, …
-  LV->MV exact: 25600 FE in, 25600 FE out the west output face, 0 east (wrong face), 0 north (wrong tier)
-  break universal_transformer at 157,100,20: {"block":"minecraft:air",…,"drops":{"extended_industrialization:universal_transformer":1},…}
-```
-
-The leg is headless; no screenshot was taken; every claim is a parsed
-`ctl`/`info` readout. No red e2e leg was needed: the first default run
-passed whole.
-
-### Ladder — 0.1.16 (the large configurable chest, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the chest runtime tests, the chest declaration/NBT tests and no implementation | compile failed, exit 101, 63 errors (`ChestConfig`/`chest_container`/`CHEST_SLOTS` not found) (`chest-0.1.16/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through scoped local slots, `BUILD_LOCAL=1`; every compile forwarded with it unset) | **190 passed** (was 181), 0 failed, clippy exit 0, `FMT_CHECK_EXIT:0` (`chest-0.1.16/sdk-ladder.log`; the first compile iterations are `sdk-test1.log`/`sdk-test2.log`, the clippy range-loop fix `sdk-ladder.log`'s predecessor run) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; eight casing plates) (`chest-0.1.16/sdk-generators.log`) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **349,224 B**, SHA-256 `412291bcebc33a06204b43f1e1d812a33c9fb4c5f5bba6cbb66e6424ca4cd474`, 419 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`chest-0.1.16/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.16 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 349,224 B (`chest-0.1.16/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **51** recipe/loot files, every one in the 26.3 dialect (`chest-0.1.16/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`chest-0.1.16/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` through a scoped local slot (`BUILD_LOCAL=1`, the launcher-path leg; every compile step above forwarded with it unset) | exit 0, `native-11cd443-a973f76711fb` (`chest-0.1.16/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped launcher-path slot, as in 0.1.3-0.1.15) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`chest-0.1.16/e2e-0.1.16-default.log`); the tesla, chainer, beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the chest |
-| counterfactual | `SELFTEST=chest tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the configured east output auto-extracted 5 cobblestone from slot 0 into the neighbour's slot 0, so the assertion is alive` + `EXIT:1` (`chest-0.1.16/e2e-0.1.16-selftest-chest.log`) |
-
-The chest lines quoted from `e2e-0.1.16-default.log`:
-
-```
-  chest info: …:large_configurable_chest at 145,100,20: filled 0/54, output north, extract no, insert_closed [], slots [0=empty, …, 53=empty], t=8146
-  itemput: Inserted 5 of minecraft:cobblestone through the west face.
-  source chest after the push: … filled 1/54, …, slots [0=minecraft:cobblestone x5, 1=empty, …], …
-  target chest while extract is off: … filled 0/54, …
-  the closed slot refused the capability insert (slot 0 empty, stack in slot 1)
-  itemput into the all-closed chest: Inserted 0 of minecraft:cobblestone through the west face.
-  chestout: Chest output set to east, extract yes.
-  source chest after the east pushes: … filled 0/54, output east, extract yes, …, slots [0=empty, …], …
-  target chest after the east pushes: … filled 1/54, …, slots [0=minecraft:cobblestone x5, …], …
-  input -> storage -> output parsed exact (west push slot 0 x5, east tick emptied it, target slot 0 x5)
-  itemtake: Extracted 5 of minecraft:cobblestone through the west face.
-  break large_configurable_chest at 145,100,20: {"block":"minecraft:air",…,"drops":{"extended_industrialization:large_configurable_chest":1},…}
-```
-
-Five red legs, all harness defects, kept (the port was green throughout the
-last four): an invocation error (`e2e-0.1.16-default-cwd-error.log`, `EXIT:127`)
-ran `tools/e2e.sh` relative to the campaign root instead of
-`bash ports/<mod>/tools/e2e.sh` (slice 13's known shape); the slot-53 parse
-(`…-red-slot53.log`, FAIL + `EXIT:1`) — the first `chest_slot_of` used a sed
-bracket expression this sed rejects, rewritten with bash parameter expansion;
-the item-word parse (`…-red-itemword.log`) — the `<item:word>` argument parser
-stops at `:` (`Expected whitespace to end one argument`), so the leg passes the
-bare name `cobblestone`, which `itemput` namespaces itself; and two creeper
-deaths (`…-red-creeper.log`, `…-red-creeper2.log`) — a spawned creeper killed
-the player during the long survival breaks, fixed in the harness by
-`gamerule spawn_mobs false` in `arena()` (summoned animals unaffected). The
-leg is headless; no screenshot was taken; every claim is a parsed
-`ctl`/`info` readout.
-
-### Ladder — 0.1.14 (the machine chainer, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the chainer runtime tests, the chainer declaration test and no implementation | compile failed, exit 101, 80 errors (`Chainer`/`chainer_scan`/`chainer_battery` not found) (`chainer-0.1.14/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3-0.1.13; two further fmt/test-shape fixes from the forwarded ladder's own output) | **173 passed** (was 164), 0 failed, clippy exit 0, fmt exit 0 (`chainer-0.1.14/sdk-ladder.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; seven casing plates) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **278,301 B**, SHA-256 `0632e349...8303`, 313 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`chainer-0.1.14/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.14 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`chainer-0.1.14/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **37** recipe/loot files, every one in the 26.3 dialect, exit 0 (`chainer-0.1.14/sdk-dialect.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 (`chainer-0.1.14/sdk-verify-package.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-8a6bbe8f457c` (`chainer-0.1.14/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3-0.1.13; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`chainer-0.1.14/e2e-0.1.14-default.log`); the beacon, processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the chainer and the relay |
-| counterfactual | `SELFTEST=chainer tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the chainer forwarded one cycle's FE and the chained machine filled the bottle and spent to 0, so the assertion is alive` + `EXIT:1` (`chainer-0.1.14/e2e-0.1.14-selftest-chainer.log`) |
-
-The chainer lines quoted from `e2e-0.1.14-default.log`:
-
-```
-  unlinked chainer after 45 ticks: … 2000/32000 FE (200 EU), facing east, links 0, relays 0, targets [-], fail -, 7680 FE/t, …
-  unlinked target after 45 ticks: … 0/32000 FE (0 EU), in: 350 mB of minecraft:water, …, slots [0=minecraft:glass_bottle x1, 1=empty, 2=empty, 3=empty], …
-  the unlinked control held its store and the target took nothing
-  linked unpowered chainer after 45 ticks: … 0/32000 FE (0 EU), facing east, links 2, relays 1, targets [72,100,18], fail -, …
-  linked unpowered target after 45 ticks: … slots [0=minecraft:glass_bottle x1, 1=empty, 2=empty, 3=empty], …
-  the linked unpowered control spent and applied nothing
-  chainer after the chained cycle: … 0/32000 FE (0 EU), facing east, links 2, relays 1, targets [72,100,18], fail -, …
-  chained canning machine after the cycle: … 0/32000 FE (0 EU), in: empty, …, slots [0=empty, 1=empty, 2=minecraft:potion(minecraft:water) x1, 3=empty], …
-  one cycle's FE spent to 0 through the chain and the filled bottle read back on the target (parsed chainer FE 2000 -> 0, target FE 0, slot 2 = minecraft:potion(minecraft:water) x1)
-  break machine_chainer at 70,100,18: {"block":"minecraft:air",…,"drops":{"extended_industrialization:machine_chainer":1},…,"ticks":35}
-  break machine_chainer_relay at 71,100,18: {"block":"minecraft:air",…,"drops":{"extended_industrialization:machine_chainer_relay":1},…,"ticks":35}
-```
-
-Two red legs, both harness defects, kept (the port was green throughout): the
-first linked run read the target already filled (`e2e-0.1.14-default-red-order.log`,
-FAIL + EXIT:1) — the still-charged chainer forwarded its 2,000 FE the moment the
-relay linked it, before the harness's `energy 0` landed; the store is now emptied
-while still unlinked. The second failed only at the loot break
-(`e2e-0.1.14-default-red-tp.log`, FAIL + EXIT:1: the block 13.2 away, out of
-reach) — `ctl tp` left the player at the previous site with the chunk unloaded, so
-the break uses the vanilla console tp as slices 11-14's far breaks do. One earlier
-invocation error (no log kept beyond the slot line) ran the e2e with the launcher
-env evaluated from the wrong relative path from inside the port dir, so `CTL`
-never reached the script. The leg is `--headless`; no screenshot exists, and every
-claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.13 (the electric beacon, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the beacon runtime tests, the beacon declaration test and no implementation | compile failed, exit 101, 54 errors (`Beacon`/`beacon_shape`/`beacon_container` not found) (`beacon-0.1.13/sdk-test-red.log`) |
-| tests + lints + format | `cargo fmt --check && cargo test --offline && cargo clippy --all-targets --offline -- -D warnings` in one forwarded slot run (fmt fixes applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.12; the generator learned rustfmt's whole-array expansion so `--check` holds after formatting) | **164 passed** (was 154), 0 failed, clippy exit 0, fmt exit 0 (`beacon-0.1.13/sdk-ladder-final.log`) |
-| generated tables | `tools/gen_beacon_potions.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_furnace_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (46 beacon potions; 279 brewery; 122 compost; 67 furnace; seven casing plates) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **262,769 B**, SHA-256 `a0ed2633…c079c`, 295 entries, no packed `Cargo.lock`; the two builds `cmp` identical (`beacon-0.1.13/sdk-build-final2.log`; the first attempt, `sdk-build-final.log`, built fine and failed only on a `cp` to a remote `/tmp` path that does not exist there) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.13 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`beacon-0.1.13/sdk-check-fits-final.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **35** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0 (`beacon-0.1.13/launcher-build-final.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.12; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`beacon-0.1.13/e2e-0.1.13-default.log`); the processing-array, farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the beacon |
-| counterfactual | `SELFTEST=beacon tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the beacon applied minecraft:speed to the player and its fill spent to 0, so the assertion is alive` + `EXIT:1` (`beacon-0.1.13/e2e-0.1.13-selftest-beacon.log`) |
-
-Beacon lines quoted from `e2e-0.1.13-default.log`:
-
-```
-  mis-shaped beacon after 45 ticks: … 32000/32000 FE (3200 EU), formed no, shape -, beam yes, effects [none], remaining 0/0, …, slots [0=minecraft:potion(minecraft:swiftness) x1, 1=empty], …
-  completed electric beacon under a stone: … 0/32000 FE (0 EU), formed yes, shape 0, beam no, …, range 30, …
-  powered beam-blocked beacon after 45 ticks: … 32000/32000 FE (3200 EU), formed yes, shape 0, beam no, …, slots [0=minecraft:potion(minecraft:swiftness) x1, 1=empty], …
-  unpowered beacon after 45 ticks: … 0/32000 FE (0 EU), formed yes, shape 0, beam yes, effects [minecraft:speed amp0], remaining 1800/1800, 2560 FE/t, range 30, slots [0=empty, 1=minecraft:glass_bottle x1], …
-  the unpowered control spent and applied nothing
-  player effects: {"effects":{"active":[{"amplifier":0,"duration":200,"id":"speed"}],"thrown":[]},"health":20.0}
-  after the powered run: … 0/32000 FE (0 EU), …, effects [minecraft:speed amp0], remaining 1788/1800, …
-  the applying fill spent to 0 and minecraft:speed read back on the player (parsed FE 32000 -> 0, slot 1 = minecraft:glass_bottle x1)
-  player x after the out-of-range tp: 98.5
-  the out-of-range control paid across a boundary and applied nothing
-  break electric_beacon at 58,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_beacon":1},…,"ticks":35}
-```
-
-Five red legs, all harness defects, kept (the port was green throughout the last
-three): the first read the blocked-beam control after the completed shape had already
-paid 32,000 FE with a clear beam (`e2e-0.1.13-default-red-beamorder.log`) — the stone
-now goes in before the shape completes and the buffer is drained while mis-shaped; two
-top-up forms phase-locked off the 80-tick boundary (a fixed period, then a `t=`-stepped
-one, `…-red-phase.log` / `…-red-phase2.log`, remaining 1760/1800 both) — the buffer is
-now kept filled until a boundary is paid; the applied effect survived a bare
-`effect clear` into the out-of-range phase (`…-red-residual.log`, duration 212 → 145) —
-the harness now polls until the effect list is empty; `ctl tp` left the player in range
-(`…-red-tp.log`, speed re-applied at duration 141) — the console tp slice 11 measured,
-with the parsed position asserted; and terrain grass stood in the break sight line
-(`…-red-grass.log`). The leg is `--headless`; no screenshot exists, and every claim is a
-parsed `ctl` readout.
-
-### Ladder — 0.1.12 (the processing array, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the array runtime tests and no implementation | compile failed, exit 101, 71 errors (`ArrayFamily`/`array_shape`/`ArrayMachine` not found) (`processingarray-0.1.12/sdk-test-red.log`); the glue declaration test red the same way before `declare_array` (4 errors, `sdk-test-red-glue.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **154 passed** (was 145), 0 failed, exit 0 (`processingarray-0.1.12/sdk-test-final.log`, rerun on the final tree after the respawn: the prior green run predated the clippy collapse fix and the fmt apply) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`processingarray-0.1.12/sdk-clippy-final-rerun.log`, rerun on the final tree; the first run's `collapsible_if` is `sdk-clippy.log`) |
-| format | `cargo fmt --check` (forwarded; fixes applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.11) | exit 0 (`processingarray-0.1.12/sdk-fmt-final.log`, `sdk-fmt-apply.log`) |
-| generated tables | `tools/gen_furnace_recipes.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (67 furnace rows; 279 brewery; 122 compost; seven casing plates) (`processingarray-0.1.12/sdk-generators-final.log`) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice by the first agent and once more after the respawn | **248,607 B**, SHA-256 `c1899e18…96fa`, 288 entries, no packed `Cargo.lock`; the respawn build is `cmp`-identical to the delivered `.hmod` at the port root (`processingarray-0.1.12/sdk-build1.log`, `sdk-build2.log`, `sdk-build3-rerun.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.12 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`processingarray-0.1.12/sdk-check-fits-final.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`processingarray-0.1.12/sdk-fits-final.log`; the first agent's fits attempts failed on a missing file path, `sdk-check-fits.log`, and the leg was rerun after the respawn) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **34** recipe/loot files, every one in the 26.3 dialect, exit 0 (`processingarray-0.1.12/sdk-dialect-final.log`) |
-| package gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1**, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-5f549462dd28` (`processingarray-0.1.12/launcher-build-final.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.11; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`processingarray-0.1.12/e2e-0.1.12-default-final.log`); the farmer, large-furnace, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for the array |
-| counterfactual | `SELFTEST=processing_array tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the processing array filled one glass bottle from 350 mB of water for exactly 2000 FE, so the assertion is alive` + `EXIT:1` (`processingarray-0.1.12/e2e-0.1.12-selftest-processing_array.log`) |
-
-Array lines quoted from `e2e-0.1.12-default-final.log`:
-
-```
-  mis-shaped processing array after 45 ticks: … 2000/32000 FE (200 EU), formed no, shape -, machine extended_industrialization:electric_canning_machine x1, batch 0, in: 350 mB of minecraft:water, …, slots [0=minecraft:glass_bottle x1, …, 4=extended_industrialization:electric_canning_machine x1], …
-  the mis-shaped control spent nothing, took nothing and ran nothing
-  completed processing array: … 1040/32000 FE (104 EU), formed yes, shape 0, machine extended_industrialization:electric_canning_machine x1, batch 1, …, progress 480/1000, 80 FE/t, …, active extended_industrialization:canning_machine/filling/minecraft/water_bottle, …
-  after the processing-array batch: … 0/32000 FE (0 EU), formed yes, shape 0, …, batch 1, …, slots […, 2=minecraft:potion(minecraft:water) x1, …], …
-  one batch cycle's FE spent to 0 and 1 water bottle out (parsed FE 2000 -> 0, batch 1, slot 2 = minecraft:potion(minecraft:water) x1)
-  processing array after the product was taken out: … slots […, 2=empty, …], …
-  break processing_array at 52,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_canning_machine":1,"extended_industrialization:processing_array":1},…,"ticks":35}
-```
-
-Two red legs, both harness defects, kept: the first default run read
-`formed no` on the completed shape (`processingarray-0.1.12/e2e-0.1.12-default-red-pipe.log`,
-FAIL + EXIT:1) — the scenario put the centre pipe casing at the controller's own cell
-(52,104,14) instead of the back centre position (52,104,12) the south-facing rotation
-maps template `(0,0,2)` to, so the shape legitimately never formed; one `setblock` in
-`tools/e2e.sh` fixed it and the rerun is green (the runtime shape rule was unit-green
-throughout). One earlier invocation error (`sdk-e2e-cwd-error.log`, EXIT:127) ran
-`tools/e2e.sh` from the campaign root instead of the port dir, so the script path did
-not resolve; no game leg ran. The leg is `--headless`; no screenshot exists, and every
-claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.11 (the large furnace family, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the batch runtime tests and no implementation | compile failed, exit 101, 73 errors (`BatchTier`/`batch_shape`/`BatchMachine` not found) (`largefurnace-0.1.11/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **145 passed** (was 137), 0 failed, exit 0 (`largefurnace-0.1.11/sdk-test-final3.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (after `div_ceil`, `largefurnace-0.1.11/sdk-clippy-final2.log`) |
-| format | `cargo fmt --check` (forwarded; fixes applied through scoped local slots, `BUILD_LOCAL=1`, as in 0.1.3–0.1.10) | exit 0 (`largefurnace-0.1.11/sdk-fmt-final2.log`, `sdk-fmt-apply.log`, `sdk-fmt-apply2.log`) |
-| generated tables | `tools/gen_furnace_recipes.py --check`, `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (67 furnace rows; 279 brewery; 122 compost; seven casing plates) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset), twice | **228,648 B**, SHA-256 `215e3c31…67f8`, 266 entries, no packed `Cargo.lock`, the two builds `cmp` identical (`largefurnace-0.1.11/sdk-build3.log`, `sdk-build4.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.11 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)` (`largefurnace-0.1.11/sdk-check-fits-final.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **31** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-f36aeef2742b` (`largefurnace-0.1.11/launcher-build-final.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.10; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`largefurnace-0.1.11/e2e-0.1.11-default-final.log`); the farmer, waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run, and the unmodded control answers `Unknown block type` for all four controllers |
-| counterfactual | `SELFTEST=large_furnace tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the steam furnace smelted 8 cobblestone for exactly 2400 mB of steam, so the assertion is alive` + `EXIT:1` (`largefurnace-0.1.11/e2e-0.1.11-selftest-large_furnace.log`) |
-
-Batch-machine lines quoted from `e2e-0.1.11-default-final.log`:
-
-```
-  mis-shaped steam furnace after 45 ticks: … steam 2400/16000 mB …, formed no, shape -, batch 0, slots [0=minecraft:cobblestone x8, …], …
-  completed steam furnace: … formed yes, shape 0, batch 8, …
-  one batch cycle's steam spent to 0 and 8 stone out (parsed steam 2400 -> 0, batch 8, slot 2 = minecraft:stone x8)
-  after the electric-furnace batch: … 0/32000 FE (0 EU), formed yes, shape 0, batch 6, slots […, 2=minecraft:stone x6, …], …
-  one batch cycle's FE spent to 0 and 6 stone out (parsed FE 18000 -> 0, batch 6)
-  kanthal electric furnace: … formed yes, shape 1, batch 8, …
-  after the kanthal batch: … 0/32000 FE (0 EU), formed yes, shape 1, batch 8, slots […, 2=minecraft:stone x8, …], …
-  after the electric-macerator batch: … 0/32000 FE (0 EU), formed yes, shape 0, batch 16, slots […, 2=minecraft:cobblestone x16, …], …
-  one batch cycle's FE spent to 0 and 16 cobblestone out (parsed FE 24000 -> 0, batch 16)
-  after the steam-macerator batch: … steam 0/16000 mB …, formed yes, shape 0, batch 8, slots […, 2=minecraft:cobblestone x8, …], …
-  one batch cycle's steam spent to 0 and 8 cobblestone out (parsed steam 1200 -> 0, batch 8)
-  break large_steam_furnace at 34,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:large_steam_furnace":1},…,"ticks":35}
-```
-
-One red leg only the game found, kept: the first default run read `batch 0` on the finished
-steam furnace (`largefurnace-0.1.11/e2e-0.1.11-default-red-batch0.log`, FAIL + EXIT:1) — the
-run itself was exact (steam 2400 → 0, 8 stone out, batch 8 mid-run), but the info readout
-round-trips through saved state and `from_saved` zeroed the multiplier once no recipe was
-active. It now keeps the last finished run's multiplier for the readout (the next start
-always recalculates it), pinned by a round-trip assertion in
-`the_steam_furnace_batches_eight_cobblestone_for_2400_mb_of_steam`. The leg is `--headless`;
-no screenshot exists, and every claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.10 (the farmers, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the eleven farmer runtime tests and no implementation | compile failed, exit 101, 87 errors (`FarmerTier`/`farmer_shape`/`Farmer` not found) (`farmer-0.1.10/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **137 passed** (was 125), 0 failed, exit 0 (`farmer-0.1.10/sdk-test-final.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`farmer-0.1.10/sdk-clippy-final.log`) |
-| format | `cargo fmt --check` (forwarded; the fmt fixes were applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.9 — the remote runner does not sync formatted sources back) | exit 0 (`farmer-0.1.10/sdk-fmt-final.log`, `sdk-fmt-apply.log`) |
-| generated tables | `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (279 brewery rows; 122 compost rows; seven casing plates) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset) | **188,818 B**, SHA-256 `694f2a28d8bdb51c4da99ecc4abb968dffb4e3269ac19ec170c2577a33c19520`, 202 entries, no packed `Cargo.lock` (`farmer-0.1.10/sdk-build-final.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.10 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `188818 bytes, SHA-256 694f2a28…` (`farmer-0.1.10/sdk-check-fits-final.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **22** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-df77ae89e452` (`farmer-0.1.10/launcher-build-final.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.9; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`farmer-0.1.10/e2e-0.1.10-default.log`); the waste, composter, brewery, extractor, honey-canning and distilled legs stay green in the same run |
-| counterfactual | `SELFTEST=farmer tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the electric farmer harvested 2 sugar cane for exactly 320 EU spent, so the assertion is alive` + `EXIT:1` (`farmer-0.1.10/e2e-0.1.10-selftest-farmer.log`) |
-
-Farmer lines quoted from `e2e-0.1.10-default.log`:
-
-```
-  formed electric farmer: … 0/32000 FE (0 EU), formed yes, shape 0, …, process 0/1200, slots [0=empty, 1=empty, 2=empty, 3=empty], …
-  after the electric harvest run: … 0/32000 FE (0 EU), formed yes, …, process 5/1200, slots […, 2=minecraft:sugar_cane x2, 3=empty], …
-  one cycle's store spent to 0 and 2 sugar cane out (parsed FE 3200 -> 0, slot 2 = minecraft:sugar_cane x2)
-  electric farmer after planting: … 0/32000 FE (0 EU), …, process 10/1200, slots [0=empty, …], …
-  mis-shaped steam farmer after 45 ticks: … steam 1280/16000 mB of extended_industrialization:steam, formed no, …, process 0/1200, …
-  the mis-shaped control spent nothing, banked nothing and harvested nothing
-  after the steam harvest run: … steam 0/16000 mB …, formed yes, …, process 40/1200, slots […, 2=minecraft:sugar_cane x2, …], …
-  one cycle's steam spent to 0 and 2 sugar cane out (parsed steam 1280 -> 0, slot 2 = minecraft:sugar_cane x2)
-  break electric_farmer at 14,104,14: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_farmer":1},…,"ticks":35}
-```
-
-Four red legs only the game found, all kept: the farmer info line put `formed` before the FE
-number, breaking the harness's existing `energy_of` parse (`e2e-0.1.10-default-red-energyformat.log`,
-FAIL + EXIT:1 at the fresh-formed read — the port's format now puts the store first, as every
-other machine's line does); a cactus column popped off dirt and off sand alike at this pin
-(probed in a minimal launcher game, both readings `minecraft:air` within ticks), so the proof
-crop is sugar cane beside water; wheat seeds rolled 3 where a fortune-0 reading expected 1
-(`…-red-wheatseeds.log`, `3=minecraft:wheat_seeds x3`), so no random-count crop carries the
-exact-cycle assertion; and the farmer breaks failed twice with the player 15.3 blocks out of
-reach (`…-red-farmerbreak.log`, `…-red-farmerbreak2.log`) — `ctl tp` to the y=104 site left
-the player at the waste collectors once that chunk had unloaded, so the breaks now use the
-vanilla console tp onto a temporary stone. One further red was the pre-existing distilled
-leg's wear-ratio assertion under slot load (`…-red-distilledflake.log`: watered 32, dry 49);
-it passed on the rerun unchanged. The leg is `--headless`; no screenshot oracle exists for
-this port, and every claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.9 (the waste collectors, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the waste runtime tests, the waste declaration test and no implementation | compile failed, exit 101, 32 errors (`WasteTier`/`waste_tanks` not found) (`waste-0.1.9/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **125 passed** (was 115), 0 failed, exit 0 (`waste-0.1.9/sdk-test-final.log`; the first green run after the glue fix is `sdk-test.log`, same count) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`waste-0.1.9/sdk-clippy-final.log`) |
-| format | `cargo fmt --check` (forwarded; the fmt fixes were applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.8 — the remote runner does not sync formatted sources back) | exit 0 (`waste-0.1.9/sdk-fmt-final.log`, `sdk-fmt-apply.log`) |
-| generated tables | `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | all exit 0 (279 brewery rows; 122 compost rows; seven casing plates) |
-| package | `cargo horizon-mod build` through the slot (forwarded; `BUILD_LOCAL` unset) | **158,611 B**, SHA-256 `60065c403924a9c17a24cc7b2c3d8e830d37ab13f859dfca14ae82d66d90077e`, no packed `Cargo.lock` (`waste-0.1.9/sdk-build-final.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `158611 bytes, SHA-256 60065c40…` (`waste-0.1.9/sdk-check-fits-final.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **16** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0, `native-11cd443-737b34383d3e` (`waste-0.1.9/launcher-build-final.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.8; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`waste-0.1.9/e2e-0.1.9-default.log`); the composter, brewery, extractor, honey-canning and distilled legs stay green in the same run |
-| counterfactual | `SELFTEST=waste tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the electric waste collector harvested 2000 mB of manure for exactly 12000 FE spent, so the assertion is alive` + `EXIT:1` (`waste-0.1.9/e2e-0.1.9-selftest-waste.log`) |
-
-Waste lines quoted from `e2e-0.1.9-default.log`:
-
-```
-  source-less electric waste collector after 40 powered ticks: … manure 0/32000 mB …, 12000/32000 FE (1200 EU), pumping 0/300, animals 0, active no, …
-  after the electric pumping run: … manure 2000/32000 mB of extended_industrialization:manure, 0/32000 FE (0 EU), pumping 0/300, animals 1, …
-  one animal over the electric collector gave 2000 mB of manure for exactly 12000 FE spent (parsed FE 12000 -> 0)
-  fluiddrain: Extracted 2000 mB of extended_industrialization:manure from tank 0.
-  steam-less steel waste collector after 40 ticks with a cow over it: … steam 0/16000 mB …, pumping 0/300, animals 1, …
-  after the steel pumping run: … steam 0/16000 mB …, manure 1000/16000 mB …, pumping 0/300, animals 1, …
-  steam tank: 600 -> 0 mB
-  fluiddrain: Extracted 1000 mB of extended_industrialization:manure from tank 1.
-  after the bronze pumping run: … steam 0/8000 mB …, manure 500/8000 mB …, pumping 0/300, animals 1, …
-  one animal over the bronze collector gave 500 mB of manure for exactly 300 mB of steam spent (parsed steam 300 -> 0)
-  fluiddrain: Extracted 500 mB of extended_industrialization:manure from tank 1.
-  each waste collector's loot table dropped one of its own item
-```
-
-Two defects only the game legs found, both fixed here:
-
-1. **`fluiddrain` did not recognise a waste collector** (a port glue defect, first leg
-   `waste-0.1.9/e2e-0.1.9-default-red-fluiddrain.log`, `FAIL` + `EXIT:1` at 00:24: the
-   harvested 2,000 mB sat in the tank, the store spent to 0, and `fluiddrain` answered "That
-   block entity is not one of this mod's machines"). The drain commands' machine lists named
-   every earlier machine but not the collectors; both `fluiddrain` (with the tier's manure
-   tank index) and `drain` now recognise all three. This is the class-of-mistake lesson of
-   the campaign applied in miniature: a new machine must join every command's list, and the
-   e2e's capability drain is what proves it.
-2. **The steel leg raced the dying control cow** (a harness defect, second leg
-   `waste-0.1.9/e2e-0.1.9-default-red2-steelrace.log`): after `kill @e[type=minecraft:cow]`
-   and a fixed `wait 6`, the cow still counted as an animal for a few ticks, banked 8 pumping
-   ticks once the 600 mB of steam landed (`steam 584/16000, pumping 8/300, animals 1`), and
-   the exact-cycle assertion failed. The leg now polls the readout until `animals 0` before
-   filling; the port was never at fault. The leg is `--headless`; no screenshot oracle exists
-   for this port, and every claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.8 (the brewery, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the six brewery runtime tests, the brewery declaration test and no implementation | compile failed, exit 101, 50 errors (`BreweryTier`/`brewery_tanks` not found) (`brewery-0.1.8/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **115 passed** (was 108), 0 failed, exit 0 (`brewery-0.1.8/sdk-ladder-final.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` (same combined run) | exit 0, 0 warnings |
-| format | `cargo fmt --check` (same combined run; the fixes were applied through a scoped local slot, `BUILD_LOCAL=1`, as in 0.1.3–0.1.7 — the remote runner does not sync formatted sources back, and the generator learned rustfmt's wrap rule so `--check` holds after formatting) | exit 0 |
-| generated tables | `tools/gen_brewery_recipes.py --check`, `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` | all exit 0 (279 brewery rows; 122 compost rows; seven casing plates) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build` | **144,181 B**, SHA-256 `7ac60ef8f93db24eee6b783e185540a067e8796c1f04756bf984163038a568b4`, 142 entries, no packed `Cargo.lock` (`brewery-0.1.8/sdk-build3.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.8 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `144181 bytes, SHA-256 7ac60ef8…` (`brewery-0.1.8/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (same log) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **13** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0 (`brewery-0.1.8/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.7; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`brewery-0.1.8/e2e-0.1.8-default.log`); the composter, extractor, honey-canning and distilled legs stay green in the same run |
-| counterfactual | `SELFTEST=brewery tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the brewery brewed minecraft:potion(minecraft:awkward) x4 in slot 3, so the assertion is alive` + `EXIT:1` (`brewery-0.1.8/e2e-0.1.8-selftest-brewery.log`) |
-
-Brewery lines quoted from `e2e-0.1.8-default.log`:
-
-```
-  fresh steel brewery: … steam 0/4000 mB of extended_industrialization:steam, in: empty, …, slots [0=empty, 1=empty, 2=empty, 3=empty, 4=empty, 5=empty], …
-  fluid blazing_essence: Inserted 10 mB of extended_industrialization:blazing_essence into tank 0.
-  before the run: … 0/32000 FE (0 EU), in: 10 mB of extended_industrialization:blazing_essence, slots [0=minecraft:potion(minecraft:water) x4, 1=minecraft:nether_wart x1, …], …
-  brewery started: … 2800/32000 FE (280 EU), in: 9 mB of extended_industrialization:blazing_essence, …, active extended_industrialization:brewery/generated/minecraft/potion_water_nether_wart, …
-  after the brewing run: … 0/32000 FE (0 EU), in: 9 mB of extended_industrialization:blazing_essence, slots […, 3=minecraft:potion(minecraft:awkward) x4, …], …
-  steam-less steel brewery after 40 ticks: … steam 0/4000 mB …, in: 10 mB of extended_industrialization:blazing_essence, slots [0=minecraft:potion(minecraft:water) x4, 1=minecraft:nether_wart x1, …], active none, …
-  after the steel brewing run: … steam 0/4000 mB …, in: 9 mB …, slots […, 3=minecraft:potion(minecraft:awkward) x4, …], …
-  400 mB of steam + 1 mB of essence brewed 4 awkward potions on steel, parsed steam 400 -> 0
-  break electric_brewery at 0,100,5: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_brewery":1},…,"ticks":35}
-```
-
-Two harness/platform facts the first game legs found, both recorded above (deviations 24–25):
-vanilla potions stack to 1, so `/item replace … 4` refuses and the four water bottles are
-placed by setting the slot's count through `/data modify` (read back before the run); and the
-pin's block-entity writeback rejects a snapshot holding `count > max_stack_size`, which froze
-the finishing tick at 392/400 EU until the brewed stack carried a widened
-`max_stack_size` component. The leg is `--headless`; no screenshot oracle exists for this
-port, and every claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.7 (the composter, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the nine composter tests (eight runtime, one support declaration) and no implementation | compile failed, exit 101, 65 errors (`ComposterTier`/`composter_tanks` not found) (`composter-0.1.7/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **108 passed** (was 99), 0 failed, exit 0 (`composter-0.1.7/sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`composter-0.1.7/sdk-clippy.log`) |
-| format | `cargo fmt --check` | exit 0 (`composter-0.1.7/sdk-fmt.log`; the fmt fixes were applied through a scoped local slot, as in 0.1.3–0.1.6 — the only `BUILD_LOCAL=1` compile-side step this slice, the remote runner not syncing formatted sources back) |
-| generated tables | `tools/gen_composter_recipes.py --check`, `tools/gen_casing.py --check` (from the port dir) | both exit 0 (122 generated rows; seven casing plates) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build` | **125,488 B**, SHA-256 `430cc041f60086858524963c1d7aaeecb3f4ec02fd364fe8a0dbc5f5a20a7feb`, 126 entries, no packed `Cargo.lock` (`composter-0.1.7/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.7 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `125488 bytes, SHA-256 430cc041…` (`composter-0.1.7/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`composter-0.1.7/sdk-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **11** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0 (`composter-0.1.7/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.6; every compile step above forwarded with `BUILD_LOCAL` unset) and the launcher env's prepared resources | **PASS** + `EXIT:0` (`composter-0.1.7/e2e-0.1.7-default.log`); the electric extractor, both honey-canning legs and both distilled phases run green in the same leg |
-| counterfactual | `SELFTEST=composter tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the composter gave 200 mB of composted manure, so the assertion is alive` + `EXIT:1` (`composter-0.1.7/e2e-0.1.7-selftest-composter.log`) |
-
-Composter lines quoted from `e2e-0.1.7-default.log`:
-
-```
-  composter started: … 2800/32000 FE (280 EU), in: empty, out: empty, …, active extended_industrialization:composter/fertilizer/composted_manure, t=2772
-  after the composting run: … 0/32000 FE (0 EU), in: empty, out: 200 mB of extended_industrialization:composted_manure, slots [0=empty, 1=empty, 2=empty, 3=empty], …, t=2861
-  fluiddrain: Extracted 200 mB of extended_industrialization:composted_manure from tank 1.
-  after the generated run: … slots [0=empty, 1=empty, 2=minecraft:bone_meal x2, 3=empty], …, t=2945
-  steam-less bronze composter after 40 ticks: … steam 0/2000 mB …, slots [0=minecraft:pumpkin_pie x4, …], active none, t=2996
-  after the bronze steam run: … steam 0/2000 mB …, slots [0=empty, 1=empty, 2=minecraft:bone_meal x2, 3=empty], …, t=3191
-  steel composter started: … steam 360/4000 mB …, active extended_industrialization:composter/fertilizer/composted_manure, t=3224
-  after the steel composting run: … steam 0/4000 mB …, out: 200 mB of extended_industrialization:composted_manure, …, t=3414
-  fluiddrain: Extracted 200 mB of extended_industrialization:composted_manure from tank 2.
-  break electric_composter at 0,100,4: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_composter":1},…,"ticks":35}
-```
-
-Two harness defects the first game legs found, both in `tools/e2e.sh` (not the port): `in: empty`
-carries no millibucket number for `manure_in_of` to parse, so the consumed assertions now accept
-the empty tank's own text; and a cake stacks to 1 in vanilla, so the generated-recipe proof uses
-pumpkin pies (also 100% chance, amount 4, stacking to 64). The leg is `--headless`; no screenshot
-oracle exists for this port, and every claim is a parsed `ctl` readout.
-
-### Ladder — 0.1.6 (the steel honey extractor, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` through the slot with the six steel rule tests, the steel-tank declaration test and no implementation | compile failed, exit 101, 17 errors (`STEEL_EXTRACTOR_*`/`SteamExtractor`/`steel_extractor_tanks` not found) (`steel-extractor-0.1.6/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **99 passed** (was 92), 0 failed, exit 0 (`steel-extractor-0.1.6/sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`steel-extractor-0.1.6/sdk-clippy.log`) |
-| format | `cargo fmt --check` | exit 0 (`steel-extractor-0.1.6/sdk-fmt.log`; the fmt fixes were applied through a scoped local slot, as in 0.1.3) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build` | **102,444 B**, SHA-256 `699f15f796f4d6424c06a81348e7259bfd7cf67703ce71b88920919404b05589` (`steel-extractor-0.1.6/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.6 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `102444 bytes, SHA-256 699f15f7…` (`steel-extractor-0.1.6/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`steel-extractor-0.1.6/sdk-fits.log`) |
-| dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | **8** recipe/loot files, every one in the 26.3 dialect, exit 0 |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | exit 0 (`steel-extractor-0.1.6/launcher-build.log`; two attempts refused while another native build ran, the third succeeded) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3–0.1.5; every compile step above forwarded with `BUILD_LOCAL` unset) | **PASS** + `EXIT:0` (`steel-extractor-0.1.6/e2e-0.1.6-default.log`); the electric extractor, the honey-canning pair and both distilled phases run green in the same leg |
-| counterfactual | `SELFTEST=extractor tools/e2e.sh` (scoped local through the slot, as above) | `FAIL: SELFTEST: the steel extractor harvested 200 mB of honey and dropped the hive to level 2, so the assertion is alive` + `EXIT:1` (`steel-extractor-0.1.6/e2e-0.1.6-selftest-extractor.log`) |
-
-Steel extractor lines quoted from `e2e-0.1.6-default.log`:
-
-```
-  fluid water on the steel extractor: The steel honey extractor's input tank holds extended_industrialization:steam only; nothing was inserted.
-  steam-less steel extractor after 40 ticks facing a hive: … steam 0/16000 mB of extended_industrialization:steam, honey 0/16000 mB of extended_industrialization:honey, pumping 0/100, hive 3, facing east, active no, t=638
-  fluid steam: Inserted 200 mB of extended_industrialization:steam into tank 0.
-  steel extractor after the steam fill: … steam 200/16000 mB …, honey 0/16000 mB …, pumping 0/100, hive none, facing east, active no, t=664
-  after the pumping run: … steam 0/16000 mB of extended_industrialization:steam, honey 200/16000 mB of extended_industrialization:honey, pumping 0/100, hive 2, facing east, active no, t=779
-  steam tank: 200 -> 0 mB
-  hive honey_level after the harvest: 2
-  fluiddrain: Extracted 200 mB of extended_industrialization:honey from tank 1.
-  break steel_honey_extractor at -2,100,0: {"block":"minecraft:air",…,"drops":{"extended_industrialization:steel_honey_extractor":1},…,"ticks":35}
-```
-
-### Ladder — 0.1.5 (the electric honey extractor, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` with the seven extractor rule tests and the tank/buffer declaration test, no implementation | compile failed, `E0425`/`E0405` ×25 (`EXTRACTOR_*`/`hive_pos`/`extractor_tanks` not found), exit 101 (`extractor-0.1.5/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **92 passed** (was 84), 0 failed, exit 0 (`extractor-0.1.5/sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`extractor-0.1.5/sdk-clippy.log`) |
-| format | `cargo fmt --check` | exit 0 (`extractor-0.1.5/sdk-fmt.log`) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build` | **97,378 B**, SHA-256 `8b0c882862044e7caace9938ba5b1613f9ae7419a63f8bf7b0c7c2d412434fc2` (91 entries, no packed `Cargo.lock`; rebuilt after the tag fix below and again for the manifest's slice-6 sentence) (`extractor-0.1.5/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.5 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `97378 bytes, SHA-256 8b0c8828…` (`extractor-0.1.5/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`extractor-0.1.5/sdk-fits.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | `native-11cd443-22c96e0b54d7` (`extractor-0.1.5/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` with `BUILD_LOCAL=1` (scoped: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths, as in 0.1.3/0.1.4) | **PASS** + `EXIT:0` (`extractor-0.1.5/e2e-0.1.5-default.log`); the honey-canning pair and both distilled phases run green in the same leg |
-| counterfactual | `SELFTEST=extractor tools/e2e.sh` | `FAIL: SELFTEST: the extractor harvested 400 mB of honey and dropped the hive to level 2, so the assertion is alive` + `EXIT:1` (`extractor-0.1.5/e2e-0.1.5-selftest-extractor.log`) |
-
-Extractor lines quoted from `e2e-0.1.5-default.log`:
-
-```
-  control extractor after 40 powered ticks facing stone: … honey 0/32000 mB of extended_industrialization:honey, 32000/32000 FE (3200 EU), pumping 0/100, hive none, facing east, active no, t=669
-  hive state: minecraft:beehive[facing=west,honey_level=3]
-  fresh extractor: … honey 0/32000 mB …, hive 3, facing east, active no, t=688
-  after the pumping run: … honey 400/32000 mB of extended_industrialization:honey, 0/32000 FE (0 EU), pumping 0/100, hive 2, facing east, active no, t=798
-  hive honey_level after the harvest: 2
-  fluiddrain: Extracted 400 mB of extended_industrialization:honey from tank 0.
-  break electric_honey_extractor at 2,100,0: {"block":"minecraft:air",…,"drops":{"extended_industrialization:electric_honey_extractor":1},…,"ticks":35}
-```
-
-One harness defect only the first game leg found, fixed in the port's tags (not the harness): the
-extractor was missing from `mineable/pickaxe` and `needs_stone_tool`, so a stone pickaxe mined it
-in 406 ticks as the wrong tool and `requires_tool` dropped nothing (`drops:{}`); with both tag
-entries the same break takes 35 ticks and drops the block. The first leg's log is overwritten by
-the green rerun on the rebuilt package; the failure and its cause are recorded here.
-
-### Ladder — 0.1.4 (honey canning, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` with the honey table/filling/emptying/differential tests, the honey declared/fluid-spelling tests and no implementation | compile failed, `E0425` ×21 (`HONEY`/`HONEY_BOTTLE` not found), exit 101 (`honey-0.1.4/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **84 passed** (was 79), 0 failed, exit 0 (`honey-0.1.4/sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`honey-0.1.4/sdk-clippy.log`) |
-| format | `cargo fmt --check` | exit 0 (`honey-0.1.4/sdk-fmt.log`; the remote runner does not sync formatted sources back, so the two fmt fixes were applied locally and re-checked through the slot) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build` | **87,994 B**, SHA-256 `40c89c326bd5e28b13b7033837053e53e11e6fe929c669afdf354c9bd9ea426a` (`honey-0.1.4/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.4 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `87994 bytes, SHA-256 40c89c32…` (`honey-0.1.4/sdk-check-fits.log`) |
-| fits | `cargo horizon-mod fits … --build 11cd4438…` (forwarded; `BUILD_LOCAL` unset) | `11cd443  made for`, exit 0 (`honey-0.1.4/sdk-fits.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | `native-11cd443-c020911a6fb6`, `Compiling extended_industrialization (1 of 1)` (`honey-0.1.4/launcher-build.log`) |
-| in-game | launcher game through `build-slot.sh e2e` (local slot: the forwarded leg cannot carry the launcher game's local `GAME`/`CTL` paths — slice 4/0.1.3 ran this leg the same way) | **PASS** + `EXIT:0` (`honey-0.1.4/e2e-0.1.4-default.log`) |
-| counterfactual | `SELFTEST=honey tools/e2e.sh` | `FAIL: SELFTEST: the honey filling recipe gave minecraft:honey_bottle x1, so the assertion is alive` + `EXIT:1` (`honey-0.1.4/e2e-0.1.4-selftest-honey.log`) |
-
-Honey lines quoted from `e2e-0.1.4-default.log` (second canning machine at `1,100,0`; the first
-machine's input tank still holds plain water, so the water pair and both distilled phases prove
-slice 5 did not regress them):
-
-```
-  fluid honey: Inserted 1000 mB of extended_industrialization:honey into tank 0.
-  honey machine after the fill: … in: 1000 mB of extended_industrialization:honey, out: empty, …
-  honey filling started: … 31120/32000 FE … in: 750 mB of extended_industrialization:honey … active extended_industrialization:canning_machine/filling/minecraft/honey_bottle …
-  after the honey filling run: … 30000/32000 FE … in: 750 mB … slots […, 2=minecraft:honey_bottle x1, …]
-  one glass bottle + 250 mB of honey -> one honey bottle, bottle and 250 mB consumed
-  after the honey emptying run: … 28000/32000 FE … in: 750 mB … out: 250 mB of extended_industrialization:honey, slots [0=empty, …, 2=minecraft:glass_bottle x1, …]
-  one honey bottle -> one glass bottle + 250 mB of honey in tank 1
-```
-
-### Ladder — 0.1.3 (distilled water, pin `11cd443`)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` with `distilled_water_is_declared_alongside_steam`, `the_fluid_argument_names_only_the_two_water_types`, `filling_a_tank_with_distilled_water_respects_fluid_and_room` and no implementation | compile failed, `E0425` ×11 (`fluid_arg_of`/`add_to_tank` not found), exit 101 (`repin-11cd443/sdk-test-red.log`) |
-| tests | `build-slot.sh run --step test -- cargo test --offline` | **79 passed**, 0 failed, exit 0 (`repin-11cd443/sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (after narrowing the two new helpers to private: `private_interfaces` on `Tank`) (`repin-11cd443/sdk-clippy.log`) |
-| format | `cargo fmt --check` (via a local slot, `BUILD_LOCAL=1`) | exit 0 (`repin-11cd443/sdk-fmt.log`) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build` | **87,136 B**, SHA-256 `8149751d8e1476a6751db80103f52f5a72bb229a553202ccefe3dacedbec5ec2` (`repin-11cd443/sdk-build.log`) |
-| check | `HORIZON_SDK_BASE=…/sdk/11cd443/channel cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.3 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, `87136 bytes, SHA-256 8149751d…` (`repin-11cd443/sdk-check-fits.log`) |
-| fits | `BUILD_LOCAL=1 … cargo horizon-mod fits … --build 11cd4438…` (the remote runner's SDK signature check fails) | `11cd443  made for`, exit 0 (`repin-11cd443/sdk-fits.log`) |
-| launcher build | `ports/tools/launcher-game.sh build extended_industrialization` | `native-11cd443-dd4402b34475`, `Compiling extended_industrialization (1 of 1)` (`repin-11cd443/launcher-build.log`) |
-| in-game | `BUILD_LOCAL=1 build-slot.sh e2e -- tools/e2e.sh` on the launcher-built game | **PASS** + `EXIT:0` (`repin-11cd443/e2e-0.1.3-default.log`) |
-| counterfactual | `SELFTEST=distilled tools/e2e.sh` | `FAIL: SELFTEST: the distilled panel's buffer rose from 3840 to 27360 FE, so the assertion is alive` + `EXIT:1` (`repin-11cd443/e2e-0.1.3-selftest-distilled.log`) |
-
-Distilled-water lines quoted from `e2e-0.1.3-default.log`:
-
-```
-  dry panel after 40 ticks: … cell … 11649/12000 left … rate 320 FE/t …
-  fluid distilled_water: Inserted 4000 mB of extended_industrialization:distilled_water into tank 0.
-  watered panel: … water distilled water 3979 mB … rate 480 FE/t …
-  the distilled panel rose 5760 -> 31200 FE across t=1321 -> t=1374, wore 27 ticks against the dry 50, and spent 53 mB of distilled water
-  distilled boiler after 40 ticks: … water 3985 mB of extended_industrialization:distilled_water … calcification 0% … rate 4 mB/t
-  distilled boiler at the edge after 60 ticks: … calcification 50% (efficiency 66%) …
-  plain boiler at the edge after 60 ticks:     … calcification 51% (efficiency 66%) …
-```
-
-Two harness defects found by the game legs, both fixed in `tools/e2e.sh` (not the port):
-the dry-panel baseline asserted a drained buffer of exactly 0 FE while the panel had already
-refilled at 320 FE/t between the drain and the readout; `wait_chat` exited silently under
-`pipefail` when a reply had not arrived on the first poll (a failed `grep` in its pipeline),
-now `|| true` so it polls again; and `fail()` printed its verdict before dumping 80 log lines,
-pushing the verdict out of the last lines `check-slice.py` reads — the verdict now follows the
-dump. The leg is `--headless`; no screenshot oracle exists for this port, and every claim is a
-parsed `ctl` readout.
-
-### Ladder — 0.1.2 (the solar boilers)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` with the sixteen boiler tests and stubbed `tick`/`rate_mb`/calcification | **10 failed; 61 passed** — `left: 0, right: 4` (the rate), `left: [0, 0, 0, 0, 0], right: [1, 0, 0, 0, 1]` (the water), `left: 0, right: 2` (dawn), `panicked at …: 0` (the calcification curve) (`sdk-test-red-slice3.log`) |
-| tests | `rm -f Cargo.lock && cargo test --offline` | **76 passed**, 0 failed (`runtime::` 55, `support::` 21) (`sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings, `Checking extended_industrialization v0.1.2` (`sdk-clippy-slice3.log`) |
-| format | `cargo fmt --check` | exit 0 |
-| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **85,481 B**, SHA-256 `c0166da1…54cb`, `cmp` **identical**, 81 entries, no packed `Cargo.lock` (`sdk-build-slice3.log`) |
-| check | `cargo horizon-mod check …` | exit 0, `extended_industrialization 0.1.2 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, `85481 bytes, SHA-256 c0166da1…` (`sdk-check-slice3.log`) |
-| fits (pin) | `cargo horizon-mod fits … --build 0a875da` | `0a875da  made for`, exit 0 (`sdk-fits-slice3.log`, a tautology) |
-| fits (different build) | `BUILD_LOCAL=1 cargo horizon-mod fits … --build 0b14f8a` | `0b14f8a  fits`, exit 0 (`sdk-fits-other-slice3.log`) |
-| carried-data dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | `6 recipe/loot file(s), every one in the 26.3 dialect` |
-| gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1** |
-| launcher build | `launcher-game.sh build extended_industrialization` | `Compiling extended_industrialization (1 of 1)`, `native-0a875da-4034d03fadbd` (`native-build-slice3.log`) |
-| in-game | `tools/e2e.sh` on the launcher-built game | **PASS** + `EXIT:0` (`e2e-launcher-slice3.log`; its own control phase also runs) |
-| counterfactual (boiler) | `SELFTEST=steam tools/e2e.sh` | `FAIL: SELFTEST: the boiler made 64 -> 264 mB of steam in the sun, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest-steam-slice3.log`) |
-| counterfactual (solar) | `SELFTEST=1 tools/e2e.sh` | `FAIL: SELFTEST: the LV panel's buffer rose from 2560 to 18880 FE in the sun, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest-slice3.log`) |
-| control | `GAME=$CONTROL_GAME tools/e2e.sh` (the same Nightly, no package) | `FAIL: expected extended_industrialization:electric_canning_machine at 0,100,0, got 'minecraft:air'` + `EXIT:1` (`e2e-launcher-control-slice3.log`) |
-| log audit | `python3 ports/tools/check-e2e-logs.py extended_industrialization-e2e --strict` | `logs=8 ok=8 missing-exit=0 bad-exit=0` |
-
-**Two defects only the game found, both fixed here and worth remembering:**
-
-1. **One Part type cannot be attached as both the block Part and the block-entity Part.** Attaching
-   `BoilerPart` with `block_part` (for `use_item_on`) and `block_entity_part` (for the tick) made the
-   engine refuse the whole package at load: `Mod parts refused: … BoilerPart is attached to
-   extended_industrialization:bronze_solar_boiler twice`. The fix is two types (`BoilerBlock` for the
-   block hook, `BoilerPart` for the tick), exactly the `integrateddynamics` Cable/Altar split. `check`
-   and `fits` cannot see it.
-2. **The 26.3 data set has no `c:` item-tag namespace.** Upstream tests `ItemTags.AXES` (NeoForge's
-   `c:axes`), but this pack ships **`minecraft:axes`** only, so the axe reset did nothing until
-   `is_axe` accepted both spellings. The e2e's stick-then-axe pair is what proved it (a stick left
-   50 %, an iron axe reset to 0 %).
-
-The in-game leg ran against the package `c0166da1…54cb`, 85,481 B, and the launcher's exported
-`horizon-native-mods/extended_industrialization/` tree is the port's own sources and content. The
-two boiler blocks, both tanks, the steam, the sky rule, the drain, the calcification and the axe are
-all asserted by parsed `ctl` replies, never by their absence.
-
-### Ladder — 0.1.1 (the solar panels)
-
-| Step | Command | Result |
-|---|---|---|
-| the slice's tests (RED) | `cargo test --offline` with the fifteen solar tests and a tick that returns `PanelTick::default()` | **11 failed; 35 passed** — `left: 0.0, right: 1.0` (the sun's efficiency), `left: 0, right: 320` (the rate), `left: None, right: Some(1)` (the wear), `left: 0, right: 1` (the phase) (`sdk-test-red.log`) |
-| tests | `cargo clean -p extended_industrialization && cargo test --offline` | **55 passed**, 0 failed (`runtime::` 39, `support::` 16), `Compiling extended_industrialization v0.1.1` (`sdk-test.log`) |
-| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings, `Checking extended_industrialization v0.1.1` (`sdk-clippy.log`) |
-| format | `cargo fmt --check` | exit 0 (`sdk-fmt.log`) |
-| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **66,675 B**, SHA-256 `62ddf14a…a9e4`, `cmp` **identical**, 62 entries (`LICENSE`, `LICENSE-NOTICE.md`, `README.md` inside), no packed `Cargo.lock` in either (`sdk-build.log`, `sdk-build-second.log`, `package.log`) |
-| check | `cargo horizon-mod check extended_industrialization.hmod` | exit 0, `extended_industrialization 0.1.1 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, `66675 bytes, SHA-256 62ddf14a…` (`sdk-check.log`) |
-| fits (pin) | `cargo horizon-mod fits … --build 0a875da` | `0a875da  made for`, exit 0 (`sdk-fits.log` — a tautology) |
-| fits (different build) | `BUILD_LOCAL=1 cargo horizon-mod fits … --build 0b14f8a` | `0b14f8a  fits`, exit 0 (`sdk-fits-other.log`) |
-| carried-data dialect | `python3 ports/tools/check_261_dialect.py extended_industrialization.hmod` | `4 recipe/loot file(s), every one in the 26.3 dialect (and every requires_tool block has a mineable tag)` |
-| gate | `python3 ports/tools/verify-sdk-package.py extended_industrialization` | **1/1** |
-| in-game | `tools/e2e.sh` on the launcher-built game | **PASS** + `EXIT:0` (`extended_industrialization-e2e/e2e-launcher.log`) |
-| counterfactual (the solar assertion) | `SELFTEST=1 tools/e2e.sh` | `FAIL: SELFTEST: the LV panel's buffer rose from 2240 to 17920 FE in the sun, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest.log`) |
-| counterfactual (slice 1's) | `SELFTEST=filling tools/e2e.sh` | `FAIL: SELFTEST: the filling recipe gave minecraft:potion(minecraft:water) x1, so the assertion is alive` + `EXIT:1` (`e2e-launcher-selftest-filling.log`) |
-| control | `GAME=$CONTROL_GAME tools/e2e.sh` (the same Nightly without the package) | `FAIL: expected extended_industrialization:electric_canning_machine at 0,100,0, got 'minecraft:air'` + `EXIT:1` (`e2e-launcher-control.log`); in-run, the unmodded game also answers `Unknown block type` for both panels and `Unknown item` for an LV cell |
-| log audit | `python3 ports/tools/check-e2e-logs.py extended_industrialization-e2e --strict` | `logs=4 ok=4 missing-exit=0 bad-exit=0` |
-
-Every log prints the package's sha256 and size it ran against (`62ddf14a…a9e4`, 66,675 B) and
-`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` the three source hashes. The game build's own
-`horizon-native-mods/extended_industrialization/` tree was compared with the port's `src/`,
-`assets/`, `data/`, `horizon-mod.toml`, `Cargo.toml`, `README.md` and `LICENSE-NOTICE.md`:
-**identical**, so the game under test carries the delivered bytes' sources and content.
-
-### Ladder — 0.1.0 (the canning machine, for the record)
-
-| Step | Result |
-|---|---|
-| runtime tests (RED) | **10 failed; 11 passed** — `left: None, right: Some("…/filling/minecraft/water_bottle")`, `assertion failed: tick.active` |
-| tests | **31 passed** (`runtime::` 24, `support::` 7) |
-| lints / format | exit 0, 0 warnings / exit 0 |
-| package | **37,336 B**, SHA-256 `f5f04d87…949c`, `cmp` identical, 24 entries, no packed `Cargo.lock` |
-| check / fits | exit 0 / `0a875da  made for` and `0b14f8a  fits` |
-| in-game + control + selftest | `PASS`+`EXIT:0` / `FAIL`+`EXIT:1` / `FAIL`+`EXIT:1` — the three logs are kept under `ports/_shared/evidence/extended_industrialization-e2e/v0.1.0/` |
-
-### The in-game check (quoted from `e2e-launcher.log`, slice 2)
-
-```
-  fresh LV panel: extended_industrialization:lv_solar_panel at 4,100,0: 0/32000 FE (0 EU), cell none, water empty (distilled water is not a fluid in this pack), sunlight 6032 sky yes no rain, no storm, rate 0 FE/t, t=523
-  with the LV cell: … 2560/32000 FE (256 EU), cell extended_industrialization:lv_photovoltaic_cell (lv) 11992/12000 left, 32 EU/t, match yes, …, rate 320 FE/t, t=589
-  after 40 ticks: … 18240/32000 FE (1824 EU), cell … 11943/12000 left, 32 EU/t, match yes, …, rate 320 FE/t, t=638
-  the buffer rose 2560 -> 18240 FE across t=589 -> t=638
-  under a block: … 20480/32000 FE (2048 EU), cell …, sunlight 6163 sky no no rain, no storm, rate 0 FE/t, t=654
-  after 40 ticks under the block: … 20480/32000 FE …, t=704          (the buffer stands still)
-  drain down: Extracted 20480 FE.
-  uncovered again: … 4160/32000 FE …, sky yes …, rate 320 FE/t, t=746
-  at midnight: … sunlight 18010 sky yes no rain, no storm, rate 0 FE/t, t=813
-  after 40 ticks at midnight: … 22720/32000 FE …, t=862              (still standing still)
-  noon again: … 25600/32000 FE …, rate 320 FE/t, t=878
-  drain 5000 down: Extracted 5000 FE.
-  drain up: That block has no energy on its up face; nothing was extracted.
-  drain sideways: Unknown face 'sideways': down, up, north, south, west or east.
-  an MV cell in an LV panel: … cell extended_industrialization:mv_photovoltaic_cell (mv) 12000/12000 left, 128 EU/t, match no, …, rate 0 FE/t, t=990
-  MV panel: … 61440/128000 FE (6144 EU), …, rate 1280 FE/t, t=1045
-  HV panel: … 286720/512000 FE (28672 EU), …, rate 5120 FE/t, t=1054
-  before: … 32000/32000 FE (3200 EU), cell … 11726/12000 left …, t=1071
-  after:  … 32000/32000 FE (3200 EU), cell … 11726/12000 left …, t=1174   (across a relaunch)
-  inventory counts: {"extended_industrialization:hv_photovoltaic_cell":1,"extended_industrialization:lv_photovoltaic_cell":1,"extended_industrialization:mv_photovoltaic_cell":1}
-  unknown cell: {"chat":["Unknown item 'extended_industrialization:no_such_cell'", …]}
-  break lv_solar_panel at 4,100,0: {"block":"minecraft:air","block_before":"extended_industrialization:lv_solar_panel","drops":{"extended_industrialization:lv_photovoltaic_cell":1,"extended_industrialization:lv_solar_panel":1}, …}
-PASS: the canning machine's two water recipes ran with their ingredients consumed and a non-water potion started no run; the LV panel's buffer rose in the sun, stood still under a covered sky, at midnight and with another tier's cell, its FE left through the energy capability on every face but the top, the MV and HV panels made their own rates, and the machine's buffer, both tanks and slots and the panels' cells survived a relaunch
-EXIT:0
-```
-
-Differentials in the run: **no cell** makes nothing; **a block above the panel** freezes the buffer
-for 40 ticks and taking it away starts the panel again (so the sky, not a dead panel, is the cause);
-**midnight** freezes it with the sky still visible; **another tier's cell** reads `match no` and
-gives no rate; **the top face** refuses a drain while the other five give it. `SELFTEST=1` flips the
-"the buffer rose" assertion and the leg fails at it, so the scenario can fail; `SELFTEST=filling`
-does the same for slice 1's assertion. The panel's model was not screenshotted (the leg is
-`--headless`, as slice 1's was); every block, item and readout is proven through `horizon-ctl`.
-
-### The in-game check (quoted from `e2e-launcher-slice3.log`, slice 3)
-
-```
-  fresh bronze boiler: extended_industrialization:bronze_solar_boiler at 4,100,1: water empty, steam 0/8000 mB of extended_industrialization:steam, sunlight 6331 sky yes no rain, no storm, rate 4 mB/t, calcification 0% (efficiency 100%), active no, t=1186
-  fresh steel boiler:  extended_industrialization:steel_solar_boiler at 5,100,1: water empty, steam 0/16000 mB of extended_industrialization:steam, … rate 8 mB/t, calcification 0% (efficiency 100%), active no, t=1194
-  dry boiler at noon:  … water empty, steam 0/8000 mB …, rate 4 mB/t, …, active no, t=1240
-  after 40 dry ticks:  … steam 0/8000 mB …, active no, t=1290
-  after the fill:      … water 3998 mB of minecraft:water, steam 32/8000 mB …, active yes, t=1277
-  before:              … water 3996 mB …, steam 64/8000 mB …, rate 4 mB/t, …, active yes, t=1285
-  after 40 ticks:      … water 3983 mB …, steam 260/8000 mB …, rate 4 mB/t, …, active yes, t=1334
-  the steam rose 64 -> 260 mB across t=1285 -> t=1334, and the water fell 3996 -> 3983
-  fluiddrain down:     Extracted 320 mB of extended_industrialization:steam from tank 1.
-  after the drain:     … steam 32/8000 mB …, active yes, t=1421
-  fluid drain sideways: Unknown face 'sideways': down, up, north, south, west or east.
-  under a block:       … steam 88/8000 mB …, sunlight 6181 sky no no rain, no storm, rate 0 mB/t, active no, t=1381
-  after 40 ticks under the block: … steam 88/8000 mB …, t=1429          (the tank stands still)
-  after 40 ticks uncovered:        … steam 260/8000 mB …, rate 4 mB/t, active yes, t=1471
-  half calcified:      … steam 304/8000 mB …, rate 2 mB/t, calcification 50% (efficiency 66%), active yes, t=1494
-  after a stick click: … rate 2 mB/t, calcification 50% (efficiency 66%), t=1548
-  after the axe:       … rate 4 mB/t, calcification 0% (efficiency 100%), active yes, t=1599
-  steel boiler:        … water 3977 mB …, steam 360/16000 mB of extended_industrialization:steam, … rate 8 mB/t, …, t=1651
-  before:              … water 3929 mB …, steam 812/8000 mB …, calcification 50% (efficiency 67%), t=1670
-  after:               … water 3929 mB …, steam 812/8000 mB …, calcification 50% (efficiency 67%), t=1773   (across a relaunch)
-  break bronze_solar_boiler at 4,100,1: {"drops":{"extended_industrialization:bronze_solar_boiler":1}, …}
-  break steel_solar_boiler at 5,100,1:  {"drops":{"extended_industrialization:steel_solar_boiler":1}, …}
-PASS: … the bronze boiler made steam in the sun (and none dry or covered), its steam left through the declared fluid capability, half calcification halved its rate and an axe scraped it back to zero while a stick did not, the steel boiler made its own rate and tank size, and the machine's buffer, both tanks and slots, the panels' cells and the boilers' steam, water and calcification survived a relaunch
-EXIT:0
-```
-
-Differentials in the run: **no water** makes nothing (`active no`, 0 mB over 40 ticks); **a block at
-`y+1`** freezes the tank and removing it starts the boiler again; **a stick** on a half-calcified
-boiler leaves it at 50 % while **an iron axe** resets it and restores the rate; the **steel** boiler
-reads its own 16,000 mB tank and 8 mB/t. `SELFTEST=steam` flips the "the steam rose" assertion and
-the leg fails at it, so the scenario can fail. The leg is `--headless`; every block, tank and
-readout is proven through `horizon-ctl`, and the steam is drained by a capability client, not by the
-port's own counter.
+- **0.1.61 (slice 64, pin `7ec3f5b`)**: the farmers' trample and moisture listeners (deviation 28's remaining half; the coverage row is new). Gate (`topup-0.1.61/gate.md`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), GitHub-mirror registry `main` head 0.1.60 with no open `submit/extended_industrialization-*` PR (0.1.61 unused), delivered package at the gate 545,188 B sha256 `d7d9d97f…111f6` (manifest 0.1.60). Upstream `FarmerComponent` at `f028c60c` re-read as source analysis only: its `FarmlandTrampleEvent` listener cancels only when `tilling && blockMap.containsDirtAt(pos)`, and its `FarmlandLoseMoistureEvent` handler cancels only while `consumeWater(SIMULATE, 50)` succeeds and then spends the 50 mB. Pin surfaces (`surface.json`): `farmland_trample` (`hooks[276]`, a `LoopContext` with no level at all) and `moisture_change` (`hooks[465]`, a read-only `LevelHost`: no block-entity write). Landed: `FarmerDisc`/`DiscCache` in `runtime.rs` (a farmer's dimension, disc tiles, tilling, water, a queued debit that survives a refresh, TTL pruning, `cancels_trample`, `cancels_moisture_loss`, `pay_pending`), the glue's `FARMER_DISCS` static with `trample_guard`/`moisture_guard`, the farmer tick publishing its disc and paying the queued 50 mB, `lib.rs`'s two hooks, the e2e trample phase (three formed farmers: the trample differential, the random-tick drying window, the forced restore) with its `farmer-trample.png` scene, and the `SELFTEST=trample` doc line. TDD red (run 51028041448, head `bfb6c20c`): fmt `EXIT:0`, unit `EXIT:101` - 293 tests, 289 passed, exactly the four DiscCache tests failed, the e2e job skipped by the `needs: ladder` gate. An intermediate hosted run 51029249388 (`3cdb0cf1`) was ladder-green with the same 550,526 B package but its e2e failed at `FAIL: the restore did not cost exactly 50 mB (water 3450 -> 3450)` (the drying window had drained the buffer), so the harness now refills energy before the restore. Proved in game hosted (run 51035274889, push at `c5432ce3`): ladder green (fmt 0, **293 unit tests**, clippy 0 warnings), package built twice byte-identical **550,526 B** sha256 `e218696ad2d310c1b09db4370b867c4b0e0154de9bb719c6d0fb3c444c8fb1b0`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=16`; in game `trampled tiles: tilling-on minecraft:farmland[moisture=7] / tilling-off minecraft:dirt` (the trample differential), after the random-tick drying window A still read `farmland[moisture=7]` with its water down 4,000 -> 3,350 in whole 50 mB steps while the water-less C read `minecraft:dirt`, and a forced `setblock … moisture=0` was restored by A for exactly 50 mB (`restore: water 3350 -> 3300`) while C kept 0 water and its `moisture=0` tile; default e2e `PASS` + `EXIT:0`; the push run's inverted leg is the generic `SELFTEST=1` LV-panel failure with `EXIT:1` (a push run has no `selftest_name` input). Sixteen frames read-open (verdict + sha256 in `shots-51035274889/read-open-verdict.txt`, the PNGs deleted).
+- **0.1.60 (slice 62, pin `7ec3f5b`)**: the farmer's larger shapes (the shape coverage row's gap; the coverage row is amended). Gate first (`topup-0.1.60/gate.md`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), GitHub-mirror registry `main` head 0.1.55 with PR #3456 open carrying 0.1.56-0.1.59 (0.1.60 unused), delivered package 544,069 B sha256 `eb1ae69c…23ee` (the 0.1.59 package). The respawn left the manifest at 0.1.60 with the slice-62 text and no 0.1.60 evidence; inspected, the test branch `83da25c` carried the same bytes and its run 50858260445 was green, so 0.1.60 was continued rather than reset. Upstream `Swedz/Extended-Industrialization` at `f028c60c` re-read as source analysis only: the four electric templates (heights 4-7) and two steam ones (4, 5) are matched by `ShapeWrapper.complete`, and the GUI `ShapeSelection` picks which one the machine uses. With no GUI here the built tower decides, as the processing array reads its active shape (deviation 33). Landed: `farmer_matched_shape` (the first registered template that completes, smallest first) and the glue's `farmer_formed` returning that index, so the farmer's disc, line and quadrant geometry come from the matched shape instead of a fixed 0. TDD red (run 50853846597, branch `1d8618c`): fmt `EXIT:0`, unit `EXIT:101` - 288 passed, exactly `a_larger_farmer_shape_is_matched_by_its_tower_and_works_tiles_beyond_the_smallest_disc` failed, the e2e job skipped by the `needs: ladder` gate. The first green run (50858260445, `83da25c`) proved the parsed assertions but every vision frame showed the death screen: the shapes phase built its scene in survival and the air fill dropped the player from y=105 (the death was saved into the world). The harness now builds that scene in creative and respawns before frame capture. Final green (run 50931774152, branch `2bd1ebd`, dispatched with `selftest_name=shapes` after `ROUTE_ADMISSION reason=queue-backlog-bypassed` with `GHSLICE_ADMISSION_BYPASS=1`): ladder green (fmt 0, **289 unit tests**, clippy 0 warnings), package built twice byte-identical **545,188 B** sha256 `d7d9d97f58158146227d9a75896191d60529f8db32a5ba08b6e26f7efee111f6`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=14`; in game the size-1 electric farmer read `formed yes, shape 1` and planted its sapling at 605,104,197 (template (5,-1,3): x²+z² = 29, beyond size 0's 20 and inside size 1's 42) with slot 0 spent, while the size-0 twin read `shape 0`, planted only its inside tile and the same offset stayed `minecraft:air`; default e2e `PASS` + `EXIT:0`; the named inverted `SELFTEST=shapes` leg failed at `FAIL: SELFTEST: the size-1 farmer planted the disc tile beyond the size-0 radius, so the assertion is alive (selftest: must fail)` with `EXIT:1`. Fourteen frames read-open (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50931774152/`, the PNGs deleted).
+
+- **0.1.59 (slice 61, pin `7ec3f5b`)**: the farmer's remaining tag plantables (deviation 30's tail; the coverage row is amended). Gate first (`topup-0.1.59/gate.md`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), GitHub-mirror registry `main` head 0.1.55 with PR #3456 open carrying 0.1.56/0.1.57 (0.1.59 unused), delivered package 542,595 B sha256 `a02660c9…e0e572` (manifest 0.1.58), and the licence-cache jar (`cd64b296…518e`) `farmer_plantable` tag (`values [kelp, crimson_fungus, warped_fungus, sweet_berries, #c:seeds, #c:crops, #minecraft:villager_plantable_seeds, #minecraft:saplings]`, `remove [beetroot, wheat]`). Upstream `Swedz/Extended-Industrialization` at `f028c60c` re-read as source analysis only: `StandardFarmerPlantable.matches` takes a `BlockItem` in the tag whose block is not a DOWN growing plant, and `FarmerPlantable.canPlace` asks the soil's `canSustainPlant` and, when default, `cropState.canSurvive(level, crop.pos())` - so each plant's own 26.3 survival rule is the gate. The pin's census: `VegetationBlock` -> `#minecraft:supports_vegetation` (`#substrate_overworld` + farmland), `AzaleaBlock` -> `#minecraft:supports_azalea` (vegetation + clay), `GrowingPlantBlock` -> face-sturdy support or the family below, refusing `cannot_support_kelp` (`horizon-world/src/level/survive.rs:203,387,425,480`; `horizon-prepare/src/survival.rs:19,73-74`). Landed: the `FarmerGround` facts struct, the five items in `farmer_plantable`, and `farmer_can_plant`'s per-item arms (vegetation tag for sweet berries and poplar, azalea tag for both azaleas, water cell + `farmer_dirt` support that is not water or magma for kelp), with the glue reading `supports_vegetation`/`supports_azalea`/the cell's water through `Host::block_in_tag` and `LevelRef::block`. TDD red (run 50783746210, branch `137ece8`): fmt `EXIT:0`, unit `EXIT:101` - 287 passed, exactly the new test failed (`the_remaining_tag_plantables_follow_their_own_sustain_rules`), the e2e job skipped by the `needs: ladder` gate (the first red 50781858714 was fmt-only: four rustfmt layout diffs in the new test). Green took three hosted runs, each fixed by hand from its mirrored log (no host toolchain): 50786499613 ladder green with the package deployed but the e2e failed after the new phase passed - the phase's far tp unloaded the chunk the next phase fills into, so the phase moved to the end of the main leg; 50816113937 green but its new frame showed no bush - the scene's `setblock` ran before the tp loaded the chunk and the short age-0 bush was hidden by the pit's near wall, so the tp now runs first and the camera stands four blocks up; 50831139925 the final green. Proved in game hosted (run 50831139925, branch `f496b49b`): ladder green (fmt 0, **288 unit tests**, clippy 0 warnings), package built twice byte-identical **544,069 B** sha256 `eb1ae69cdad9ad835c9d937c8d0fdeb50d7cab37df7cb93532bbaf7bdb2c23ee`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=13`; in game on a fresh formed electric farmer with one carved cell: sweet berries over netherrack and azalea over netherrack stayed `minecraft:air` with slot 0 `x2` (the differential, netherrack being a `farmer_dirt` member in no vegetation tag), a poplar sapling and an azalea planted on dirt with slot 0 `x1`, kelp in a water cell over dirt planted `minecraft:kelp` with slot 0 `x1` and was refused in an air cell (`x2`), and sweet berries planted `minecraft:sweet_berry_bush` on dirt with slot 0 `x1`; default e2e `PASS` + `EXIT:0`; the inverted `SELFTEST=1` leg failed at the LV panel with `EXIT:1` (the generic inversion, as in slices 57-60 - no named dispatch was made). Thirteen frames were read-open (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50831139925/`, the PNGs deleted). The brief's farmland differential is superseded by the pin: farmland is in `supports_vegetation`, so sweet berries stand on it too (unit-pinned).
+
+- **0.1.58 (slice 60, pin `7ec3f5b`)**: the farmer's seed planting (deviation 30's remaining half; the coverage row is amended). Gate first (`topup-0.1.58/gate.md`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), GitHub-mirror registry `main` head 0.1.55 with PR #3456 open carrying 0.1.56 (0.1.58 unused; the GitLab upstream entry reads an older 0.1.2 with no open merge request, the known stale mirror), delivered package 541,580 B sha256 `27c18549…30a86d` (manifest 0.1.57), and the licence-cache jar's `farmer_plantable` tag (`values [kelp, crimson_fungus, warped_fungus, sweet_berries, #c:seeds, #c:crops, #minecraft:villager_plantable_seeds, #minecraft:saplings]`, `remove [beetroot, wheat]`) with `StandardFarmerPlantable`/`SpecialFarmerPlantable`. Pin surface: `Host::item_block` exists (`horizon-mod-vocab/src/host/block_states.rs:56`, Metadata) and the game implements it (`native_block_states.rs:346`), its own regression asserting `wheat_seeds -> wheat` (`:505`); the prepared 26.3 tables carry every binding (wheat_seeds -> wheat, carrot -> carrots, potato -> potatoes, beetroot_seeds -> beetroots, torchflower_seeds -> torchflower_crop, pitcher_pod -> pitcher_crop) and the tags the rule needs (`supports_crops` = farmland; `villager_plantable_seeds` = those six). Landed: `farmer_plantable` admits the five one-block crop items (pitcher_pod left out: `PitcherCropBlock` is a double plant and the farmer writes one cell), `farmer_can_plant` requires farmland for them, and the glue's `try_plant` resolves any plantable through `item_key -> Host::item_block -> block_state_default` instead of reading the item id itself as a block (the block-item identity path unchanged: a sapling's block is itself). TDD red (run 50713709340, branch `ab59835`): fmt `EXIT:0`, unit `EXIT:101` - 286 passed, exactly the new test failed (`a_seed_plants_its_crop_block_on_crop_sustaining_soil`), the e2e job skipped by the `needs: ladder` gate. Green took seven hosted runs, six fixed by hand from their mirrored logs (no host toolchain) and the seventh green: 50715195632 the e2e's seed phase planted nothing - the harness had put a stone above the farmland, and the engine's `Rule::Farmland` turns farmland to dirt under a solid block; 50721736712 fmt-only on the probe; 50723249239 the probe proved `item_block` resolves wheat[age=0] in game and the empty tiles were real, but no empty tile stood over farmland; 50732352858 the same, listed per tile; 50739227681's vanilla wheat control read the soil as dirt under the stone cover; 50749519729 the plant succeeded and only the age parse failed (`minecraft:wheat[age=0]` read where `age=0` was compared). The harness now proves a dirt-only differential first, then a vanilla wheat control on farmland (the soil stays farmland under wheat), then converts the tile to farmland and asserts the mod's plant. Proved in game hosted (run 50761984105, branch `10b69b56`): ladder green (fmt 0, **287 unit tests**, clippy 0 warnings), package built twice byte-identical **542,595 B** sha256 `a02660c9c78ed12b10c5b3428f241ed5f4c35f650a13709b0d22f8b50da0e572`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=12`; in game the control wheat stood on the farmland (soil read `minecraft:farmland`), two dirt tiles refused `minecraft:wheat_seeds` (both cells `minecraft:air`, slot 0 still `x2`), and once the tile was farmland the seed planted `minecraft:wheat` parsed `minecraft:wheat[age=0]` with slot 0 `minecraft:wheat_seeds x1`; default e2e `PASS` + `EXIT:0`; the inverted `SELFTEST=1` leg failed at the LV panel (`FAIL: SELFTEST: the LV panel's buffer rose from 2240 to 17920 FE in the sun, so the assertion is alive (selftest, must fail)`) with `EXIT:1` (the generic inversion; no named dispatch was made). Twelve frames were read-open (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50761984105/read-open-verdict.txt`, the PNGs deleted).
+
+- **0.1.57 (slice 59, pin `7ec3f5b`)**: the farmers' tree harvesting (deviation 29's last harvest family; the coverage row is amended). Gate first (`topup-0.1.57/gate.log`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), registry `main` head 0.1.55 with PR #3456 open carrying 0.1.56 (0.1.57 unused), delivered package 538,996 B sha256 `2d5499e0…bb2da` (manifest 0.1.56), and the licence-cache jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B, sha256 `cd64b296…518e`) carrying `TreeHarvestable`/`FarmerTree`/`FarmerListener`/`HarvestableBehaviorHolder`. Upstream `Swedz/Extended-Industrialization` at `f028c60c` (tag `1.16.5-1.21.1`) re-read as source analysis only: `TreeHarvestable.matches` is `trees.containsKey(context.pos())`, `isFullyGrown` always true, `getBlocks` the recorded list, `harvested` drops the entry; `onTreeGrow` requires `blockMap.containsDirtAt(origin.below())`, removes blocks below the origin, sorts reverse y and saves under `trees` (NBT long arrays). No Java code was copied. Pin surfaces per part: the growth event has no pin counterpart, so the tree is detected from block reads (the jar's own saved-list has nothing to save). Landed: `FarmerHarvestKind::Tree`, the tag reads `farmer_harvestable(block_id, age, is_sapling, is_log)` (a `minecraft:saplings` or `minecraft:logs` origin), `farmer_tree_blocks` (a 2+ log trunk, the reachable `minecraft:leaves` canopy, 32-up trunk walk, 256-block cap, sorted top-down then x/z), and the glue's tree arm reading the world's merged tags. TDD red (run 50690023134, branch `7758ebd`): fmt `EXIT:0`, unit `EXIT:101` - 286 tests, 284 passed, exactly the two new tree tests failed (`a_tree_is_a_two_log_trunk_and_its_reachable_canopy_taken_top_down`, `the_tree_canopy_gather_is_capped`), the e2e job skipped by the `needs: ladder` gate. (Earlier reds fixed by hand from their hosted logs, no host toolchain: 50688225344 compile error `E0106` missing lifetime specifier in the test block map; 50690520572 fmt-only import wrap.) Proved in game hosted (run 50698593567, branch `c63f064`): ladder green (fmt 0, **286 unit tests**, clippy 0 warnings), package built twice byte-identical **541,580 B** sha256 `27c18549ee889db41b5904f4d85f120a181382f39d77ada174594bfbbb30a86d`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=11`; in game the formed electric farmer over a dirt disc read `formed yes`, a sapling tile under a three-log trunk and a grown four-log trunk with a five-leaf canopy stood at their cells, 40 unpowered ticks kept `process 0/1200` with every tile standing, and one paid interval took both trees - the origin cells and the canopy read `minecraft:air`, slot 2 parsed `minecraft:oak_log x7` (3 + 4, one loot roll per block) and slot 3 `minecraft:oak_sapling x1` - while the one-log control stayed `minecraft:oak_sapling`/`minecraft:oak_log`, FE read `32000 - 640` per process tick, and the logs left through the container on the take; default e2e `PASS` + `EXIT:0`; the inverted `SELFTEST=1` leg failed at the LV panel with `EXIT:1` (the generic inversion, as in slices 57-58 - no named dispatch was made). Eleven frames were read-open (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50698593567/read-open-verdict.txt`, the PNGs deleted).
+
+- **0.1.56 (slice 58, pin `7ec3f5b`)**: the farmer's growing-plant harvest (deviation 29's harvest family; the coverage row is amended). Gate first (`topup-0.1.56/gate.log`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), registry `main` head 0.1.54 with PR #3427 open carrying 0.1.55 (0.1.56 unused), delivered package 537,323 B sha256 `c67e222c…a9e5` (manifest 0.1.55), and the licence-cache jar's census (`GrowingPlantHarvestable`). Upstream `Swedz/Extended-Industrialization` at `f028c60c` (tag `1.16.5-1.21.1`) re-read as source analysis only: `GrowingPlantHarvestable.isValidBlock` accepts any `GrowingPlantBlock` with `growthDirection == UP`, `isFullyGrown` is always true, `getBlocks` scans `y = 0..=26` collecting the mixed family until the first non-member and returns it reversed (top-down) only at 2+ blocks, `HarvestingFarmerTask.harvestBlocks` replaces each block with `level.getFluidState(pos).createLegacyBlock()`, and `LootTableHarvestableBehavior.getDrops` rolls each block's loot on its own. No Java code was copied. The 26.3 UP census comes from the prepared root's `block-behaviours.json` (`growthDirection`: kelp, kelp_plant, twisting_vines, twisting_vines_plant UP; weeping and cave vines DOWN). Landed: `FarmerHarvestKind::GrowingPlant`, `farmer_growing_plant`, `farmer_growing_column` (cap 26, top-down, 2+), the glue's `mature_crop` arm, and `remove_block` leaving the fluid's block (water under kelp) instead of air. TDD red (run 50673407626, branch `3127db9`): fmt `EXIT:0`, unit `EXIT:101` - 283 tests, 281 passed, exactly the two new tests failed (`the_growing_plant_family_is_the_upward_growing_plants`, `a_growing_plant_column_is_harvested_top_down_only_when_two_or_more`), the e2e job skipped by the `needs: ladder` gate. (Earlier reds fixed by hand from their hosted logs, no host toolchain: 50670192676 fmt-only import wrap; 50671325761 compile error `Vec::new()` inference; 50672459196 compile error `remove_block` `BlockState`/`BlockStateId`.) A first in-game attempt (run 50675725175, ladder green, package 538,996 B `2d5499e0…`) failed its new phase: the column was built head-at-bottom, and the game's own updates flipped it to the natural body-below/head-above shape, so the phase now builds that shape. Proved in game hosted (run 50680276658, branch `cbe0dec`): ladder green (fmt 0, **283 unit tests**, clippy 0 warnings), package built twice byte-identical **538,996 B** sha256 `2d5499e0bec48516c1b13bb85eebbb1c89ceebe5fb875cd657e471a41c5bb2da`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=10`; in game the formed electric farmer over a water-covered disc read `formed yes`, the two-block column stood (`kelp_plant`/`kelp`) beside the one-block control (`kelp`), 40 unpowered ticks kept `process 0/1200` and an empty slot 2 with the column standing, and one paid interval then parsed the column `minecraft:water`/`minecraft:water` with the control still `minecraft:kelp` and slot 2 `minecraft:kelp x2`, FE `32000 - 640` per process tick, the product leaving through the container on the take; default e2e `PASS` + `EXIT:0`; the inverted `SELFTEST=1` leg failed at the LV panel with `EXIT:1` (the generic inversion, as in slice 57 - no named dispatch was made). Ten frames were read-open (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50680276658/read-open-verdict.txt`, the PNGs deleted).
+
+- **0.1.55 (slice 57, pin `7ec3f5b`)**: the farmer's tilling task (deviation 28's remaining task; the coverage row is amended). Gate first (`topup-0.1.55/gate.log`): licence/dispatch gates 0/0 (`OURS on main`: an Update, never an Add), registry `main` head 0.1.54 with no open PR for the id (0.1.55 unused), delivered package 534,132 B sha256 `ba717b54…e98d` (manifest 0.1.54). Upstream `TillingFarmerTask`/`FarmerComponent`/`FarmerTaskType` re-read at `f028c60c`: tilling runs first, needs its saved toggle plus a 50 mB water simulate check (it spends nothing), applies the vanilla hoe transform to the first dirt-tag tile and stops at one operation. Landed: the pure `farmer_till_result`, `FarmerTill`/`FarmerTillCell`, `Farmer::tilling` (saved `tilling`), `FarmerTier::tilling_interval`, the `till` task before hydrating, the `tilling on|off` readout and `farmertill`. TDD red (run 50656130930, `9eabe65`): fmt 0, unit `EXIT:101` - 280 passed, exactly the new test failed; the first red 50655279349 was fmt-only. The first green attempt (50658569841, `9a64c87`) was ladder-green but its e2e phase failed on a sand disc (sand falls; now netherrack). Proved hosted (run 50662551291, `a8ad174`): ladder green (fmt 0, **281 tests**, clippy 0), package twice identical **537,323 B** sha256 `c67e222caa83d5326949794e95fed8cce281110786329faf0943ab6c0e48a9e5`, check/fits 0, `SHOT_GATE=PASS frames=9`; in game the toggled farmer parsed `tilling on, water 450 mB` with its tile `farmland[moisture=7]` (the till free, the hydrate 50 mB), the toggle-off twin `tilling off, water 500 mB` with its tile `dirt`, and the water-less twin `tilling on, water 0 mB` with its tile `dirt`; default e2e `PASS` `EXIT:0`, the inverted `SELFTEST=1` leg `FAIL` `EXIT:1`. Nine frames read-open (verdict in `shots-50662551291/read-open-verdict.txt`, PNGs deleted).
+
+- **0.1.54 (slice 56, pin `7ec3f5b`)**: the farmer's `QUADRANTS` planting mode (deviation 30's last mode; the coverage row is amended). Gate first (`topup-0.1.54/gate.log`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), registry `main` head 0.1.53 with no open `submit/extended_industrialization-*` PR (0.1.54 unused), delivered package 532,696 B sha256 `a434b782…c30029d` (manifest 0.1.53), and the licence-cache jar's census (`PlantingMode`, `FarmerBlockMap`, `FarmerTile`, `PlantingFarmerTask`, the `farmer_plantable` tag). Upstream `Swedz/Extended-Industrialization` at `f028c60c` (tag `1.16.5-1.21.1`) re-read as source analysis only: `PlantingMode.QUADRANTS` is `block.quadrant() % plantables.size()`, `FarmerBlockMap.fromOffsets` centres the quadrant on `controllerPos.relative(controllerDirection.getOpposite())` and assigns 0 for x > c and z <= c, then 1 (x >= c, z > c), 2 (x < c, z >= c), 3 (x <= c, z < c), throwing at the centre itself, and `FarmerTile` carries `(dirt, crop, line, quadrant)`. No Java code was copied. Landed: the `PlantingMode::Quadrants` variant (`word`/`from_word`, `ALL` now three), `farmer_quadrant_centre` and `farmer_tile_quadrant` (the exact if-chain, `None` at the centre upstream throws on), `FarmerTileCell.quadrant`, `PlantingMode::index(line, quadrant, plantables)` and the glue's quadrant computation in `empty_tiles`; the `farmerplanting` command takes `quadrants`, and the steam farmer still refuses a mode change. TDD red (run 50635348932, branch `61b2339`): fmt `EXIT:0`, unit `EXIT:101` - 277 passed, exactly the planting-mode test failed on its new `from_word("quadrants")` assertion, the e2e job skipped by the `needs: ladder` gate. Proved in game hosted (run 50644403130, branch `5c806fe`, dispatched manually with `gh workflow run -f selftest_name=quadrants`; the earlier run 50637174623 on `f19debb` proved the same code before the README edit, package 534,049 B sha256 `866b85a5…5757e8`, and the final README-carrying bytes re-ran whole): ladder green (fmt 0, **279 unit tests**, clippy 0 warnings), package built twice byte-identical **534,132 B** sha256 `ba717b5409cf679f8be509a3531070342e1d82acaf1ba2a8c34e2c12a5f7e98d`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=8`; in game on the formed electric farmer two tiles in one line but different quadrants both planted `minecraft:birch_sapling` under alternating_lines (the line's type, the differential), then after `farmerplanting … quadrants` (read back `planting quadrants`) the quadrant-2 tile planted `minecraft:oak_sapling` and the quadrant-3 tile `minecraft:birch_sapling`; default e2e `PASS` + `EXIT:0`; the named `SELFTEST=quadrants` inverted leg failed at `FAIL: SELFTEST: the quadrant-2 tile planted its own oak sapling, so the assertion is alive (selftest: must fail)` with `EXIT:1`. The eight vision frames of the final run were read-open and agreed with their parsed scenes (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50644403130/read-open-verdict.txt`, the PNGs deleted after the verdict).
+
+- **0.1.53 (slice 55, pin `7ec3f5b`)**: the farmer's planting mode (deviation 30's second half; the coverage row is new). Gate first (`topup-0.1.53/gate.log`): licence/dispatch gates 0/0, registry `main` head 0.1.51 with PR #3316 open carrying 0.1.52, delivered package 528,941 B sha256 `fac874…` (manifest 0.1.52). Upstream `PlantingMode` re-read: ALTERNATING_LINES (`line % plantables.size()`) is the electric default, AS_NEEDED the steam default and the only steam mode, QUADRANTS not carried; `FarmerTile.line = |world x - the template disc's minimum x|`. Landed: the pure `PlantingMode` and `Farmer::planting_mode`, `FarmerTileCell` lines through the ports, the saved `planting_mode`, the `planting <mode>` readout field and the `farmerplanting` command. Red run 50625372866 (275 passed, the three new mode tests failed, e2e skipped); green run 50628523620 (`d7e22e6`, manual `-f selftest_name=plantingmode`): 278 tests, clippy 0, package 532,696 B sha256 `a434b782…c30029d` twice identical, check/fits 0, `SHOT_GATE=PASS frames=8`, e2e `PASS` `EXIT:0`, the named inverted leg `EXIT:1` at the even-line assertion. Eight frames read-open (verdict in `shots-50628523620/read-open-verdict.txt`, PNGs deleted).
+
+- **0.1.52 (slice 54, pin `7ec3f5b`)**: the electric farmer's fertilizing task and its enchantment module (deviation 28's fertilizing half, deviation 29's enchantment half; both coverage rows are new). Gate first (`topup-0.1.52/gate.log`): licence-gate exit 0 (`MIT status=ported -> dispatchable`), dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`), registry `main` head 0.1.51 with no open `submit/extended_industrialization-*` PR (0.1.52 unused), delivered package 522,766 B sha256 `fc8a4bef…f0c6` (manifest 0.1.51), and the licence-cache jar's census (`FertilizingFarmerTask`, `EnchantmentModuleComponent`, the fertilizer-potency and enchantment-module data maps, the farmer module tag). Upstream source at `f028c60c` re-read: `FertilizingFarmerTask` scans the fluid inputs for a `FertilizerPotency` (npk 30 mB a charge and tick rate 10; composted manure 150/25; manure 300/25), consumes one charge, and on `processTick % tick_rate == 0` bone-meals a random growing crop (else random-ticks it up to `farmerFertilizerMaxRandomTicks` 80), saving `fertilizer_tick_rate`/`fertilizer_ticks`; `ElectricFarmerBlockEntity.getEuCost` adds `enchantmentModule.getAdditionalEuCost(highestCableTier)`; `HarvestingContext.enchantedItem` builds a diamond axe carrying the module's enchantments, the loot roll takes it as TOOL, and `LootTableHarvestableBehavior.applyBonusToDrops` (#374) adds `nextInt(0, looting + 1)` to every drop stack. Pin surfaces: `LevelRef::bone_meal` (`BoneMealItem.growCrop` as a dispenser), `LevelRef::block_random_tick`, `LevelRef::block_drops` with a tool, `LevelRef::with_random`, `ItemResource::with_component`. Landed: the `FertilizerPotency` table, the electric farmer's second input tank (water then fertilizer), the charge/grow rule in the electric task order between hydrating and harvesting, the `FarmerModule` table (looting module: level 1, 32 EU, looting + fortune), the EU surcharge, the enchanted harvest tool and the per-stack looting bonus, the saved `enchantment_module`/`fertilizer_ticks`/`fertilizer_tick_rate` keys, the readout's `fertilizer <n> mB of <fluid>` and `enchant <module> level <n> +<eu> EU` fields, and the `farmerenchant <pos> <module|none>` harness command (a bare name resolves in this package's namespace; upstream's GUI slot and module item are not carried). TDD red (run 50605076162, branch `286ad6c`): fmt `EXIT:0`, unit `EXIT:101` - 268 passed, exactly the three new tests failed, the e2e job skipped by the `needs: ladder` gate. Green took four hosted runs, each fixed by hand from its log (no host toolchain): 50607369542 rustfmt-only; 50607957234 one new test failed (a 29 mB partial charge was drained before its full amount was checked - the charge is now taken only when the whole potency amount is present); 50609558375 the e2e failed at the wheat-age parse (`age=3]` read from the bracketed state string); 50611921904 the e2e failed because `farmerenchant` took only a full item id (the bare `looting_module` word now resolves in this package's namespace). Proved in game hosted (run 50613899458, branch `b12415f`, dispatched manually with `gh workflow run -f selftest_name=fertilize`): ladder green (fmt 0, **272 tests**, clippy 0 warnings), package built twice byte-identical **528,941 B** sha256 `fac874f48d1fbb752fadbc3c375a22c9c4a98ca7a3970e5d7ce1217721ef7d48`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=7`; in game the wheat tile grew to `age=3` on its 10th paid tick with `fertilizer 470 mB` parsed while the fertilizer-less twin paid the same ticks and stayed `age=0`; the module fitted by `farmerenchant` read `enchant extended_industrialization:looting_module level 1 +32 EU`, one 960-FE tick took the buffer to 0 and one process tick on (the 96 EU surcharge, against the plain twin's 640 FE tick), and eight two-block sugar cane harvests gave `2 3 4 3 3 3 3 3` (24 drops) while the module-less twin gave exactly 2 a column (`2 2 2 2 2 2 2 2`, 16); default e2e `PASS` + `EXIT:0`; the named `SELFTEST=fertilize` inverted leg failed at `FAIL: SELFTEST: the fertilized wheat grew to age 4 on one npk charge, so the assertion is alive (selftest: must fail)` with `EXIT:1`. The seven vision frames were read-open and agreed with their parsed scenes (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/shots-50613899458/visual-verdict.txt`, the PNGs deleted after the verdict).
+
+- **0.1.51 (slice 53, pin `7ec3f5b`)**: the extractors' and waste collectors' fluid auto-extract (deviations 17 and 26's fluid half; both coverage rows are new). Gate first (`topup-0.1.51/gate.log`): licence-gate exit 0 (`MIT status=ported -> dispatchable`) and dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`); the GitHub-mirror registry `main` head was 0.1.49 with PR #3232 open carrying 0.1.50, so 0.1.51 is the next unused (PR #3232 merged while the slice ran; the re-read main head is 0.1.50 with no open PR, no collision); the delivered package at gate was 520,609 B sha256 `a3d182fcaa3f863017629eed5ed7f2fed92e5b26ee9c1f28c169219e9e1b9b4f` (manifest 0.1.50). Upstream source (checked-out clone `f028c60c`) re-read: `FluidHarvestingMachineBlockEntity.tick` runs `if(orientation.extractFluids) getInventory().autoExtractFluids(level, worldPosition, orientation.outputDirection)` outside its harvesting/redstone gate, and MI's `MIInventory.autoExtractFluids` asks the neighbour's `Capabilities.FluidHandler.BLOCK` on `direction.getOpposite()` and calls `TransferHelper.tryFluidTransfer(target, source, Integer.MAX_VALUE, true)`; `OrientationComponent` keeps `outputDirection` separate from the hive-facing `facingDirection` (north until wrenched), and the harvesting machines register `OrientationComponent.Params(true, false, true)` - no output face at all, and the GUI extract toggle (default off) would null-dereference if turned on - so the port saves a real output face and always pushes. Landed: pure `auto_extract_moved`/`tank_after_push`; a shared `push_tank_into_neighbour` (the neighbour's fluid capability insert in a transaction, the tank keeping the rest); the extractor, steel extractor and all three waste collectors push their output tank every tick (extractor tank 0, steel honey tank 1, waste manure tank) reading `exOut`/`wsOut`; the readouts print `output <face>`; `extractorout`/`wastecollectorout` are the harness surfaces (MI's wrench is not carried). TDD red (run 50595559280, branch `bd7e04d`): fmt `EXIT:0`, unit `EXIT:101` - 266 passed, exactly the two new tests failed (`the_auto_extract_moves_exactly_what_the_neighbour_takes`, `the_tank_keeps_its_fluid_until_the_push_empties_it`), the e2e job skipped by the `needs: ladder` gate (two earlier reds: a rustfmt-only diff 50594557888 and a compile error 50595090861 in the new `output_face` helper; both fixed by hand, no host toolchain). Proved in game hosted (run 50597622554, branch `9a23f5d`, dispatched manually with `gh workflow run -f selftest_name=extractorauto`; the route probe read `ROUTE_BACKEND=github`): ladder green (fmt 0, **268 tests**, clippy 0 warnings), package built twice byte-identical **522,766 B** sha256 `fc8a4bef489af339140edff56b18311ea9be96ed43bb80385524e6654817f0c6`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=6`; in game the extractor pushed its harvested 400 mB into the canning machine north of it (extractor `honey 0/32000 mB`, hive 2; neighbour `in: 400 mB of extended_industrialization:honey`) while the no-neighbour twin kept `honey 400/32000 mB`, and the electric waste collector pushed its 2,000 mB (`manure 0/32000 mB`; neighbour `in: 2000 mB of extended_industrialization:manure`) while its no-neighbour twin kept `manure 2000/32000 mB`; default e2e `PASS` + `EXIT:0`; the named `SELFTEST=extractorauto` inverted leg failed at `FAIL: SELFTEST: the extractor auto-extracted its honey into its neighbour, so the assertion is alive (selftest: must fail)` with `EXIT:1`. A first green attempt (50596030307, ladder green, same package bytes) failed the e2e in the older steel waste-collector phase: its default north output face met the steel brewery at `1,100,5`, so the new push moved the 1,000 mB there - that phase now sets `wastecollectorout … south` before harvesting. The six vision frames were read-open and agreed with their parsed scenes (verdict + sha256 in `ports/_shared/evidence/extended_industrialization/topup-0.1.51/read-open-verdict.txt`, the PNGs deleted after the verdict).
+
+- **0.1.50 (slice 52, pin `7ec3f5b`)**: the farmers' hydrating task (deviation 28's hydrating half; the coverage row is new). Gate first: licence-gate exit 0 (`MIT status=ported -> dispatchable`) and dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`); the GitHub-mirror registry `main` head is 0.1.48 with PR #3210 open carrying 0.1.49 (merged while the slice ran: main then read 0.1.49 with no open PR), so 0.1.50 is the next unused; delivered package 518,700 B sha256 `fb44a57d…ff8` (manifest 0.1.49); the licence-cache jar `extended-industrialization-1.16.5-1.21.1.jar` (2,254,555 B on disk, 1,654 entries, sha256 `cd64b296…518e`) carries `HydratingFarmerTask`/`FarmerComponent`, and the upstream source at `f028c60c` was read: `FarmerComponent.tick` runs its tasks in `FarmerTaskType` order (hydrating second, before harvesting and planting), `hasWater` is a 50 mB simulate read of the fluid inputs, and `HydratingFarmerTask.run` sets a `FarmBlock`'s `moisture` to 7 (`setBlock(level, newState, 2)`) paying `FarmerComponent.consumeWater` per tile, capped at HYDRATING's one operation. `Farmer` gains `hydrate` (run on the every-tick interval before harvest), `FarmerPorts` gains the water read/take and the farmland find/write, and the steam tier hydrates out of its water tank behind the steam slot. TDD red (run 50587387288, branch `d9ada5d`, after the rustfmt-only red 50586782375): fmt `EXIT:0`, unit `EXIT:101` - 265 passed, exactly the one new test failed (`the_hydrating_task_waters_a_dry_farmland_tile_for_50_mb`, "the first paid tick hydrated a tile"), the e2e job skipped by the `needs: ladder` gate. A first green attempt (50588651129) failed on a rustfmt-only diff (the `set_block` chain width); fixed by hand and re-prepared (no host toolchain). Proved in game hosted (run 50589074407, branch `ae2a620`, dispatched with `gh workflow run -f selftest_name=hydrate`): ladder green (fmt 0, **266 tests**, clippy 0 warnings), package built twice byte-identical **520,609 B** sha256 `a3d182fcaa3f863017629eed5ed7f2fed92e5b26ee9c1f28c169219e9e1b9b4f`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=5`; in game a formed electric farmer with a farmland disc tile at moisture 0 and 500 mB of water read the tile `minecraft:farmland[moisture=7]` with `water 450 mB of minecraft:water` and `18560/32000 FE, process 21/1200` (FE = 32000 - 640 x 21: the paid tick still costs 64 EU), while a water-less twin read `10880/32000 FE, process 23/1200`, no water, and `minecraft:farmland[moisture=0]` (the differential); default e2e `PASS` + `EXIT:0`; the named `SELFTEST=hydrate` inverted leg failed at `FAIL: SELFTEST: the hydrating farmer set its farmland to moisture 7 for 50 mB of water on a paid tick, so the assertion is alive (selftest: must fail)` with `EXIT:1`. The vision frame `farmer-hydrating.png` (sha256 `8c44c03f…a839`) was read-open: the hydrated farmland tile at the disc under the player, the tower behind it (verdict in `ports/_shared/evidence/extended_industrialization/shots-50589074407/read-open-verdict.txt`, the PNG deleted after the verdict).
+
+- **0.1.49 (slice 51, pin `7ec3f5b`)**: the electric farmer's redstone control (deviation 29's redstone half; the coverage row is new). Gate first (`topup-0.1.49/gate.log`): licence/dispatch gates 0/0 (`OURS on main`: an Update, never an Add), GitHub-mirror registry `main` head 0.1.48 (2026-12-20) with no open PR for the id (0.1.49 unused; the GitLab upstream entry reads an older 0.1.2 with no open MR), delivered package 517,433 B sha256 `2c69bd97…4b59`, manifest 0.1.48, and the licence-cache jar `extended-industrialization-1.16.5-1.21.1.jar` (3,667,619 B, 1,654 files, sha256 `cd64b296…518e`) carrying `FarmerBlockEntity`/`ElectricFarmerBlockEntity`/`FarmerComponent` (FINDINGS slice 11 re-read). Upstream's `ElectricFarmerBlockEntity` registers a `RedstoneControlComponent` and its `isEnabled()` is `redstoneControl.doAllowNormalOperation(this)`, while `FarmerBlockEntity.tick` runs only when `isEnabled() && isShapeValid()` (`FarmerBlockEntity.java:176-197`, `ElectricFarmerBlockEntity.java:54-73,154,166`); the steam twin has no module (`FarmerBlockEntity.isEnabled()` is true). `Farmer` gains the shared `RedstoneControl` (`with_redstone`) and its tick takes the live `has_signal`, gating the electric tier only; the module word is saved under `fmRs`, the electric readout gains `redstone <mode> signal <high|low> allowed <yes|no>`, and `farmerrs <pos> <mode>` is its harness surface (MI's module item is not carried; the steam farmer is refused, as it has no module upstream). TDD red (run 50580509401, branch `6755254`, after the rustfmt-only red 50580105727): fmt `EXIT:0`, unit `EXIT:101` - 264 passed, exactly the one new test failed (`the_farmer_redstone_module_gates_its_tick`, "a disallowed tick pays nothing"), the e2e job skipped by the `needs: ladder` gate. Proved in game hosted (run 50581324204, branch `22c2fba`, dispatched manually with `gh workflow run -f selftest_name=farmerrs`): ladder green (fmt 0, **265 tests**, clippy 0 warnings), package built twice byte-identical **518,700 B** sha256 `fb44a57dcdf029f07de6455313ea1bb4072f8c2bc44e363b7fd152b5dafbdff8`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=4`; in game a low-signal module fitted by `farmerrs` with a redstone block above the controller read `redstone low signal high allowed no` and 40 ticks kept `process 0/1200` and `3200/32000 FE`, with the sugar cane column still standing and slot 2 empty; when the block left the 5-tick interval harvested 2 sugar cane for exactly 320 EU (`0/32000 FE`, `process 5/1200`); a no-module twin beside the same block read `redstone none signal high allowed yes` and harvested 2 sugar cane for exactly 320 EU (the differential); default e2e `PASS` + `EXIT:0`; the named `SELFTEST=farmerrs` inverted leg failed at `FAIL: SELFTEST: the blocked farmer banked 0 process ticks, so the assertion is alive (selftest: must fail)` with `EXIT:1`.
+
+- **0.1.48 (slice 50, pin `7ec3f5b`)**: the electric waste collector's redstone control (deviation 26's redstone half; the coverage row is new). Gate first (`topup-0.1.48/gate.log`): licence/dispatch gates 0/0 (`OURS on main`: an Update, never an Add), registry `main` head 0.1.46 with PR #3162 open carrying 0.1.47 (so 0.1.48 is the next unused), delivered package 516,423 B sha256 `8ba419c2…21ae`, manifest 0.1.47, and the licence-cache jar `extended-industrialization-1.16.5-1.21.1.jar` (3,667,619 B, 1,654 files) carrying `ElectricFluidHarvestingMachineBlockEntity`/`WasteCollectorBehavior`/`FluidHarvestingMachineBlockEntity` (FINDINGS slice 10 re-read). Upstream wraps the electric twin's whole harvesting tick in `RedstoneControlComponent` (`doAllowNormalOperation`: no module always allows, a low-signal module only with no neighbor signal, a high one only with one), so `WasteCollector` gains the shared `RedstoneControl` (`with_redstone`) and its tick takes the live `has_signal`; the module word is saved under `wsRs`, the electric readout gains `redstone <mode> signal <high|low> allowed <yes|no>`, and `wastecollectorrs <pos> <mode>` is its harness surface (MI's module item is not carried; the steam tiers have no module upstream and the command refuses them). TDD red (run 50571317040, branch `011cf43`, after the rustfmt-only red 50570948333): fmt `EXIT:0`, unit `EXIT:101` - 263 passed, exactly the one new test failed (`the_waste_collector_redstone_module_gates_its_pump`, "a disallowed tick pays nothing"), the e2e job skipped by the `needs: ladder` gate. Proved in game hosted (run 50574719942, branch `be7f40a`): a first e2e attempt (50572109500) passed the whole new phase but failed later in the loot-table phase because the new phase's cleanup removed the electric waste collector that phase breaks - fixed by leaving the collectors standing. Final run: ladder green (fmt 0, **264 tests**, clippy 0 warnings), package built twice byte-identical **517,433 B** sha256 `2c69bd97…4b59`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=3`; in game the gated collector beside a redstone block read `redstone low signal high allowed no` with `pumping 0/300`, `manure 0/32000 mB`, `animals 1` and 12,000/32,000 FE unchanged over 320 ticks, the no-module twin beside the same block read `redstone none signal high allowed yes` and harvested 2,000 mB for exactly 12,000 FE (the differential), and with the block removed the pump resumed (`manure 2000/32000 mB`, `0/32000 FE`, `redstone low signal low allowed yes`); the unpowered control banked nothing over 40 more ticks; default e2e `PASS` + `EXIT:0`; the named `SELFTEST=wastecollectorrs` inverted leg failed at `FAIL: SELFTEST: the blocked waste collector banked 0 pumping ticks, so the assertion is alive (selftest: must fail)` with `EXIT:1`. The bronze/steel twins stay ungated (upstream wraps only the electric twin).
+- **0.1.47 (slice 49, pin `7ec3f5b`)**: the electric honey extractor's redstone control (deviation 17's redstone half; the coverage row is new). Gate first (`topup-0.1.47/gate.log`): licence/dispatch gates 0/0 (`OURS on main`: an Update, never an Add), registry `main` head 0.1.46 (2026-12-19, the delivered package's own version) with no open PR for the id on the GitHub mirror (0.1.47 unused), delivered package 515,328 B sha256 `08d16b5d…2138`, manifest 0.1.46. Upstream wraps the whole harvesting tick in `RedstoneControlComponent` (`doAllowNormalOperation`: no module always allows, a low-signal module only with no neighbor signal, a high one only with one), so `Extractor` gains the shared `RedstoneControl` (`with_redstone`) and its tick takes the live `has_signal`; the module word is saved under `exRs`, the readout gains `redstone <mode> signal <high|low> allowed <yes|no>`, and `extractorrs <pos> <mode>` is its harness surface (MI's module item is not carried). TDD red (run 50565000756, branch `aa72a4d`): fmt `EXIT:0`, unit `EXIT:101` — 262 passed, exactly the one new test failed (`the_extractor_redstone_module_gates_its_pump`, "a disallowed tick pays nothing"), the e2e job skipped by the `needs: ladder` gate. A first green attempt (50565733442) failed on a rustfmt-only diff (the new assert's call width); fixed by hand and re-prepared (no host toolchain). Proved in game hosted (run 50566258916, branch `3e6121b`): ladder green (fmt 0, **263 tests**, clippy 0 warnings), package built twice byte-identical **516,423 B** sha256 `8ba419c2…21ae`, check/fits `EXIT:0`, `SHOT_GATE=PASS frames=2`; in game a low-signal module fitted by `extractorrs` with a redstone block beside a powered extractor facing a level-3 hive read `redstone low signal high allowed no` and 120 ticks banked `pumping 0/100`, kept 4,000 FE and took no honey level (hive block still `honey_level=3`, tank 0); with the block removed the pump resumed to its harvest (`honey 400/32000 mB`, `0/32000 FE`, hive `honey_level=2`); a no-module twin beside the same block read `redstone none signal high allowed yes` and harvested (the differential); default e2e `PASS` + `EXIT:0`; the named `SELFTEST=extractorrs` inverted leg failed at `FAIL: SELFTEST: the blocked extractor banked 0 pumping ticks, so the assertion is alive (selftest: must fail)` with `EXIT:1`. The steel twin and the other harvesting machines stay ungated (deviations 26, 27).
+- **0.1.46 (slice 48, pin `7ec3f5b`)**: the solar panels' auto-output and redstone control (the coverage row closes: both were not ported). Gate first (`topup-0.1.46/gate.log`): licence/dispatch gates 0/0 (`OURS on main`: an Update, never an Add), registry `main` head 0.1.45 (PR #2924 merged 2026-12-19T17:41Z) with no open PR for the id (0.1.46 unused), delivered package 512,110 B sha256 `29f3312c…`, manifest 0.1.45, the jar census (`SolarPanelMachineBlockEntity`, `SolarGeneratorComponent`, `SolarSunlightComponent` and `PhotovoltaicCell` present in the licence-cache jar `cd64b296…518e`) and the upstream semantics re-derived from the tag source: the tick runs `generator.tick()` only when `getEnergyEfficiency() > 0 && redstoneControl.doAllowNormalOperation(this)` (the module's `requiresLowSignal != hasRedstoneHighSignal`, no module always allows) and then always runs `EnergyHelper.autoOutput(this, orientation, tier, extractable)` into `orientation.outputDirection` (north before a placer, down when placed), gated on the destination storage's `canConnect(panelTier)`. Pin surfaces per part: `LevelRef::has_neighbor_signal`, the neighbour's energy capability insert in a transaction (the transformer's route) and `BlockEntityRef::merge_data` for the saved config. TDD red (run 50536162449, after a rustfmt-only red 50535631901): exactly the two new tests failed (`a_panel_auto_output_moves_only_what_fits`, `the_panel_config_round_trips_its_saved_words`), 260 passed, `EXIT:101`, the e2e job skipped by the `needs: ladder` gate. Landed: `RedstoneControl` (the shared polarity type, renamed from `TransformerRedstone`), `PanelSaved`/`PanelConfig` (saved `pnOut`/`pnRs`), `panel_auto_output`, the tick's redstone gate and auto-output push, the readout's `output <face>, redstone <mode> signal <high|low> allowed <yes|no>` fields and the `panelrs`/`panelout` harness commands (the module and wrench surfaces; MI's module item and wrench are not carried here). Proved in game hosted (run 50543199295, branch head `75b9b96`): the LV panel read `output north, redstone none signal low allowed yes, rate 320 FE/t` and pushed 11,840 FE into its north neighbour across exactly 37 ticks (`parsed 7360 -> 19200`, no `drain` command); with a low-signal module fitted and a redstone block beside it the panel read `redstone low signal high allowed no` with the sunlight rate still 320 FE/t, the machine stayed 23,680 -> 23,680 over 20 ticks and the cell's wear froze (11,920 left); with the block removed it resumed at exactly 320 FE/t (+9,280 across 29 ticks); a covered sky (`sky no`, rate 0) left the zeroed machine 0 -> 0; and an MV panel holding 128,000 FE pushed nothing into an LV machine beside it. The vision frame was captured offscreen in the same e2e run and read-open (verdict in `ports/_shared/evidence/extended_industrialization/shots-50543199295/read-open-verdict.txt`, the PNG deleted after the verdict). Ladder: fmt 0, clippy 0, **262 unit tests**, package built twice byte-identical **515,328 B** sha256 `08d16b5d386f4fc636f133af4c6485b1858d4d9c74736679082b00ace7312138`, check/fits 0 at the full pin, e2e `PASS` `EXIT:0`, the inverted `SELFTEST=solaroutput` leg `FAIL` `EXIT:1` (`the LV panel auto-output 11840 FE to its neighbour, so the assertion is alive`).
+
+> Changelog entries before 0.1.46 and the per-slice verification logs that followed them were lost when `notes.md` was truncated by mistake during the 0.1.52 slice (2026-12-20). The slice details remain in `var/migration/slice-extended_industrialization-*.md` and in `ports/_shared/evidence/extended_industrialization-*/`.
+
+## Slice 54 verification (0.1.52, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 7 frame(s), sha256 1ce1ff2beaa7aa4e4ae0c2bac54f903fcf7974e803fc6fa9fda053e1d2cacb83,a828aad27628c5fb2e2ddcf221ef5aae052969819fced8de9bb79da990976e64,017dc73ab8f47e8dc445b8a07a024c16c1c084fdeb890734eabfd2c0b16fb271,e3efcbd9595dd935f5564dd02b099525874aeae4ffd04ad28f8cb6031a2f0a8f,98acf1cd9ab5f7be430ee638ee430d3023fcdc06c6b06146b50ce4eb3fea2500,ad193aca6d00e0b3e17768fcd29030ad602bf8ddbb65fa80fa6348951cfa65dd,d90be8330ca99316988b57d94c45df395e30e31b07e48656c5fc36a536f59b54, verdict recorded, PNGs deleted
+CI: backend=github (route probe `ROUTE_BACKEND=github ROUTE_RUNNER_LABEL=ubuntu-24.04` from `gh-slice.sh route`; run 50613899458 on test/github-actions-extended_industrialization at b12415f, dispatched manually with `gh workflow run -f selftest_name=fertilize`, so no ROUTE_DECISION line; GitHub-hosted ubuntu-24.04, the backend the probe chose); single backend: no other backend tried
+
+## Slice 55 verification (0.1.53, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 8 frame(s), sha256 81dc2ef82367876b31e242929a95a1fac142e88726777ed1c7f1abaa1b9ef436,95d8472a86c8bf1c7eba91487eecc2608d18e72903b9159ae2a73d439ea67ca8,ea25a5d121e40573ed0effaa0c76c9f23cd3e29a0212dc3ddf71725c94229c37,b8e8272f48ed6e99d28916646b191967383344a9295945e587a748e143be1d55,8784b9b63862e311f8888251c657104ecb57150322db195a5e71098dd1812a59,2a67b6be736b951b7ada9279375e9dfb6a2b2b76b8169c27c4f49407cfcbfb71,5b9b27b0766dab89614e2f3b88464c6e189a05a0ee9158c0d26637f109733187,50560863d06586037ede81730fc287c88ab740e8a9293e3d27ca8a746a1107ec, verdict recorded, PNGs deleted
+CI: backend=github (route probe `ROUTE_BACKEND=github ROUTE_RUNNER_LABEL=ubuntu-24.04` from `gh-slice.sh route --kind full`; run 50628523620 on test/github-actions-extended_industrialization at d7e22e6, dispatched manually with `gh workflow run -f selftest_name=plantingmode`, so no ROUTE_DECISION line; GitHub-hosted ubuntu-24.04, the backend the probe chose); single backend: no other backend tried
+
+## Slice 56 verification (0.1.54, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 8 frame(s), sha256 0e1da0dbb9e28c75e58baeb8cfd3c5fb66a73aae0c3d6aa8dcf90bf5519917f3,0179247573376e9a1b0c80ebb2a9e62999fe405ae3e9fddf8b3681a5984e494e,d7e1627e434515c4678d8f6f50f4af33b7be28440b15f718de5f5ce4183a5bf7,c6168f365756fbb202f98e06a13bc39943466b922b441b48524a401694105a61,914d8504e91733623b0f8a45c4969308fb3aa117326cad6df0244ee4fe000d30,be1c7efc912d405fcae50c2202498f8aca9368d7faaa634417efdb27f8a58b67,87521d96b0ad17b5d92239351d61f77744da37f4e66dc834928ff9f8ccec59c1,da335ac73c2868e3dfbfc0d44cd11e4e3a2ff1a38636ead2cadb9698c68e83b8, verdict recorded, PNGs deleted
+CI: backend=github (route probe `ROUTE_BACKEND=github ROUTE_RUNNER_LABEL=ubuntu-24.04` from `gh-slice.sh route --kind full`; run 50644403130 on test/github-actions-extended_industrialization at 5c806fe, dispatched manually with `gh workflow run -f selftest_name=quadrants`, so no ROUTE_DECISION line; GitHub-hosted ubuntu-24.04, the backend the probe chose); single backend: no other backend tried
+
+## Slice 57 verification (0.1.55, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 9 frame(s), sha256 d7c3b4056067a64294e9ce18cac2236a57367e27a7edc9b9b3ea81b02eb01cd3,bbc8e005e70b489a7acc840a6ac80a36b2abe9b02d08e1de12d52dc739b30aa7,d095ef007c5076d7a384578491147ddcab19152cb55106956b6f41c9d463a679,b58e5223226f11d23671188e58968909786916a0c0ca59b902cf82bbbf7bc1b3,d81ad0ece53c51fd13b1151b037469aafbbe126f13c1390fb8a818c5af258d2f,c985333ee5cb59b9ff41f74d7e5014eedcaee96104da9eb469ac0eeeddc2e183,e0250ee9ae257b3e9725bd9a79bd67c6510035a9088cc86daa154e54476c8701,55e67e49698f66aaa9e53f32293d362eade80a0065c427b86ace5160479e02f3,6ddae221cb0abf08f8b7f2a90ceacf6ab270d71c52348c73d6c2ca58cba2c668, verdict recorded, PNGs deleted
+CI: backend=github (the dispatch attempt printed `ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04` and was then refused at the queue-backlog cap - `ROUTE_ADMISSION backend=github allowed=no reason=queue-backlog (running 17/20 queued 21 >= 20)`; the evidenced run 50662551291 is the push-triggered run of the same branch on GitHub-hosted ubuntu-24.04, so no second ROUTE_DECISION line exists); single backend: no other backend tried
+
+## Slice 58 verification (0.1.56, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 10 frame(s), sha256 407b415274c7d0ca481599777970ea9d0564d53307dd7f0d104577ad2a6c7a15,a01fdfa4e4158a72cdf429c248d1d3c5f4e3f3d30a85bb65dc7be87a68936073,1c49ccd1ee8efc15d96762b078d9793db1956b6646bc7c31e30d58b62fa0fe58,fdb186caff9aadb7fdc3569b617601145b9d9b61c2ed50d9c55a1f725052962a,ab1d13cf491fca1f141a2f666ea82738d1868643e210558b4192598d14a9da61,e303cd2966df76ef4f7d681e0359c344005ce855e23cbdadd5265daba34972a4,00b15a72c0586bd100ddfbc311fba46fdea2cd13c583ac80bc73ed6718680b5e,8b0f380bbd6e664d28887adc9945b9d46596c9e712669e4155375f628dd07aec,0e61484ff3d1525e8168ff41e5dbe5ddbe79ad5ea6c9aa2274079f9dced4fbf0,107088c94968067b0a9391b7bc739e2ec84c67411491c0a05b69e04a50289bf7, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 from this slice's dispatch attempt, then refused at the queue-backlog cap - ROUTE_ADMISSION backend=github allowed=no reason=queue-backlog; the evidenced run 50680276658 is the push-triggered run of test/github-actions-extended_industrialization at cbe0dec on GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+## Slice 59 verification (0.1.57, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 11 frame(s), sha256 2d91dd62138230e8a37eb02cf2d65ed14149956e57d4c45b7edcc4c33f02a4ea,486d152547d3309932705e69f48c477a663ebd7118d4a7694b182b5793bda8a1,3db7bc00978453fadcbd3378e107eb1d25e0b5078a66fc4681cddd1fc0080b4c,08b6f0b58593f201a2b5d66484a4919ed7cff4f5419355e8daacae2496424968,57613ffc8f181e5681b7e57facaca9bb50ec6baf8b0184621ac894f3da1da0df,ce0524281417bafa6dd8b7388d785f985f28784143f44371f82954903697c1ee,18d3589db4344de849f05b64733ae38b0e7c3f74fd34b2f0923ff9ce5e915fc2,384b44bc081f7994d9950e7bd2da26464c8d57b73a627b317b2c64271a7b4174,34a3e2c8d60fb1c765ebfd1b14f06c588e475319c88fed3b46a4e9c7f1db134f,cbcb22512a3dd3c1e86dba37f4b1fb72f57a45411d4573c242d0852bdc50071a,3b0102e4da8647e58e037ae34c9936e813737149bb1de7dbe4cdbef73d743c25, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 from this slice's dispatch attempt, refused at ROUTE_ADMISSION reason=circuit-open: queue-stalled backend=github run=50682698219; the evidenced run 50698593567 is the push-triggered run of test/github-actions-extended_industrialization at c63f064 on GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+## Slice 60 verification (0.1.58, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 12 frame(s), sha256 dd401d6d8cefab1f9681a25ee0e997ef322066ec9545ce0f588188b4f2af3dca,671f97a842cb00c3f01948f0a740b96bb951d4cfb04de89936dbce2400c3cd74,baea4f360b94e1792e8c584d6de82fb1b1951d2029d9a3197bffdd7b7dd88588,ecc13033ab9a2a78dabbf6ace4c576a9766eefd31be5c35f1845212aa2b7dea7,618e97473a26b9b98a8c59369e52bf111e0a89ce83a0ae155d3e8fadac200004,cd64ef9acf7a42cfe54024ebd9cba1177bf9e8874094ec91bdb6ee34bd8a596f,36ad34e9c6a20448e0b558452a3e4a2c6a8657c50dfe3bfbc0394f41238904ce,738df5c0ecea129e8310365275d8b1f45ad952e06305f53bb1cf80d098b218b4,6df1189ab5c929cb834b51f94ac3be9d763b1608849110ea385e40259c295473,c3b1d4e568c0abbbb133c9d3171c510a332c65050aca0f43834f7193d3d6b6f3,72fb84eda8104773e48c536b8727ecf9bd3db5c670b0719119e2f193de61564e,427683e2198fa6b797c5c84ffc21250f093def5f200d5e5e251b70015e3b395c, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 from this slice's dispatch attempt, refused at ROUTE_ADMISSION reason=queue-backlog; the evidenced run 50761984105 is the push-triggered run of test/github-actions-extended_industrialization at 10b69b56 on GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+## Slice 61 verification (0.1.59, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 13 frame(s), sha256 08333ca757399a34908176196d86d3b0de50ff939e8ea416258c6e0f333f7882,b63c084570bfc37b00e9bda46982c100556feb79c966bd60e7d0b04d3e87fa7d,ff594e405e373ace637aee67e6862bc1cf0252ff3b62a94f1316da2bd2300b8c,7cceae95f9782bb4de056ab011ccbe49bc140be811fe291c4a0f4aaad841a107,01fc350a371b7e4597fcc874bb57d15a57161bdb838ce485b3b9a4789f0b92a1,7808799db8f43ddf5f581a692868ae6f041cfbee5ca8df9545123ef475e8bb75,28d63162b34f0b57a79bdafcd122f9bb68f8d53e6b0a6d7b94608c3fa7fdd72d,9545d23e3994c6195140a89717c64a6dce8f43897825c9f665d7e37fb756b7ae,d307ba348fa1a737fcca2d546605b1972e1622feb9593cf96471ec07215ce8fe,d01405d7eab09e8ea40e97952ab34b8e5c4cd3548a18e84f8d54f62b13434fed,4a93f7a0f060009e32393e20b201fb69a0a7cec8869962d66bb3aad1e72a20a5,080763a97ec3942849b049a207c4f0833ec013e1d25329f44671470e5a25eaf1,1685908bc05926212dd05505c79793124d0953b5af2bc7325e4e29a5ac08642d, verdict recorded, PNGs deleted
+
+CI: backend=github (route probe ROUTE_BACKEND=github ROUTE_RUNNER_LABEL=ubuntu-24.04 from gh-slice.sh route extended_industrialization --kind full --dry-run; the evidenced run 50831139925 is the push-triggered run of test/github-actions-extended_industrialization on GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+## Slice 62 verification (0.1.60, pin `7ec3f5b`)
+
+The record lines of the newest slice (the changelog entry above carries its detail); kept here so
+the machine-read gates see the newest lines last.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 14 frame(s), sha256 cfa04b120570e10e27a4098d0377430dc03a374ac80509b737d449ca0c19938f,6b57bb15835ffcd6cb39c7e7f0182d5f7e60a09f292a9ae0146c8d041c6a088d,6e936dc7f2d206003c23cbc9a90e2b8135b181e37fa96a9bba34e31f78f662d6,e1f75c0d0a7e946028b0d2f2f432906ce72e0f9b53e18123af85fc0548912557,01d8b9aa130ed2f3a932abdfd3928475bc7bb7a5373b9783ce1f384e7c57ac25,493c4b543064ed0aeff0b5ebe1c745aa8cdef6a8ed75bfa9f610602a52f6bf6c,4b2d6ef9a8bc0237dc4b458b81439f575132191622cf5e7b4d796dafc8ec93f1,231379a24b3c16cb687884c90e9b9a6c92d8e598da1e6627796dda69c7078be7,c7a7d30ec00af1a19e324bb53cf327af43ed158bdfd65f00ecbecac9e6af49ac,33780c284bc7844c280b627d4320108aeabd856d67b8f4835203e7f6aa718b6d,47bdb98df8954d0642e39cc6e4ab797238643c03d71235ba1a64d64a6458ab8d,599b9b1a839289877d85f5be278e0bdb61d2936e73a7270568438e6fa06828ce,cd2df445646cd9d90eb072c59c8faeef128dc2d3215c7e62fe953935851c2e83,4c45d2c2fc22d200bf3451ad35691f0202bf7b21461d0c01a71dcd68216340f7, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04; run 50931774152 on test/github-actions-extended_industrialization at 2bd1ebd, dispatched with selftest_name=shapes after ROUTE_ADMISSION reason=queue-backlog-bypassed with GHSLICE_ADMISSION_BYPASS=1); single backend: no other backend tried
+
+## Slice 63 verification (0.1.60 evidence-only, pin `7ec3f5b`)
+
+The steam farmer's larger shape in game (the shape coverage row's remaining gap: slice 62 proved
+the size-1 tower on the electric farmer only). **No product change**: the shape rule is generic
+over the tier since slice 62 (`farmer_matched_shape` + the glue's `farmer_formed`), so the
+delivered package stays **0.1.60, 545,188 B sha256
+`d7d9d97f58158146227d9a75896191d60529f8db32a5ba08b6e26f7efee111f6`** - an evidence-only slice,
+not a version (the 2026-11-21 ruling). `tools/e2e.sh` carries the new phase and its vision scene
+only (the harness is not part of the shipped package).
+
+Gate (`topup-0.1.60b/gate.md`): licence-gate exit 0 (`MIT status=ported -> dispatchable`),
+dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`); GitHub
+mirror `main` head 0.1.55, PR #3456 OPEN carrying 0.1.56-0.1.59 (0.1.60 queued for append,
+unused on the PR).
+
+TDD note: no new unit test was added, because no runtime rule is new - slice 62's
+`a_larger_farmer_shape_is_matched_by_its_tower_and_works_tiles_beyond_the_smallest_disc` already
+asserts the steam tier's shape-1 match, so a red ladder run cannot be produced honestly here.
+The fail-capability proof for the new in-game assertion is the named inversion `SELFTEST=shapes2`
+(below), and the default leg is the `ubuntu-24.04` differential.
+
+Proved in game hosted (run **50956435759**, branch `5df1f5c`, dispatched manually
+`gh workflow run -f selftest_name=shapes2`; the earlier push-triggered twin 50947685156 carried
+the same default-leg bytes but only the generic inversion, so it is superseded): ladder green
+(fmt 0, **289 unit tests**, clippy 0 warnings), package built twice byte-identical **545,188 B**
+sha256 `d7d9d97f…111f6` (`BUILD_CMP=identical`), `CHECK_EXIT=0`, `FITS_EXIT=0`, `SDK_PIN=7ec3f5b…`,
+`SHOT_GATE=PASS frames=15`; in game the steam size-1 tower read `formed yes, shape 1`, the far
+tile `685,104,237` (template `(5, -1, 3)`) read `minecraft:sugar_cane` with slot 0 `empty`, while
+the size-0 steam twin read `shape 0`, planted its inside tile (`minecraft:sugar_cane`) and the
+same offset stayed `minecraft:air`; default e2e `PASS` + `EXIT:0`; the named inverted
+`SELFTEST=shapes2` leg failed at `FAIL: SELFTEST: the steam size-1 farmer planted the far disc
+tile beyond the size-0 radius, so the assertion is alive (selftest: must fail)` with `EXIT:1`.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 15 frame(s), sha256 86b01ac27e40398c970e0d5df9ba246831059cb4ae509f94d68e64d2f39b080f,c52945094d816e4a06e7857f67e67b737d6790e459b0dd772c93a3d3f2f0e674,04b9d5d62c6cb0515a4af55cc56936f5f3da46d6668658cbc8a56092be0d1a80,92796e984f21f6a7a70156009d29e24a455668b9d0177b17087ecbe6bd064ecf,1fcb86b28f9d06887bd898e6ccafd81c8cd97fda589382b61236a86df7387bdd,3c4882bf7b4077978f410b01f9dfa2a8880d0142b17b7aeb2eef72a0a1c06f84,d417643edcd9273883a49e248431f0a85596f85ca9764bee7890e9ca4edc3ea0,e26f9b45bb72da8200462cba58695427140ba273dadfec0c0b32564b383e0ad7,074d70df27b255ba32ccd87287f6c343bff9d7fb2ecad334a767e7107336ff4b,dde08c791a6decd888fc15598cad7705af4a43a41d1ac4a5555ed8598b1cd1c9,c4863bf27f3fd5af76b479f4bc9fadf40b7cfc0b74c933f45ef1e2bd28c48dba,ea97eab5f843db4b4604b5fb965908458b81afcaa5240d8350dca479ba07581d,e260b7d36ebd198cc1c155439e4aa1bbc0f04af681dab7a50c89eb1e8e68b905,1e9a16806934b9fcbd6f5686b2a65d7238cad01599931bb01b12b16880d285e6,91b8cd2e849fb22be83e2c314a2e4d9f59c700408bf129a307bd55a5e61a2f33, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 on the push-triggered default-leg run 50947685156 after ROUTE_ADMISSION reason=queue-backlog-bypassed with GHSLICE_ADMISSION_BYPASS=1; the final shapes2 run 50956435759 at 5df1f5c was a manual gh workflow run on GitHub-hosted ubuntu-24.04, so it has no ROUTE_DECISION line of its own); single backend: no other backend tried
+
+## Top-up re-gate 3 verification (0.1.60 evidence-only, pin `7ec3f5b`, 2026-12-22)
+
+The notes-tail Next slice re-gated against the unchanged pin (evidence
+`ports/_shared/evidence/extended_industrialization-topup-0.1.60c/gate.md`). The brief's named
+family (the steam farmer's larger shape in game) is already delivered as slice 63, so this
+respawn re-gated the current Next slice rather than repeating that in-game leg.
+
+- `farmland_trample`: **present** - `hooks[276]` (`BlockEvent.FarmlandTrampleEvent`
+  counterpart), `Hooks::farmland_trample(&dyn LoopContext, &mut FarmlandTrampleEvent) -> Flow`,
+  event fields `entity, pos, state, distance, cancelled`. The cancel is expressible from the
+  event alone; the disc/tilling lookup is not readable inside it (`LoopContext` at
+  `phase.rs:959-978` has no level access), so it comes from mod-memory state cached by the
+  farmer's own tick (a recorded deviation, no blocked symbol).
+- `moisture_change`: **present** - `hooks[465]` (`MoistureChangeEvent` counterpart),
+  `Hooks::moisture_change(&dyn LevelHost, &mut MoistureChangeEvent) -> Flow`, event fields
+  `dimension, pos, from, to, cancelled`. Cancel is expressible; the 50 mB water spend is not
+  (`LevelHost` at `world/types.rs:1578-1683` is read-only: no block-entity write and no
+  `pos -> BlockEntityRef`; `Host::block_entity` and `BlockEntityRef::merge_data` need
+  `ServerHost`), so it is `blocked(in-event water spend)` and the faithful route is a deferred
+  debit on the farmer's next tick (documented one-tick deferral).
+- `grep -rnE 'moisture_change|farmland_trample' ports/extended_industrialization/src/`: 0 hits
+  (neither hook is used yet, as the coverage row says).
+- Registry at the gate: `main` head 0.1.60, no open `submit/extended_industrialization-*` PR
+  (#3456 merged 2026-12-22T02:11:21Z); package unchanged 545,188 B `d7d9d97f…111f6`,
+  manifest 0.1.60.
+
+No product change: 0.1.60 stays; no hosted run was dispatched (no new bytes, no new in-game
+leg) and the standing hosted run 50956435759 is the unchanged-bytes proof.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/none (no Rust change)
+Visual: headless (evidence-only pin re-gate: no in-game leg ran, no product change - the delivered bytes are unchanged and the standing hosted run 50956435759 is their proof), no frames, no visual claim
+CI: backend=github (standing run 50956435759 on test/github-actions-extended_industrialization is the unchanged-bytes proof; no new dispatch in this evidence-only re-gate, so no fresh ROUTE_DECISION line); single backend: no other backend tried
 
 ## Next slice
 
-**The steam chainsaw and robot auto feeder** — see the `## Next slice`
-section after deviation 42 above (the jar's remaining item family, gated
-the same way: jar inventory from tag `1.16.5-1.21.1`, per-part pin gate
-before coding, one parsed fill/use cycle in game). This tail section is
-kept only as the end-of-file marker; the proposal above governs.
+**The farmers' trample and moisture listener** (deviation 28's remaining half: the tilling toggle
+also turns on upstream's `FarmlandTrampleEvent` cancellation and its `FarmlandLoseMoistureEvent`
+handler that spends 50 mB of water to keep disc farmland from drying). Re-gated at `7ec3f5b`
+(re-gate 3): both hooks are present (`farmland_trample` and `moisture_change`); the trample
+lookup rides a disc cache maintained by the farmer tick, and the moisture spend is a deferred
+debit on that tick (the hooks are read-only - the exact 50 mB cannot be spent inside the event).
+In-game assertion: with a formed farmer, its tilling toggle on and a hydrated disc farmland tile,
+jumping onto the tile leaves it `minecraft:farmland[moisture=7]` (read back with `ctl block`)
+while a control without the toggle turns it to `minecraft:dirt`; then force moisture loss
+(`setblock` the tile to `moisture=0`) and assert the farmer restores it to 7 while its water tank
+falls by exactly 50 mB, with a water-less twin leaving it at 0. `SELFTEST=trample` inverts the
+trample assertion.
+
+## Slice 64 verification (0.1.61, pin `7ec3f5b`)
+
+The farmers' trample and moisture listeners (deviation 28's remaining half; the coverage row is
+new). **Product change**: the two `FarmerComponent` listeners are carried, so the package is
+**0.1.61, 550,526 B sha256
+`e218696ad2d310c1b09db4370b867c4b0e0154de9bb719c6d0fb3c444c8fb1b0`**.
+
+Gate (`topup-0.1.61/gate.md`): licence-gate exit 0 (`MIT status=ported -> dispatchable`),
+dispatch-gate exit 0 (`OURS on main (status=ported): publish an Update, never an Add`); GitHub-mirror
+registry `main` head 0.1.60 with no open `submit/extended_industrialization-*` PR (0.1.61 unused).
+
+TDD red (run **51028041448**, head `bfb6c20c`): fmt `EXIT:0`; unit `EXIT:101` - **293 tests, 289
+passed, exactly the four new DiscCache tests failed**
+(`a_disc_cancels_trample_only_with_tilling_on`,
+`a_moisture_loss_queues_water_only_when_the_disc_can_pay`,
+`a_stale_disc_is_dropped_after_its_ttl`,
+`a_queued_debit_waits_for_water_and_survives_a_refresh`); the e2e job skipped by the
+`needs: ladder` gate.
+
+Proved in game hosted (run **51035274889**, push at `c5432ce3`; an earlier ladder-green run
+51029249388 at `3cdb0cf1` failed its e2e at `FAIL: the restore did not cost exactly 50 mB (water
+3450 -> 3450)` because the drying window had drained the buffer - the harness now refills energy
+before the restore): ladder green (fmt 0, **293 unit tests**, clippy 0 warnings), package built
+twice byte-identical **550,526 B** sha256
+`e218696ad2d310c1b09db4370b867c4b0e0154de9bb719c6d0fb3c444c8fb1b0` (`BUILD_CMP=identical`),
+`CHECK_EXIT=0`, `FITS_EXIT=0`, `SDK_PIN=7ec3f5b46c2…`, `SHOT_GATE=PASS frames=16`; in game
+`trampled tiles: tilling-on minecraft:farmland[moisture=7] / tilling-off minecraft:dirt` (the
+trample differential), after the random-tick drying window A still read
+`minecraft:farmland[moisture=7]` with its water down 4,000 -> 3,350 in whole 50 mB steps while the
+water-less C read `minecraft:dirt`, and a forced `setblock … moisture=0` was restored by A for
+exactly 50 mB (`restore: water 3350 -> 3300`) while C kept 0 water and its `moisture=0` tile; default
+e2e `PASS` + `EXIT:0`.
+
+The inverted leg: the push run 51035274889 has no `selftest_name` input, so its `SELFTEST=1` leg is
+the generic LV-panel inversion (`FAIL: SELFTEST: the LV panel's buffer rose from 2240 to 17920 FE
+in the sun, so the assertion is alive (selftest, must fail)` + `EXIT:1`).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+Visual: screenshots read-open 16 frame(s), sha256 5fb86a9fcd239f563a37dade2dcb28ad492a9d98e2222c82939bdba4420a5b9e,05cd08168225e9fc1a1bbffb0aa5b56b7617c26a2e727d86ac1890afc1e354f5,e6f9160b5ae8de318f2d863130dfb0e35a2efeaa073f51d439d17b86afd0680e,f6809e9cfcc9e81c8341a0089f664d24eb38620d483d0b32b9e0e1a0faa46396,be03631abb59f2aba94b689fbbdb1cd31f9df421097596b7b96f7565eab1321d,e10531bbdafd3c2785685d11413d6d15d6029a014c1a3aa9046223c249ab6146,e65172e57b4372b76acc86db6297cb4f01a1279f3834d2d23e0e7f4499d1d827,ea799721c73396ce0e3fc2632c22b23c5edd6d7fdea387953234e2d0e5bcf071,c1aca60effc74055d4c5d6fe8b2c0488039fea14dd41be850e49c3b67dd32d89,987418175814faeb7e4ce424f7ee90884b7f273e293c2ff3862c1805cd5359ed,6ab31f694e5abb67812819b69a8caf8c7e3d707b722f0de1d4a4c4036e30d0fa,0bfff18abd37a773670b99f8f92c416ae4627dcada54371a05936b42de9a1737,8f4e582dd2e0837037bc7a3afea8a0add0a72262e3fa13075988dd919e16554f,11166588d89989edbfd82b3d201a742e2eeb03c67803565d70bebba41ad50fea,e359e708a70fa13f48c468d9d4b683e78b3c2b58616c5bec736cddfae023e121,4bebea7671c63dc93d584fe7241816e05a4dc8d9599b014743de7e61a047812d, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=51035274889 runner_label=ubuntu-24.04 from the mirrored route-decision.txt; the evidenced run is the push-triggered run of test/github-actions-extended_industrialization on GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+## Next slice
+
+**The farmers' output auto-extract** (the coverage row's remaining `not ported` farmer family beside
+the GUI selection and upgrades: a formed farmer pushes its output slots into an adjacent container
+on its output face, as the extractors and waste collectors already do since slice 53). In-game
+assertion: a formed electric farmer with a full output slot and a chest on its output face empties
+the slot into the chest on its tick (chest slot 0 read back with `ctl`), while a no-neighbour twin
+keeps its product; the port needs a real output face first (the farmers declare none today), so the
+brief must name the saved-face surface and a `farmerout <pos> <face>` harness command, and
+`SELFTEST=farmerout` inverts the push assertion.
+

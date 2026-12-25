@@ -8,22 +8,27 @@
 //! written to the saved compound read back, and the chunk of the info line that names a slot.
 use std::array;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use mod_api::{
-    self, ActiveEffect, ArmorHurtEvent, AttributeModifier, AttributeOperation, BlockClick,
-    BlockDropsEvent, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
-    BlockEntityTickReply, BlockEntityTicksEvent, BlockFace, BlockPart, BlockUpdateFlags,
-    CanPlaceItemEvent, ClientHost, Command, CommandArgumentValue, CommandInvocation,
-    ComponentTypesEvent, Compound, CriterionContext, CriterionTest, CriterionTestError, Direction,
-    ENERGY, EnchantedBlockLootEvent, EnergyHandler, EquipmentSlot, EquipmentSlotGroup, FLUIDS,
-    Flow, FluidIdentity, FluidResource, FluidStack, GetEnchantmentLevelEvent, Hand, Host,
-    HostBlockStates, HostSide, HostTransaction, HurtEnemyEvent, ITEM_FLUIDS, ITEMS, Identifier,
-    Ingredient, InteractionResult, InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent,
-    ItemInteractMobEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost,
-    LevelSide, ModContainer, ModEnergyBuffer, ModFluidTanks, OnBlockPlacedByEvent,
-    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text, TooltipEvent, Transaction,
+    self, ActiveEffect, ArmorHurtEvent, AttachmentCodec, AttachmentError, AttachmentType,
+    AttributeModifier, AttributeOperation, AttributeTooltip, BlockClick, BlockDropsEvent,
+    BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent, BlockEntityTickReply,
+    BlockEntityTicksEvent, BlockFace, BlockPart, BlockUpdateFlags, CanPlaceItemEvent, ClientHost,
+    ClipBlock, ClipFluid, Command, CommandArgumentValue, CommandInvocation, ComponentTypesEvent,
+    Compound, CriterionContext, CriterionTest, CriterionTestError, Direction, ENERGY,
+    EnchantedBlockLootEvent, EnergyHandler, EntityPart, EntityPartState, EntityRef, EntitySpawn,
+    EquipmentSlot, EquipmentSlotGroup, FLUIDS, FarmlandTrampleEvent, Flow, FluidIdentity,
+    FluidResource, FluidStack, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy,
+    GetEnchantmentLevelEvent, Hand, Host, HostBlockStates, HostSide, HostTransaction,
+    HurtEnemyEvent, ITEM_FLUIDS, ITEM_ITEMS, ITEMS, Identifier, Ingredient, InteractionResult,
+    InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey,
+    ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost, LevelRandomHost, LevelSide,
+    LivingIncomingDamageEvent, ModContainer, ModEnergyBuffer, ModFluidTanks, MoistureChangeEvent,
+    MouseScrollingEvent, OnBlockPlacedByEvent, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent,
+    PlayerRef, RandomSource, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, Sentiment, ServerHost, SpawnBody, Tag, Text, TooltipEvent, Transaction,
     UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
 };
 
@@ -36,42 +41,48 @@ use crate::runtime::{
     CHAINER_ID, CHAINER_MAX_TRANSFER_FE, CHEST_ID, CHEST_SLOTS, COMPOSTED_MANURE, Calcification,
     Canning, CanningCandidate, CellInSlot, CellSpec, Chainer, ChainerLinks, ChainerPorts,
     ChainerSaved, ChainerTarget, ChestConfig, ChestMode, ChestSaved, CompostCandidate, Composter,
-    ComposterSaved, ComposterTier, EXTRACTOR_CAPACITY_FE, EXTRACTOR_ID, EXTRACTOR_TANK_MB,
-    Extractor, ExtractorPorts, FE_PER_EU, FEEDER_CAPACITY_FE, FEEDER_EAT_COST_FE, Farmer,
-    FarmerHarvest, FarmerHarvestKind, FarmerPorts, FarmerTier, GLASS_BOTTLE, HONEY, INPUT_SLOTS,
+    ComposterSaved, ComposterTier, DEFAULT_OUTPUT_FACE, DiscCache, EXTRACTOR_CAPACITY_FE,
+    EXTRACTOR_ID, EXTRACTOR_TANK_MB, Extractor, ExtractorPorts, FE_PER_EU, FEEDER_CAPACITY_FE,
+    FEEDER_EAT_COST_FE, Farmer, FarmerDisc, FarmerHarvest, FarmerHarvestKind, FarmerPorts,
+    FarmerTier, FarmerTileCell, FarmerTillCell, FeederSource, GLASS_BOTTLE, HONEY, INPUT_SLOTS,
     INPUT_TANK, ItemSpec, LETHAL_DAMAGE, LETHAL_DAMAGE_INTERVAL, LETHAL_DAMAGE_TYPE_ID,
     LETHAL_KILL_TRIGGER_ID, LETHAL_KILLCRIT_MAX_PENDING_ATTEMPTS, LETHAL_MODULE_TAG_ID,
     LETHAL_PLACER_KEY, LETHAL_RANGE, LETHAL_TESLA_COIL_ID, LethalCoil, MACHINE_ID, MANURE,
-    OUTPUT_TANK, OwnedSpec, PANELS, POTION_CONTENTS, Panel, PanelSpec, PanelTier, Ports,
-    ROBOT_FEEDER_ID, SLOTS, SMELTING_EU, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER,
-    STEEL_CANNING_ID, STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK,
-    STEEL_CANNING_STEAM_CAPACITY_MB, STEEL_CANNING_STEAM_TANK, STEEL_CANNING_TANK_CAPACITIES,
-    STEEL_EXTRACTOR_ID, STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, Saved, Sky, Status,
-    SteamChainsaw, SteamExtractor, SteamExtractorPorts, SteamWasteCollector, SteamWastePorts,
-    SteelCanning, SteelCanningSaved, SuitAbility, Sun, TANK_CAPACITY_MB, TESLA_CALIBRATOR_ID,
-    TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID, TESLA_HATCH_IDS,
-    TESLA_INTERDIMENSIONAL_UPGRADE_ID, TESLA_RECEIVER_ID, TESLA_TOWER_ID, TESLA_TOWER_TIERS,
-    TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID, TeslaPlayerTarget,
-    TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter, ToolKind, ToolMode,
-    ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector, WastePorts, WasteTier,
-    Water, Weather, array_formed_shape, array_recipe_id, batch_formed_shape, batch_recipe_id,
-    beacon_formed_shape, beacon_range, boiler, brewing_candidate_id, bucket_empty_candidate_id,
-    bucket_fill_candidate_id, bucket_fluid_candidate, canned_candidate_id, canned_tin_count,
-    chainer_scan, chest_extractable_slots, chest_face_offset, compost_candidate_amount,
-    compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_harvestable,
-    farmer_plantable, farmer_shape_matches, farmer_tiles, feeder_should_feed,
-    generated_candidate_suffix, hive_pos, lethal_can_hurt, lethal_fake_player,
-    lethal_kill_criterion_matches, lethal_killcrit_pending, lethal_killcrit_pending_parse,
-    lethal_killcrit_state, lethal_module_for, lethal_placer_string, lethal_placer_uuid,
-    lethal_tick_cost_fe, panel, recipe, smelting_candidate_id, steam_break_speed,
-    stripped_candidate, suit_has_energy, suit_of, suit_tick_cost_fe, tesla_check, tesla_coil,
-    tesla_hatch_swap, tesla_hatch_tier, tesla_network_key, tesla_offhand_link,
-    tesla_parse_network_key, tesla_player_charge, tesla_player_check, tesla_receiver_tier,
-    tesla_tower_formed_shape, tesla_tower_source, tesla_tower_tx, tesla_upgrade_accepts,
-    tool_break_speed, tool_default_mode, tool_flatten_result, tool_has_energy, tool_mine_charge,
-    tool_mode_enchantments, tool_mode_next, tool_of, tool_strip_result,
-    transformer_capacity_fe_i32, transformer_neighbour_tier, transformer_tier_from_word,
-    waste_area,
+    OUTPUT_TANK, OwnedSpec, PANELS, POTION_CONTENTS, Panel, PanelConfig, PanelSaved, PanelSpec,
+    PanelTick, PanelTier, PlantingMode, Ports, ROBOT_FEEDER_ID, RedstoneControl, SLOTS,
+    SMELTING_EU, STACK_SIZE, STEAM, STEAM_CHAINSAW_ID, STEAM_FULL_WATER, STEEL_CANNING_ID,
+    STEEL_CANNING_IN_TANK, STEEL_CANNING_OUT_TANK, STEEL_CANNING_STEAM_CAPACITY_MB,
+    STEEL_CANNING_STEAM_TANK, STEEL_CANNING_TANK_CAPACITIES, STEEL_EXTRACTOR_ID,
+    STEEL_EXTRACTOR_TANK_MB, SUIT, SUIT_DAMAGE_FE, SWEEP_ENTITY_ID, SWEEP_HEIGHT, SWEEP_WIDTH,
+    Saved, Sky, Status, SteamChainsaw, SteamExtractor, SteamExtractorPorts, SteamWasteCollector,
+    SteamWastePorts, SteelCanning, SteelCanningSaved, SuitAbility, Sun, TANK_CAPACITY_MB,
+    TESLA_CALIBRATOR_ID, TESLA_COIL_ID, TESLA_COIL_RANGE, TESLA_HANDHELD_RECEIVER_ID,
+    TESLA_HATCH_IDS, TESLA_INTERDIMENSIONAL_UPGRADE_ID, TESLA_RECEIVER_ID, TESLA_TOWER_ID,
+    TESLA_TOWER_TIERS, TIN_CAN_ID, TOOL_COST_FE, TOOL_SWEEP_COST_FE, TOOLS, TRANSFORMER_ID,
+    TeslaPlayerTarget, TeslaPorts, TeslaReceiverState, TeslaRxTarget, TeslaTier, TeslaTransmitter,
+    ToolKind, ToolMode, ToolSpec, TransformerConfig, TransformerSaved, WATER, WasteCollector,
+    WastePorts, WasteTier, Water, Weather, array_formed_shape, array_recipe_id, auto_extract_moved,
+    batch_formed_shape, batch_recipe_id, beacon_formed_shape, beacon_range, boiler,
+    brewing_candidate_id, bucket_empty_candidate_id, bucket_fill_candidate_id,
+    bucket_fluid_candidate, canned_candidate_id, canned_tin_count, chainer_scan,
+    chest_extractable_slots, chest_face_offset, chest_lock_allows, compost_candidate_amount,
+    compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_growing_column,
+    farmer_harvestable, farmer_matched_shape, farmer_plantable, farmer_quadrant_centre,
+    farmer_tile_line, farmer_tile_quadrant, farmer_tiles, farmer_tree_blocks, feeder_first_source,
+    feeder_should_feed, generated_candidate_suffix, hive_pos, infinite_damage_amount,
+    lethal_can_hurt, lethal_fake_player, lethal_kill_criterion_matches, lethal_killcrit_pending,
+    lethal_killcrit_pending_parse, lethal_killcrit_state, lethal_module_for, lethal_placer_string,
+    lethal_placer_uuid, lethal_tick_cost_fe, panel, panel_auto_output, quantum_armor_prevents,
+    recipe, smelting_candidate_id, steam_break_speed, stripped_candidate, suit_has_energy, suit_of,
+    suit_tick_cost_fe, sweep_damage, sweep_damage_type, sweep_direction, sweep_expand_towards,
+    sweep_expired, sweep_segment, sweep_spawn_point, sweep_velocity, sweep_wall_discards,
+    tank_after_push, tesla_check, tesla_coil, tesla_hatch_swap, tesla_hatch_tier,
+    tesla_network_key, tesla_offhand_link, tesla_parse_network_key, tesla_player_charge,
+    tesla_player_check, tesla_receiver_tier, tesla_tower_formed_shape, tesla_tower_source,
+    tesla_tower_tx, tesla_upgrade_accepts, tool_break_speed, tool_default_mode,
+    tool_flatten_result, tool_has_energy, tool_mine_charge, tool_mode_enchantments, tool_mode_next,
+    tool_of, tool_speed_step, tool_strip_result, transformer_capacity_fe_i32,
+    transformer_neighbour_tier, transformer_tier_from_word, waste_area,
 };
 
 /// The block entity type's name. It must not equal the block's path: a type whose id equals its
@@ -116,6 +127,59 @@ const SLOTS_READY: i32 = 1;
 /// Declare the machine: its block entity type with the Part that answers for it, and the three
 /// capabilities the block exposes (its slots, its two tanks and its buffer).
 pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
+    // The quantum attributes (deviation 42, amended slice 42): MI's ids are
+    // its namespace and the registrar refuses foreign declarations, so this
+    // package declares its own equivalents and reads them in
+    // `living_incoming_damage` - the observable behaviour MI's listeners
+    // carry (MIArmorEffects/MI.java), with MI absent from this game.
+    let _ = r.declare_attribute(
+        "quantum_armor",
+        0.0,
+        0.0,
+        4.0,
+        true,
+        Sentiment::Positive,
+        AttributeTooltip::default(),
+    );
+    let _ = r.declare_attribute(
+        "infinite_damage",
+        0.0,
+        0.0,
+        1.0,
+        true,
+        Sentiment::Positive,
+        AttributeTooltip::default(),
+    );
+    let _ = r.modify_entity_attributes(
+        "minecraft:player",
+        vec![
+            (
+                "extended_industrialization:quantum_armor".to_owned(),
+                Some(0.0),
+            ),
+            (
+                "extended_industrialization:infinite_damage".to_owned(),
+                Some(0.0),
+            ),
+        ],
+    );
+    // The travelling saber sweep entity (deviation 42, slice 43): upstream's
+    // `nano_saber_sweep` type (EIEntities.java:17-21: MISC, sized 1.5 x 6/16,
+    // tracking range 4, update interval 10), declared as a general entity type
+    // with its Part state riding the entity holder.
+    let _ = r.declare_general_entity(
+        "nano_saber_sweep",
+        GeneralEntityCategory::Misc,
+        SWEEP_WIDTH,
+        SWEEP_HEIGHT,
+        GeneralSavePolicy::Save,
+        true,
+        4,
+        10,
+        1,
+        &[],
+    );
+    let _ = r.entity_part_with_state(SWEEP_ENTITY_ID, SweepPart);
     // The fluids this package declares in its own namespace (see [`declared_fluids`]):
     // a declared key is what lets a block entity's tank hold it and `fluid_key` resolve it.
     // Honey and distilled water are world fluids (see [`world_bucket_fluids`]): the pin
@@ -396,6 +460,10 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         2,
     ));
     event.commands.push(Command::op(
+        "extended_industrialization chestlock <slot:integer> <pos:block_pos> <item:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
         "extended_industrialization chestout <pos:block_pos> <face:word> <extract:word>",
         2,
     ));
@@ -416,6 +484,58 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         2,
     ));
     event.commands.push(Command::op(
+        "extended_industrialization transformerrs <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization panelout <pos:block_pos> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization panelrs <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization extractorrs <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization extractorout <pos:block_pos> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization wastecollectorrs <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization wastecollectorout <pos:block_pos> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization farmerrs <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization farmerplanting <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization farmerenchant <pos:block_pos> <module:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization farmertill <pos:block_pos> <mode:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization farmerout <pos:block_pos> <face:word>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization killprobe <pos:block_pos>",
+        2,
+    ));
+    event.commands.push(Command::op(
         "extended_industrialization energypush <amount:integer> <pos:block_pos> <face:word>",
         2,
     ));
@@ -429,6 +549,9 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::op(
         "extended_industrialization toolset <what:word> <value:word>",
         2,
+    ));
+    event.commands.push(Command::new(
+        "extended_industrialization speedstep <dir:word>",
     ));
     event
         .commands
@@ -446,6 +569,10 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
     ));
     event.commands.push(Command::op(
         "extended_industrialization steamfuel <item:word> <count:integer>",
+        2,
+    ));
+    event.commands.push(Command::op(
+        "extended_industrialization steamtake <count:integer>",
         2,
     ));
     event
@@ -497,6 +624,10 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
             set_chest_slot(host, event.command);
             Flow::Cancel
         }
+        Some("chestlock") => {
+            set_chest_lock(host, event.command);
+            Flow::Cancel
+        }
         Some("chestout") => {
             set_chest_output(host, event.command);
             Flow::Cancel
@@ -511,6 +642,58 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("itemtake") => {
             take_item(host, event.command);
+            Flow::Cancel
+        }
+        Some("transformerrs") => {
+            set_transformer_redstone(host, event.command);
+            Flow::Cancel
+        }
+        Some("panelout") => {
+            set_panel_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("panelrs") => {
+            set_panel_redstone(host, event.command);
+            Flow::Cancel
+        }
+        Some("extractorrs") => {
+            set_extractor_redstone(host, event.command);
+            Flow::Cancel
+        }
+        Some("extractorout") => {
+            set_extractor_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("wastecollectorrs") => {
+            set_waste_redstone(host, event.command);
+            Flow::Cancel
+        }
+        Some("wastecollectorout") => {
+            set_waste_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("farmerrs") => {
+            set_farmer_redstone(host, event.command);
+            Flow::Cancel
+        }
+        Some("farmerplanting") => {
+            set_farmer_planting(host, event.command);
+            Flow::Cancel
+        }
+        Some("farmerenchant") => {
+            set_farmer_enchant(host, event.command);
+            Flow::Cancel
+        }
+        Some("farmertill") => {
+            set_farmer_tilling(host, event.command);
+            Flow::Cancel
+        }
+        Some("farmerout") => {
+            set_farmer_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("killprobe") => {
+            kill_probe_command(host, event.command);
             Flow::Cancel
         }
         Some("transformer") => {
@@ -533,6 +716,10 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
             tool_set_command(host, event.command);
             Flow::Cancel
         }
+        Some("speedstep") => {
+            speed_step_command(host, event.command);
+            Flow::Cancel
+        }
         Some("suit") => {
             suit_report(host);
             Flow::Cancel
@@ -551,6 +738,10 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("steamfuel") => {
             steam_fuel_command(host, event.command);
+            Flow::Cancel
+        }
+        Some("steamtake") => {
+            steam_take_command(host, event.command);
             Flow::Cancel
         }
         Some("feeder") => {
@@ -785,8 +976,22 @@ impl BlockEntityPart for PanelPart {
             .first()
             .and_then(Option::as_ref)
             .and_then(|stack| cell_in_slot(base, stack));
+        let config = panel_config(&fields.nbt);
+        let signal = level.has_neighbor_signal(base, pos);
         let mut after = before;
-        let tick = after.tick(cell, sun, water, tier, phase);
+        // `if generator.getEnergyEfficiency() > 0 && redstoneControl.doAllowNormalOperation(this)`
+        // gates the whole generator tick (phase and wear included).
+        let tick = if config.allows(signal) {
+            after.tick(cell, sun, water, tier, phase)
+        } else {
+            PanelTick {
+                phase,
+                ..PanelTick::default()
+            }
+        };
+        // `EnergyHelper.autoOutput(this, orientation, tier, extractable)` runs
+        // whatever the redstone control says, as upstream's tick does.
+        after.energy = push_panel_energy(host, level, pos, tier, &config, after.energy);
 
         let mut changed = !slots_ready;
         if after != before {
@@ -902,6 +1107,86 @@ fn write_panel_tank(nbt: &mut Compound, tank: &Tank) {
         Tag::Int(tank.amount.clamp(0, PANEL_TANK_MB)),
     );
     nbt.insert("fluids".into(), Tag::List(vec![Tag::Compound(entry)]));
+}
+
+/// The saved face word a panel's output direction lives under
+/// (`OrientationComponent.outputDirection`).
+const PANEL_OUTPUT_KEY: &str = "pnOut";
+/// The saved redstone mode word (the `RedstoneControlComponent`'s module).
+const PANEL_REDSTONE_KEY: &str = "pnRs";
+
+/// A panel's configuration from its compound: an unwritten face is north
+/// (`OrientationComponent`'s default) and an unwritten mode is no module.
+fn panel_config(nbt: &Compound) -> PanelConfig {
+    let mut saved = PanelSaved::default();
+    if let Some(Tag::String(face)) = nbt.get(&PANEL_OUTPUT_KEY.into()) {
+        saved.output_face = face.to_string_lossy();
+    }
+    if let Some(Tag::String(mode)) = nbt.get(&PANEL_REDSTONE_KEY.into()) {
+        saved.redstone = mode.to_string_lossy();
+    }
+    PanelConfig::from_saved(&saved)
+}
+
+/// Writes a panel's configuration into a compound under its saved keys.
+fn store_panel_config(nbt: &mut Compound, config: &PanelConfig) {
+    let saved = config.saved();
+    nbt.insert(
+        PANEL_OUTPUT_KEY.into(),
+        Tag::String(saved.output_face.as_str().into()),
+    );
+    nbt.insert(
+        PANEL_REDSTONE_KEY.into(),
+        Tag::String(saved.redstone.as_str().into()),
+    );
+}
+
+/// Pushes a panel's buffer into its output neighbour through the energy
+/// capability and answers what is left: upstream's
+/// `EnergyHelper.autoOutput(this, orientation, tier, extractable)` moves at most
+/// what both sides allow (`EnergyStorageUtil.move(..., Long.MAX_VALUE)`), and
+/// only into a neighbour whose cable tier matches the panel's (`canConnect`).
+fn push_panel_energy(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    tier: PanelTier,
+    config: &PanelConfig,
+    energy: i32,
+) -> i32 {
+    if energy <= 0 {
+        return energy;
+    }
+    let Some(face) = face_of(&config.output_face) else {
+        return energy;
+    };
+    let Some(target) = chest_face_offset(pos, &config.output_face) else {
+        return energy;
+    };
+    // The read borrow ends with the neighbour's id, before the capability
+    // insert below borrows the host mutably.
+    {
+        let base: &dyn Host = host;
+        let Some(neighbour) = block_id_at(base, level, target) else {
+            return energy;
+        };
+        if transformer_neighbour_tier(&neighbour) != Some(tier.cable_tier()) {
+            return energy;
+        }
+    }
+    let Some(battery) = level.capability(host, &ENERGY, target, Some(face.opposite())) else {
+        return energy;
+    };
+    let room = battery.capacity(host).saturating_sub(battery.amount(host));
+    let ask = panel_auto_output(energy, i32::try_from(room).unwrap_or(i32::MAX));
+    if ask <= 0 {
+        return energy;
+    }
+    let want = u32::try_from(ask).unwrap_or(0);
+    let got = host
+        .transaction(|host, tx| Ok::<u32, ()>(battery.insert(host, tx, want)))
+        .unwrap_or(0);
+    energy - i32::try_from(got).unwrap_or(i32::MAX)
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,6 +1506,27 @@ fn boiler_line(
 const EXTRACTOR_ENTITY_TYPE: &str = "electric_honey_extractor_block_entity";
 /// The extractor block's path (`electric_honey_extractor`).
 const EXTRACTOR_PATH: &str = "electric_honey_extractor";
+/// The saved redstone mode word (the `RedstoneControlComponent`'s module stack).
+const EXTRACTOR_REDSTONE_KEY: &str = "exRs";
+
+/// An extractor's redstone module from its compound: an unwritten or unknown
+/// word is no module (`RedstoneControlComponent`'s empty stack).
+fn extractor_redstone(nbt: &Compound) -> RedstoneControl {
+    match nbt.get(&EXTRACTOR_REDSTONE_KEY.into()) {
+        Some(Tag::String(word)) => {
+            RedstoneControl::from_word(&word.to_string_lossy()).unwrap_or_default()
+        }
+        _ => RedstoneControl::Ignore,
+    }
+}
+
+/// Writes an extractor's redstone module into a compound under its saved key.
+fn store_extractor_redstone(nbt: &mut Compound, redstone: RedstoneControl) {
+    nbt.insert(
+        EXTRACTOR_REDSTONE_KEY.into(),
+        Tag::String(redstone.word().into()),
+    );
+}
 
 /// One electric honey extractor (`EIMachines.java`'s `electric_honey_extractor` builder): a block
 /// entity type of its own, one locked honey output tank of 32 buckets and the LV insert-only
@@ -1316,6 +1622,120 @@ fn hive_at(
     (facing, level_at)
 }
 
+/// The saved output face word: `OrientationComponent.outputDirection`, the one neighbour a
+/// machine's auto-extract pushes into (`exOut` on both extractors).
+const EXTRACTOR_OUTPUT_KEY: &str = "exOut";
+
+/// A machine's output face from its compound: an unwritten or unknown word reads as
+/// [`DEFAULT_OUTPUT_FACE`] (`OrientationComponent`'s north).
+fn output_face(nbt: &Compound, key: &str) -> String {
+    match nbt.get(&key.into()) {
+        Some(Tag::String(word)) => {
+            let word = word.to_string_lossy();
+            match face_of(&word) {
+                Some(_) => word,
+                None => DEFAULT_OUTPUT_FACE.to_owned(),
+            }
+        }
+        _ => DEFAULT_OUTPUT_FACE.to_owned(),
+    }
+}
+
+/// Writes a machine's output face into a compound under its saved key.
+fn store_output_face(nbt: &mut Compound, key: &str, face: &str) {
+    nbt.insert(key.into(), Tag::String(face.into()));
+}
+
+/// Pushes a machine's output tank into the fluid handler of the neighbour on `face`, as
+/// `MIInventory.autoExtractFluids` does every tick: the handler is reached through the face
+/// pointing back at the machine (`direction.getOpposite()`) and takes what it accepts
+/// (`TransferHelper.tryFluidTransfer(target, source, Integer.MAX_VALUE, true)`), and the tank
+/// keeps the rest. No neighbour, no handler or a full neighbour leaves the tank as it was.
+fn push_tank_into_neighbour(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    face: &str,
+    tank: &mut Tank,
+) {
+    let amount = tank.amount.max(0);
+    let Some(fluid) = tank.fluid.clone() else {
+        return;
+    };
+    if amount == 0 {
+        return;
+    }
+    let (Some(direction), Some(target)) = (face_of(face), chest_face_offset(pos, face)) else {
+        return;
+    };
+    let Some(key) = host.fluid_key(&fluid) else {
+        return;
+    };
+    let Some(handler) = level.capability(host, &FLUIDS, target, Some(direction.opposite())) else {
+        return;
+    };
+    let resource = FluidResource::of(&FluidStack::new(key, 1));
+    let want = u32::try_from(amount).unwrap_or(0);
+    let accepted = host
+        .transaction(|host, tx| Ok::<u32, ()>(handler.insert_any(host, tx, &resource, want)))
+        .unwrap_or(0);
+    let moved = auto_extract_moved(amount, i32::try_from(accepted).unwrap_or(i32::MAX));
+    let (kept, left) = tank_after_push(tank.fluid.as_deref(), amount, moved);
+    tank.fluid = kept;
+    tank.amount = left;
+}
+
+/// Pushes a machine's item outputs into the item handler of the neighbour on `face`, as
+/// `MIInventory.autoExtractItems` does every tick: the handler is reached through the face
+/// pointing back at the machine (`direction.getOpposite()`) and takes what it accepts
+/// (`TransferHelper.moveAll`), each stack keeping the rest. Answers how many items moved.
+fn push_items_into_neighbour(
+    host: &mut dyn ServerHost,
+    level: mod_api::LevelRef,
+    pos: [i32; 3],
+    face: &str,
+    items: &mut [Option<ItemStack>],
+) -> u32 {
+    let Some(side) = face_of(face).map(Direction::opposite) else {
+        return 0;
+    };
+    let Some(target) = chest_face_offset(pos, face) else {
+        return 0;
+    };
+    let Some(handler) = level.capability(host, &ITEMS, target, Some(side)) else {
+        return 0;
+    };
+    if handler.size(host) == 0 {
+        return 0;
+    }
+    let occupied: Vec<bool> = items.iter().map(Option::is_some).collect();
+    let mut moved = 0u32;
+    for index in crate::runtime::farmer_extractable_slots(&occupied) {
+        let Some(stack) = items[index].clone() else {
+            continue;
+        };
+        let resource = ItemResource::of(&stack);
+        let want = stack.count();
+        let got = host
+            .transaction(|host, tx| Ok::<u32, ()>(handler.insert_any(host, tx, &resource, want)))
+            .unwrap_or(0);
+        if got == 0 {
+            continue;
+        }
+        match crate::runtime::stack_after_push(want, got) {
+            Some(left) => {
+                let mut kept = stack;
+                if kept.set_count(left).is_ok() {
+                    items[index] = Some(kept);
+                }
+            }
+            None => items[index] = None,
+        }
+        moved = moved.saturating_add(got);
+    }
+    moved
+}
+
 /// An electric honey extractor's block-entity Part: upstream's `FluidHarvestingMachineBlockEntity`
 /// tick with `HoneyExtractorBehavior.ELECTRIC`.
 struct ExtractorPart;
@@ -1349,25 +1769,31 @@ impl BlockEntityPart for ExtractorPart {
             *event.reply = BlockEntityTickReply::Unchanged;
             return;
         };
-        let before = Extractor::from_saved(
+        let mut before = Extractor::from_saved(
             be_int(&fields.nbt, "energy"),
             be_int(&fields.nbt, "pumpingTicks"),
         );
+        before.redstone = extractor_redstone(&fields.nbt);
         let before_tank = read_panel_tank(&fields.nbt);
         let facing = level.block_property(base, pos, "facing");
         let (_, hive_level) = hive_at(base, level, pos);
         let hive = facing.as_deref().and_then(|facing| hive_pos(pos, facing));
+        // `RedstoneControlComponent.doAllowNormalOperation(this)` wraps the whole tick.
+        let signal = level.has_neighbor_signal(base, pos);
         let mut after = before;
         let mut view = ExtractorView {
             tank: before_tank.clone(),
             hive_level,
             harvested_level: None,
         };
-        let _tick = after.tick(&mut view);
+        let _tick = after.tick(&mut view, signal);
         if let (Some(hive), Some(new_level)) = (hive, view.harvested_level) {
             // `operate()`'s `setBlock(hive, HONEY_LEVEL, level - 1)`; the block entity stays.
             host.set_block_property(hive, "honey_level", &new_level.to_string());
         }
+        // `autoExtractFluids` runs beside the harvesting tick, outside its redstone gate.
+        let output = output_face(&fields.nbt, EXTRACTOR_OUTPUT_KEY);
+        push_tank_into_neighbour(host, level, pos, &output, &mut view.tank);
         if after != before || view.tank != before_tank {
             set_be_int(&mut fields.nbt, "energy", after.energy);
             set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
@@ -1395,14 +1821,18 @@ fn extractor_at(
 }
 
 /// An extractor's info line: its honey, its buffer, the pumping ticks banked, the hive in
-/// front and its level, and its facing.
+/// front and its level, its facing, and its redstone module against the live signal.
 fn extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<String> {
     let nbt = entity.data(host)?;
     let tank = read_panel_tank(&nbt);
-    let extractor = Extractor::from_saved(be_int(&nbt, "energy"), be_int(&nbt, "pumpingTicks"));
+    let energy = be_int(&nbt, "energy");
+    let pumping = be_int(&nbt, "pumpingTicks");
+    let mut extractor = Extractor::from_saved(energy, pumping);
+    extractor.redstone = extractor_redstone(&nbt);
     let level = entity.level(host);
     let (facing, hive_level) =
         level.map_or_else(|| (None, None), |level| hive_at(host, level, pos));
+    let signal = level.is_some_and(|level| level.has_neighbor_signal(host, pos));
     let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
     let honey_mb = match tank.fluid.as_deref() {
         Some(HONEY) => tank.amount,
@@ -1414,7 +1844,7 @@ fn extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Opt
         None => "none".to_owned(),
     };
     Some(format!(
-        "{EXTRACTOR_ID} at {},{},{}: honey {}/{} mB of {HONEY}, {}/{} FE ({} EU), pumping {}/100, hive {hive}, facing {}, active {}, t={now}",
+        "{EXTRACTOR_ID} at {},{},{}: honey {}/{} mB of {HONEY}, {}/{} FE ({} EU), pumping {}/100, hive {hive}, facing {}, output {}, redstone {} signal {} allowed {}, active {}, t={now}",
         pos[0],
         pos[1],
         pos[2],
@@ -1425,6 +1855,10 @@ fn extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Opt
         status.eu,
         status.pumping_ticks,
         facing.as_deref().unwrap_or("unknown"),
+        output_face(&nbt, EXTRACTOR_OUTPUT_KEY),
+        extractor.redstone.word(),
+        if signal { "high" } else { "low" },
+        yes_no(extractor.redstone.allows(signal)),
         yes_no(status.active),
     ))
 }
@@ -1574,6 +2008,9 @@ impl BlockEntityPart for SteelExtractorPart {
             // `operate()`'s `setBlock(hive, HONEY_LEVEL, level - 1)`; the block entity stays.
             host.set_block_property(hive, "honey_level", &new_level.to_string());
         }
+        // `autoExtractFluids` runs beside the harvesting tick: the honey output tank pushes.
+        let output = output_face(&fields.nbt, EXTRACTOR_OUTPUT_KEY);
+        push_tank_into_neighbour(host, level, pos, &output, &mut view.tanks[OUTPUT_TANK]);
         if after != before || view.tanks != before_tanks {
             set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
             write_tanks_capped(&mut fields.nbt, &view.tanks, STEEL_EXTRACTOR_TANK_MB);
@@ -1597,6 +2034,16 @@ fn steel_extractor_at(
         return None;
     }
     host.block_entity(level, pos)
+}
+
+/// The extractor at `pos` of either kind, for the commands both share (the output face): the
+/// electric one first, then the steel twin.
+fn any_extractor_at(
+    host: &dyn Host,
+    command: &CommandInvocation,
+    pos: [i32; 3],
+) -> Option<BlockEntityRef> {
+    extractor_at(host, command, pos).or_else(|| steel_extractor_at(host, command, pos))
 }
 
 /// A steel extractor's info line: its steam and honey, the pumping ticks banked, the hive in
@@ -1623,7 +2070,7 @@ fn steel_extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) 
         None => "none".to_owned(),
     };
     Some(format!(
-        "{STEEL_EXTRACTOR_ID} at {},{},{}: steam {}/{} mB of {STEAM}, honey {}/{} mB of {HONEY}, pumping {}/100, hive {hive}, facing {}, active {}, t={now}",
+        "{STEEL_EXTRACTOR_ID} at {},{},{}: steam {}/{} mB of {STEAM}, honey {}/{} mB of {HONEY}, pumping {}/100, hive {hive}, facing {}, output {}, active {}, t={now}",
         pos[0],
         pos[1],
         pos[2],
@@ -1633,6 +2080,7 @@ fn steel_extractor_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) 
         STEEL_EXTRACTOR_TANK_MB,
         status.pumping_ticks,
         facing.as_deref().unwrap_or("unknown"),
+        output_face(&nbt, EXTRACTOR_OUTPUT_KEY),
         yes_no(status.active),
     ))
 }
@@ -2159,27 +2607,42 @@ impl Ports for RecipeView<'_> {
                     .and_then(|tank| tank.fluid.as_deref().map(|fluid| (fluid, tank.amount)));
                 resolve_canning(self.host, self.items, self.input_slots, in_fluid)
             }
+            // The array runs its placed canning machine's generated row from the
+            // same input reads (deviation 46's canning half).
+            ViewFamily::Array(Some(ArrayFamily::Canning)) => {
+                let in_fluid = self
+                    .tanks
+                    .get(INPUT_TANK)
+                    .and_then(|tank| tank.fluid.as_deref().map(|fluid| (fluid, tank.amount)));
+                resolve_canning(self.host, self.items, self.input_slots, in_fluid)
+            }
             _ => None,
         }
     }
 
     fn generated_canning_by_id(&self, id: &str) -> Option<CanningCandidate> {
         match self.family {
-            ViewFamily::SteelCanning => canning_candidate_by_id(self.host, id),
+            ViewFamily::SteelCanning | ViewFamily::Array(Some(ArrayFamily::Canning)) => {
+                canning_candidate_by_id(self.host, id)
+            }
             _ => None,
         }
     }
 
     fn generated_compost(&self) -> Option<CompostCandidate> {
         match self.family {
-            ViewFamily::Composter(_) => resolve_compost(self.host, self.items, self.input_slots),
+            ViewFamily::Composter(_) | ViewFamily::Array(Some(ArrayFamily::Composter)) => {
+                resolve_compost(self.host, self.items, self.input_slots)
+            }
             _ => None,
         }
     }
 
     fn generated_compost_by_id(&self, id: &str) -> Option<CompostCandidate> {
         match self.family {
-            ViewFamily::Composter(_) => compost_candidate_by_id(self.host, id),
+            ViewFamily::Composter(_) | ViewFamily::Array(Some(ArrayFamily::Composter)) => {
+                compost_candidate_by_id(self.host, id)
+            }
             _ => None,
         }
     }
@@ -2233,9 +2696,8 @@ fn widen_for_named(host: &dyn Host, stack: &mut ItemStack, item: &str) {
 
 /// Which recipe machine a [`RecipeView`] serves, for resolving its generated rows from
 /// the game's data at run time (the mojangtables gate). The processing array carries
-/// the family standing in its machine slot, so its placed brewery resolves the
-/// generated brewery row (deviation 46); its other families' generated rows stay
-/// deferred in the array.
+/// the family standing in its machine slot, so its placed brewery, canning machine and
+/// composter resolve their generated rows (deviation 46).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewFamily {
     SteelCanning,
@@ -3092,6 +3554,30 @@ pub(crate) fn waste_battery() -> ModEnergyBuffer {
     }
 }
 
+/// The saved redstone mode word (the electric twin's `RedstoneControlComponent` stack).
+const WASTE_REDSTONE_KEY: &str = "wsRs";
+/// The saved output face word (the collectors' `OrientationComponent.outputDirection`).
+const WASTE_OUTPUT_KEY: &str = "wsOut";
+
+/// An electric waste collector's redstone module from its compound: an unwritten or
+/// unknown word is no module (`RedstoneControlComponent`'s empty stack).
+fn waste_redstone(nbt: &Compound) -> RedstoneControl {
+    match nbt.get(&WASTE_REDSTONE_KEY.into()) {
+        Some(Tag::String(word)) => {
+            RedstoneControl::from_word(&word.to_string_lossy()).unwrap_or_default()
+        }
+        _ => RedstoneControl::Ignore,
+    }
+}
+
+/// Writes an electric waste collector's redstone module into a compound under its saved key.
+fn store_waste_redstone(nbt: &mut Compound, redstone: RedstoneControl) {
+    nbt.insert(
+        WASTE_REDSTONE_KEY.into(),
+        Tag::String(redstone.word().into()),
+    );
+}
+
 /// The animals over a collector — `countAnimalsInArea`'s `Animal` entities in [`waste_area`]:
 /// the level's entities in the box whose type is an `Animal` (`instanceof Animal`, the
 /// pin's `entity_type_is_animal`), counted whole; the runtime caps the count at one.
@@ -3233,31 +3719,39 @@ impl BlockEntityPart for WastePart {
             tanks: before_tanks.clone(),
             animals_found,
         };
+        let mut changed = false;
         if tier.is_steam() {
             let before = SteamWasteCollector::from_saved(tier, be_int(&fields.nbt, "pumpingTicks"));
             let mut after = before;
             let _tick = after.tick(&mut view);
-            if after != before || view.tanks != before_tanks {
+            if after != before {
                 set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
-                write_tanks_n(&mut fields.nbt, &view.tanks, tier.tank_capacities());
-            } else {
-                *event.reply = BlockEntityTickReply::Unchanged;
+                changed = true;
             }
         } else {
-            let before = WasteCollector::from_saved(
+            let mut before = WasteCollector::from_saved(
                 be_int(&fields.nbt, "energy"),
                 be_int(&fields.nbt, "pumpingTicks"),
             );
+            before.redstone = waste_redstone(&fields.nbt);
             let mut after = before;
             let ports: &mut dyn WastePorts = &mut view;
-            let _tick = after.tick(ports);
-            if after != before || view.tanks != before_tanks {
+            // `RedstoneControlComponent.doAllowNormalOperation(this)` wraps the whole tick.
+            let signal = level.has_neighbor_signal(base, pos);
+            let _tick = after.tick(ports, signal);
+            if after != before {
                 set_be_int(&mut fields.nbt, "energy", after.energy);
                 set_be_int(&mut fields.nbt, "pumpingTicks", after.pumping_ticks);
-                write_tanks_n(&mut fields.nbt, &view.tanks, tier.tank_capacities());
-            } else {
-                *event.reply = BlockEntityTickReply::Unchanged;
+                changed = true;
             }
+        }
+        // `autoExtractFluids` runs beside the harvesting tick, outside its redstone gate.
+        let output = output_face(&fields.nbt, WASTE_OUTPUT_KEY);
+        push_tank_into_neighbour(host, level, pos, &output, &mut view.tanks[tier.out_tank()]);
+        if changed || view.tanks != before_tanks {
+            write_tanks_n(&mut fields.nbt, &view.tanks, tier.tank_capacities());
+        } else {
+            *event.reply = BlockEntityTickReply::Unchanged;
         }
     }
 }
@@ -3306,7 +3800,7 @@ fn waste_line(
             animals_found,
         );
         Some(format!(
-            "{} at {},{},{}: steam {}/{} mB of {STEAM}, manure {}/{} mB of {MANURE}, pumping {}/{}, animals {}, active {}, t={now}",
+            "{} at {},{},{}: steam {}/{} mB of {STEAM}, manure {}/{} mB of {MANURE}, pumping {}/{}, animals {}, output {}, active {}, t={now}",
             tier.id(),
             pos[0],
             pos[1],
@@ -3318,14 +3812,17 @@ fn waste_line(
             status.pumping_ticks,
             status.pumping_total,
             status.animals_found,
+            output_face(&nbt, WASTE_OUTPUT_KEY),
             yes_no(status.active),
         ))
     } else {
-        let status =
-            WasteCollector::from_saved(be_int(&nbt, "energy"), be_int(&nbt, "pumpingTicks"))
-                .status(manure_mb, animals_found);
+        let mut collector =
+            WasteCollector::from_saved(be_int(&nbt, "energy"), be_int(&nbt, "pumpingTicks"));
+        collector.redstone = waste_redstone(&nbt);
+        let status = collector.status(manure_mb, animals_found);
+        let signal = level.is_some_and(|level| level.has_neighbor_signal(host, pos));
         Some(format!(
-            "{} at {},{},{}: manure {}/{} mB of {MANURE}, {}/{} FE ({} EU), pumping {}/{}, animals {}, active {}, t={now}",
+            "{} at {},{},{}: manure {}/{} mB of {MANURE}, {}/{} FE ({} EU), pumping {}/{}, animals {}, output {}, redstone {} signal {} allowed {}, active {}, t={now}",
             tier.id(),
             pos[0],
             pos[1],
@@ -3338,6 +3835,10 @@ fn waste_line(
             status.pumping_ticks,
             status.pumping_total,
             status.animals_found,
+            output_face(&nbt, WASTE_OUTPUT_KEY),
+            collector.redstone.word(),
+            if signal { "high" } else { "low" },
+            yes_no(collector.redstone.allows(signal)),
             yes_no(status.active),
         ))
     }
@@ -3368,9 +3869,9 @@ fn declare_farmer(r: &mut dyn Registrar, tier: FarmerTier) {
     }
 }
 
-/// A farmer tier's tanks: every tank is an input (steam and water in; nothing is drawn out
-/// of a farmer's tanks), reached from every face, as `MachineInventoryComponent` orders its
-/// fluid inputs.
+/// A farmer tier's tanks: every tank is an input (steam and water in on steam; water and a
+/// fertilizer on electric; nothing is drawn out of a farmer's tanks), reached from every
+/// face, as `MachineInventoryComponent` orders its fluid inputs.
 pub(crate) fn farmer_tanks(tier: FarmerTier) -> ModFluidTanks {
     let mut tanks = ModFluidTanks::default();
     tanks.tanks = tier.tank_capacities().to_vec();
@@ -3395,6 +3896,82 @@ fn farmer_dirt(host: &dyn Host, block_id: &str) -> bool {
     host.block_key(block_id)
         .and_then(|key| host.block_in_tag(key, FARMER_DIRT_TAG))
         .unwrap_or(false)
+}
+
+/// The saved redstone mode word (the electric farmer's `RedstoneControlComponent` stack).
+const FARMER_REDSTONE_KEY: &str = "fmRs";
+/// The saved output face word (`OrientationComponent.outputDirection`), the one neighbour
+/// the item auto-extract pushes into.
+const FARMER_OUTPUT_KEY: &str = "fmOut";
+/// The saved planting mode name (upstream's own `planting_mode` NBT key).
+const FARMER_PLANTING_KEY: &str = "planting_mode";
+/// The saved enchantment module id (upstream's `enchantment_module_stack`).
+const FARMER_MODULE_KEY: &str = "enchantment_module";
+/// The saved fertilizer charge (`FertilizingFarmerTask.writeNbt`).
+const FARMER_FERTILIZER_TICKS_KEY: &str = "fertilizer_ticks";
+/// The saved fertilizer tick rate (`FertilizingFarmerTask.writeNbt`).
+const FARMER_FERTILIZER_RATE_KEY: &str = "fertilizer_tick_rate";
+
+/// An electric farmer's enchantment module from its compound: an unwritten or
+/// unregistered id is no module.
+fn farmer_module(nbt: &Compound) -> Option<crate::runtime::FarmerModule> {
+    crate::runtime::farmer_module_for(&be_str(nbt, FARMER_MODULE_KEY)?)
+}
+
+/// An electric farmer's redstone module from its compound: an unwritten or unknown word is
+/// no module (`RedstoneControlComponent`'s empty stack).
+fn farmer_redstone(nbt: &Compound) -> RedstoneControl {
+    match nbt.get(&FARMER_REDSTONE_KEY.into()) {
+        Some(Tag::String(word)) => {
+            RedstoneControl::from_word(&word.to_string_lossy()).unwrap_or_default()
+        }
+        _ => RedstoneControl::Ignore,
+    }
+}
+
+/// Writes an electric farmer's redstone module into a compound under its saved key.
+fn store_farmer_redstone(nbt: &mut Compound, redstone: RedstoneControl) {
+    nbt.insert(
+        FARMER_REDSTONE_KEY.into(),
+        Tag::String(redstone.word().into()),
+    );
+}
+
+/// A farmer's planting mode from its compound: upstream saves the mode's name and
+/// falls back to the tier's default for an unwritten or unknown one
+/// (`FarmerComponent.readNbt`).
+fn farmer_planting(nbt: &Compound, tier: FarmerTier) -> PlantingMode {
+    be_str(nbt, FARMER_PLANTING_KEY)
+        .and_then(|word| PlantingMode::from_word(&word))
+        .unwrap_or_else(|| tier.default_planting_mode())
+}
+
+/// Writes a farmer's planting mode into a compound under its saved key.
+fn store_farmer_planting(nbt: &mut Compound, planting: PlantingMode) {
+    nbt.insert(
+        FARMER_PLANTING_KEY.into(),
+        Tag::String(planting.word().into()),
+    );
+}
+
+/// The saved tilling toggle (upstream's own `tilling` NBT key, off by default).
+const FARMER_TILLING_KEY: &str = "tilling";
+
+/// A farmer's tilling toggle from its compound: an unwritten or zero byte is off
+/// (`FarmerComponent.readNbt`).
+fn farmer_tilling(nbt: &Compound) -> bool {
+    matches!(
+        nbt.get(&FARMER_TILLING_KEY.into()),
+        Some(Tag::Byte(byte)) if *byte != 0
+    )
+}
+
+/// Writes a farmer's tilling toggle into a compound under its saved key.
+fn store_farmer_tilling(nbt: &mut Compound, tilling: bool) {
+    nbt.insert(
+        FARMER_TILLING_KEY.into(),
+        Tag::Byte(if tilling { 1 } else { 0 }),
+    );
 }
 
 /// The block a tool strips `block` into, from the world's runtime answers: the
@@ -3422,19 +3999,19 @@ fn flatten_result_at(host: &dyn Host, block: &str) -> Option<String> {
     tool_flatten_result(block, flatten_tagged, path_exists)
 }
 
-/// Whether a farmer of `tier` at `pos` facing `facing` currently matches its smallest
-/// shape (`FarmerShapeMatcher`'s rematch, read fresh every tick: the runtime rule the
-/// brief names, in place of MI's chunk listeners).
+/// The registered farmer shape index that matches at `pos` facing `facing`, if any
+/// (`FarmerShapeMatcher`'s rematch, read fresh every tick: the runtime rule the brief names,
+/// in place of MI's chunk listeners). Upstream's GUI picks the index; with no GUI the built
+/// tower decides, as the processing array reads its active shape (deviation 33).
 fn farmer_formed(
     host: &dyn Host,
     level: mod_api::LevelRef,
     tier: FarmerTier,
     facing: &str,
     pos: [i32; 3],
-) -> bool {
-    farmer_shape_matches(
+) -> Option<usize> {
+    farmer_matched_shape(
         tier,
-        tier.shape_index(),
         facing,
         pos,
         &|at| block_id_at(host, level, at),
@@ -3442,15 +4019,100 @@ fn farmer_formed(
     )
 }
 
+/// The farmer disc cache: what the trample and moisture listeners know about each farmer's
+/// disc between its ticks. The pin gives the trample event no level at all and the moisture
+/// event a read-only one (no block-entity write), so the farmer's own tick publishes the disc
+/// and pays what the listeners queue.
+static FARMER_DISCS: Mutex<DiscCache> = Mutex::new(DiscCache::new());
+
+/// How long a cached disc is trusted without a refresh from its farmer's tick: a farmer that
+/// stops ticking (broken, unloaded) must stop protecting its old tiles.
+const FARMER_DISC_TTL_MS: u64 = 2_000;
+
+/// The process start, for the disc cache's monotonic clock.
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// Milliseconds since the process started (the disc cache's `seen_ms`).
+fn now_ms() -> u64 {
+    let start = PROCESS_START.get_or_init(Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The farmer disc cache, locked. The listeners and the ticks all run on the server thread;
+/// a poison from an unrelated panic changes nothing here, so the guard is recovered.
+fn farmer_discs() -> MutexGuard<'static, DiscCache> {
+    FARMER_DISCS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Water in the tank at `index` of `tanks`, 0 when it holds another fluid.
+fn tank_water(tanks: &[Tank], index: usize) -> i32 {
+    match tanks.get(index) {
+        Some(tank) if tank.fluid.as_deref() == Some(WATER) => tank.amount.max(0),
+        _ => 0,
+    }
+}
+
+/// Takes up to `amount` of water out of the tank at `index`, answering how much it took.
+fn take_tank_water(tanks: &mut [Tank], index: usize, amount: i32) -> i32 {
+    let Some(tank) = tanks.get_mut(index) else {
+        return 0;
+    };
+    if tank.fluid.as_deref() != Some(WATER) {
+        return 0;
+    }
+    let taken = amount.max(0).min(tank.amount);
+    tank.amount -= taken;
+    if tank.amount == 0 {
+        tank.fluid = None;
+    }
+    taken
+}
+
+/// `farmland_trample`: a tilling farmer keeps its disc farmland from trampling
+/// (`FarmerComponent`'s listener, read from the disc cache the farmer tick publishes - the
+/// event is given no level).
+pub(crate) fn trample_guard(event: &mut FarmlandTrampleEvent) -> Flow {
+    let mut discs = farmer_discs();
+    discs.prune(now_ms(), FARMER_DISC_TTL_MS);
+    if discs.cancels_trample(event.pos) {
+        Flow::Cancel
+    } else {
+        Flow::Continue
+    }
+}
+
+/// `moisture_change`: a tilling farmer keeps its disc farmland from drying while its water
+/// input can pay 50 mB; the cost is queued and the farmer's next tick pays it (the event's
+/// host is read-only).
+pub(crate) fn moisture_guard(event: &mut MoistureChangeEvent) -> Flow {
+    let dimension = event.dimension.key().id();
+    let pos = [event.pos.x, event.pos.y, event.pos.z];
+    let mut discs = farmer_discs();
+    discs.prune(now_ms(), FARMER_DISC_TTL_MS);
+    if discs.cancels_moisture_loss(dimension, pos, event.from, event.to) {
+        Flow::Cancel
+    } else {
+        Flow::Continue
+    }
+}
+
 /// A farmer's world as its tick sees it: whether the shape holds, the tiles it works, its
-/// tanks and slots, and the level it breaks and plants in.
+/// tanks and slots, its enchantment module, and the level it breaks and plants in.
 struct FarmerView<'a> {
     host: &'a mut dyn ServerHost,
     level: mod_api::LevelRef,
     tier: FarmerTier,
     formed: bool,
+    /// The matched shape index (the disc and line geometry belong to it).
+    shape: usize,
     tiles: Vec<[i32; 3]>,
+    /// The quadrant origin: the block behind the controller, `(x, z)`
+    /// (`FarmerBlockMap.fromOffsets`'s `centerPos`).
+    centre: [i32; 2],
     tanks: Vec<Tank>,
+    module: Option<crate::runtime::FarmerModule>,
     items: &'a mut Vec<Option<ItemStack>>,
 }
 
@@ -3463,12 +4125,43 @@ impl FarmerView<'_> {
         block_id_at(self.base(), self.level, pos)
     }
 
+    /// Whether `block_id` is in the merged world tag `tag`, read fresh (`Host::block_in_tag`).
+    fn in_tag(&self, block_id: &str, tag: &str) -> bool {
+        let base = self.base();
+        base.block_key(block_id)
+            .and_then(|key| base.block_in_tag(key, tag))
+            .unwrap_or(false)
+    }
+
+    /// The harvest tool the enchantment module enchants
+    /// (`HarvestingContext.enchantedItem`): a diamond axe carrying the module's
+    /// enchantments at its level, or none without a module.
+    fn harvest_tool(&self) -> Option<ItemStack> {
+        let module = self.module?;
+        let base = self.base();
+        let axe = ItemStack::of(item_key(base, "minecraft:diamond_axe")?);
+        let resource = ItemResource::of(&axe);
+        let mut levels = Compound::new();
+        for &enchantment in module.enchantments {
+            levels.insert(
+                enchantment.into(),
+                Tag::Int(i32::try_from(module.level).unwrap_or(i32::MAX)),
+            );
+        }
+        let component = mod_api::ComponentId::new("minecraft:enchantments")?;
+        let enchanted = resource
+            .with_component(base, &component, Tag::Compound(levels))
+            .ok()?;
+        Some(enchanted.as_stack().clone())
+    }
+
     /// The drops `pos` rolls: one loot roll of its block (`getDrops`), handed back without
     /// breaking it. A refused roll harvests nothing.
     fn drops_at(&mut self, pos: [i32; 3]) -> Option<Vec<(String, u32)>> {
+        let tool = self.harvest_tool();
         let stacks = self
             .level
-            .block_drops(&mut *self.host, pos, None, None)
+            .block_drops(&mut *self.host, pos, tool.as_ref(), None)
             .ok()??;
         Some(
             stacks
@@ -3514,10 +4207,12 @@ impl FarmerPorts for FarmerView<'_> {
                 .level
                 .block_property(self.base(), crop_pos, "age")
                 .and_then(|text| text.parse::<i32>().ok());
-            let Some(kind) = farmer_harvestable(&block_id, age) else {
+            let is_sapling = self.in_tag(&block_id, "minecraft:saplings");
+            let is_log = self.in_tag(&block_id, "minecraft:logs");
+            let Some(kind) = farmer_harvestable(&block_id, age, is_sapling, is_log) else {
                 continue;
             };
-            match kind {
+            let blocks = match kind {
                 FarmerHarvestKind::Tall { max_height } => {
                     let mut blocks = Vec::new();
                     for dy in 0..=max_height {
@@ -3531,34 +4226,62 @@ impl FarmerPorts for FarmerView<'_> {
                     if blocks.len() <= 1 {
                         continue;
                     }
-                    let mut drops = Vec::new();
-                    for pos in &blocks {
-                        drops.extend(self.drops_at(*pos)?);
-                    }
-                    if drops.is_empty() {
+                    blocks
+                }
+                FarmerHarvestKind::Bush => vec![crop_pos],
+                FarmerHarvestKind::GrowingPlant => {
+                    let column = farmer_growing_column(crop_pos, &|pos| self.block_id(pos));
+                    if column.is_empty() {
                         continue;
                     }
-                    return Some(FarmerHarvest { blocks, drops });
+                    column
                 }
-                FarmerHarvestKind::Bush => {
-                    let drops = self.drops_at(crop_pos)?;
-                    if drops.is_empty() {
+                FarmerHarvestKind::Tree => {
+                    // The pin has no tree-growth event, so the tree is read off the world:
+                    // a sapling or trunk at the crop cell, a 2+ log trunk above it and the
+                    // leaves reachable from that trunk (notes.md, deviation 29).
+                    let tree = farmer_tree_blocks(
+                        crop_pos,
+                        &|pos| self.block_id(pos),
+                        &|id| self.in_tag(id, "minecraft:logs"),
+                        &|id| self.in_tag(id, "minecraft:leaves"),
+                        &|id| self.in_tag(id, "minecraft:saplings"),
+                    );
+                    let Some(tree) = tree else {
                         continue;
-                    }
-                    return Some(FarmerHarvest {
-                        blocks: vec![crop_pos],
-                        drops,
-                    });
+                    };
+                    tree
                 }
+            };
+            let mut drops = Vec::new();
+            for pos in &blocks {
+                drops.extend(self.drops_at(*pos)?);
             }
+            if drops.is_empty() {
+                continue;
+            }
+            return Some(FarmerHarvest { blocks, drops });
         }
         None
     }
 
     fn remove_block(&mut self, pos: [i32; 3]) {
-        if let Some(air) = self.host.block_state_id("minecraft:air") {
+        // Upstream leaves the fluid's legacy block where a harvested block stood
+        // (`level.getFluidState(pos).createLegacyBlock()`): water under a kelp column, air
+        // for a plant standing in air. A farmer harvests only waterlogged plants (kelp) or
+        // plants in air, and a waterlogged state is a water source, which
+        // `minecraft:water` names; the pin's legacy id is a raw numeric state the
+        // set-block surface does not take.
+        let fluid = self.level.fluid_state(&*self.host, pos);
+        let in_water = fluid.is_some_and(|state| !state.is_empty());
+        let name = if in_water {
+            "minecraft:water"
+        } else {
+            "minecraft:air"
+        };
+        if let Some(block) = self.host.block_state_id(name) {
             let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
-            let _ = self.level.set_block(&mut *self.host, pos, air, flags);
+            let _ = self.level.set_block(&mut *self.host, pos, block, flags);
         }
     }
 
@@ -3645,7 +4368,7 @@ impl FarmerPorts for FarmerView<'_> {
         false
     }
 
-    fn empty_tiles(&self) -> Vec<[i32; 3]> {
+    fn empty_tiles(&self) -> Vec<FarmerTileCell> {
         self.tiles
             .iter()
             .map(|dirt| [dirt[0], dirt[1] + 1, dirt[2]])
@@ -3655,6 +4378,17 @@ impl FarmerPorts for FarmerView<'_> {
                     Some("minecraft:air") | Some("minecraft:water")
                 )
             })
+            .filter_map(|pos| {
+                // The centre block has no quadrant upstream either (it throws), and the
+                // tower stands there, so no disc tile is ever skipped here.
+                let quadrant =
+                    farmer_tile_quadrant(pos[0], pos[2], self.centre[0], self.centre[1])?;
+                Some(FarmerTileCell {
+                    pos,
+                    line: farmer_tile_line(self.tier, self.shape, pos[0]),
+                    quadrant,
+                })
+            })
             .collect()
     }
 
@@ -3663,8 +4397,17 @@ impl FarmerPorts for FarmerView<'_> {
         let Some(soil_id) = self.block_id(soil) else {
             return false;
         };
-        let soil_is_dirt = farmer_dirt(&*self.host, &soil_id);
-        if !farmer_can_plant(item, &soil_id, soil_is_dirt) {
+        let can_plant = {
+            let ground = crate::runtime::FarmerGround {
+                soil: &soil_id,
+                soil_is_dirt: farmer_dirt(&*self.host, &soil_id),
+                soil_supports_vegetation: self.in_tag(&soil_id, "minecraft:supports_vegetation"),
+                soil_supports_azalea: self.in_tag(&soil_id, "minecraft:supports_azalea"),
+                cell_is_water: self.block_id(pos).as_deref() == Some(WATER),
+            };
+            farmer_can_plant(item, &ground)
+        };
+        if !can_plant {
             return false;
         }
         if item == "minecraft:sugar_cane" {
@@ -3677,7 +4420,14 @@ impl FarmerPorts for FarmerView<'_> {
                 return false;
             }
         }
-        let Some(state) = self.host.block_state_id(item) else {
+        // The block the item places (`BlockItem.getBlock` through `Host::item_block`:
+        // wheat_seeds places wheat, a sapling itself) at its default state; None for an
+        // item that places no block.
+        let host = self.base();
+        let Some(state) = item_key(host, item)
+            .and_then(|key| host.item_block(key))
+            .and_then(|block| host.block_state_default(block))
+        else {
             return false;
         };
         let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
@@ -3685,6 +4435,165 @@ impl FarmerPorts for FarmerView<'_> {
             self.level.set_block(&mut *self.host, pos, state, flags),
             Ok(true)
         )
+    }
+
+    fn water_mb(&self) -> i32 {
+        let index = self.tier.water_tank();
+        match self.tanks.get(index) {
+            Some(tank) if tank.fluid.as_deref() == Some(WATER) => tank.amount.max(0),
+            _ => 0,
+        }
+    }
+
+    fn take_water(&mut self, amount: i32) -> i32 {
+        let index = self.tier.water_tank();
+        let Some(tank) = self.tanks.get_mut(index) else {
+            return 0;
+        };
+        if tank.fluid.as_deref() != Some(WATER) {
+            return 0;
+        }
+        let taken = amount.max(0).min(tank.amount);
+        tank.amount -= taken;
+        if tank.amount == 0 {
+            tank.fluid = None;
+        }
+        taken
+    }
+
+    fn dry_farmland(&mut self) -> Option<[i32; 3]> {
+        // `FarmBlock` is the block carrying a `moisture` property (its class is not part of
+        // this API): a tile below maximum moisture is what `HydratingFarmerTask` waters.
+        let tiles = self.tiles.clone();
+        let max = crate::runtime::FARMLAND_MAX_MOISTURE;
+        for dirt in tiles {
+            let moisture = self
+                .level
+                .block_property(self.base(), dirt, "moisture")
+                .and_then(|text| text.parse::<i32>().ok());
+            if moisture.is_some_and(|value| value < max) {
+                return Some(dirt);
+            }
+        }
+        None
+    }
+
+    fn set_farmland_moisture(&mut self, pos: [i32; 3], moisture: i32) {
+        // `dirt.setBlock(level, newState, 2)`: the client update flag only, as upstream.
+        let host: &dyn Host = &*self.host;
+        let Some(state) = self.level.block_state(host, pos) else {
+            return;
+        };
+        let metadata = host.block_states();
+        let Ok(state) = state.with(&metadata, "moisture", &moisture.to_string()) else {
+            return;
+        };
+        let _ = self
+            .level
+            .set_block(&mut *self.host, pos, state, BlockUpdateFlags::CLIENTS);
+    }
+
+    fn tillable_tile(&mut self) -> Option<FarmerTillCell> {
+        let tiles = self.tiles.clone();
+        for dirt in tiles {
+            let Some(block_id) = self.block_id(dirt) else {
+                continue;
+            };
+            let above = [dirt[0], dirt[1] + 1, dirt[2]];
+            let above_is_air = self.block_id(above).as_deref() == Some("minecraft:air");
+            let is_dirt = self.in_tag(&block_id, "minecraft:dirt");
+            let turns_into_farmland = self.in_tag(&block_id, "minecraft:turns_into_farmland");
+            if let Some(result) = crate::runtime::farmer_till_result(
+                &block_id,
+                above_is_air,
+                is_dirt,
+                turns_into_farmland,
+            ) {
+                return Some(FarmerTillCell { pos: dirt, result });
+            }
+        }
+        None
+    }
+
+    fn set_tile_block(&mut self, pos: [i32; 3], block_id: &str) -> bool {
+        let Some(state) = self.host.block_state_id(block_id) else {
+            return false;
+        };
+        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+        matches!(
+            self.level.set_block(&mut *self.host, pos, state, flags),
+            Ok(true)
+        )
+    }
+
+    fn fluid_inputs(&self) -> Vec<(String, i32)> {
+        self.tanks
+            .iter()
+            .filter_map(|tank| match &tank.fluid {
+                Some(fluid) if tank.amount > 0 => Some((fluid.clone(), tank.amount)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn take_fluid(&mut self, fluid: &str, amount: i32) -> i32 {
+        for tank in &mut self.tanks {
+            if tank.fluid.as_deref() != Some(fluid) {
+                continue;
+            }
+            let taken = amount.max(0).min(tank.amount);
+            tank.amount -= taken;
+            if tank.amount == 0 {
+                tank.fluid = None;
+            }
+            return taken;
+        }
+        0
+    }
+
+    fn fertilize_crop(&mut self) -> bool {
+        let tiles = self.tiles.clone();
+        let candidates: Vec<[i32; 3]> = tiles
+            .iter()
+            .map(|dirt| [dirt[0], dirt[1] + 1, dirt[2]])
+            .filter(|pos| {
+                !matches!(
+                    self.block_id(*pos).as_deref(),
+                    Some("minecraft:air" | "minecraft:water" | "minecraft:lava") | None
+                )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return false;
+        }
+        let bound = i32::try_from(candidates.len()).unwrap_or(i32::MAX);
+        let drawn = self.level.with_random(&mut *self.host, |random| {
+            random.next_int_bound(bound).unwrap_or(0)
+        });
+        let Some(index) = drawn else {
+            return false;
+        };
+        let pos = candidates[usize::try_from(index)
+            .unwrap_or(0)
+            .min(candidates.len() - 1)];
+        if self.level.bone_meal(&mut *self.host, pos) {
+            return true;
+        }
+        let before = self.block_id(pos);
+        for _ in 0..crate::runtime::FERTILIZER_MAX_RANDOM_TICKS {
+            self.level.block_random_tick(&mut *self.host, pos);
+            if self.block_id(pos) != before {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn bonus_roll(&mut self, bound: i32) -> u32 {
+        let drawn = self.level.with_random(&mut *self.host, |random| {
+            random.next_int_bound(bound).unwrap_or(0)
+        });
+        u32::try_from(drawn.unwrap_or(0)).unwrap_or(0)
     }
 }
 
@@ -3731,30 +4640,87 @@ impl BlockEntityPart for FarmerPart {
             .block_property(base, pos, "facing")
             .unwrap_or_else(|| "west".to_owned());
         let formed = farmer_formed(base, level, tier, &facing, pos);
-        let tiles = farmer_tiles(tier, tier.shape_index(), &facing, pos);
-        let before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
-        let before = Farmer::from_saved(
+        let shape = formed.unwrap_or(0);
+        let tiles = farmer_tiles(tier, shape, &facing, pos);
+        let dimension = level.dimension_id();
+        let mut before_tanks = read_tanks_n(&fields.nbt, tier.tank_capacities());
+        // The moisture listener queued water for disc farmland it kept from drying; its
+        // event host cannot write the tank, so the farmer's tick pays it (the recorded
+        // one-tick deferral - upstream pays at event time, outside the machine's tick).
+        let water_index = tier.water_tank();
+        let paid =
+            farmer_discs().pay_pending(dimension, pos, tank_water(&before_tanks, water_index));
+        take_tank_water(&mut before_tanks, water_index, paid);
+        let mut before = Farmer::from_saved(
             tier,
             be_int(&fields.nbt, "energy"),
             be_int(&fields.nbt, "processTicks"),
         );
+        before.redstone = farmer_redstone(&fields.nbt);
+        before.planting_mode = farmer_planting(&fields.nbt, tier);
+        before.tilling = farmer_tilling(&fields.nbt);
+        before.module = farmer_module(&fields.nbt);
+        before.fertilizer_ticks = be_int(&fields.nbt, FARMER_FERTILIZER_TICKS_KEY);
+        before.fertilizer_tick_rate = be_int(&fields.nbt, FARMER_FERTILIZER_RATE_KEY);
+        // `FarmerBlockEntity.tick` runs only when `isEnabled() && isShapeValid()`, and the
+        // electric tier's `isEnabled()` is `redstoneControl.doAllowNormalOperation(this)`.
+        let signal = level.has_neighbor_signal(base, pos);
         let mut after = before;
         let tanks = {
             let mut view = FarmerView {
                 host,
                 level,
                 tier,
-                formed,
-                tiles,
+                formed: formed.is_some(),
+                shape,
+                tiles: tiles.clone(),
+                centre: farmer_quadrant_centre(pos, &facing),
                 tanks: before_tanks.clone(),
+                module: before.module,
                 items: &mut fields.items,
             };
-            after.tick(&mut view);
+            after.tick(&mut view, signal);
             view.tanks
         };
-        if after != before || tanks != before_tanks {
+        // Publish the disc for the two listeners: the tiles the shape matched, the tilling
+        // toggle and the water left. A broken shape forgets it; a queued debit survives.
+        let now = now_ms();
+        let mut discs = farmer_discs();
+        discs.prune(now, FARMER_DISC_TTL_MS);
+        if formed.is_some() {
+            discs.upsert(FarmerDisc {
+                dimension,
+                pos,
+                tiles,
+                tilling: after.tilling,
+                water_mb: tank_water(&tanks, water_index),
+                pending_mb: 0,
+                seen_ms: now,
+            });
+        } else {
+            discs.remove(dimension, pos);
+        }
+        drop(discs);
+        // `MIInventory.autoExtractItems` runs beside the tasks, outside the shape and
+        // redstone gates: the output slots push into the neighbour on the saved output
+        // face every tick, like the extractors' and waste collectors' fluid push.
+        let output = output_face(&fields.nbt, FARMER_OUTPUT_KEY);
+        let moved = push_items_into_neighbour(host, level, pos, &output, &mut fields.items);
+        // The paid debit is a tank change of its own: its starting tanks were already
+        // reduced above, so the writeback cannot rely on the tick having moved them.
+        if paid > 0 || after != before || tanks != before_tanks || moved > 0 {
             set_be_int(&mut fields.nbt, "energy", after.energy);
             set_be_int(&mut fields.nbt, "processTicks", after.process_ticks);
+            set_be_int(
+                &mut fields.nbt,
+                FARMER_FERTILIZER_TICKS_KEY,
+                after.fertilizer_ticks,
+            );
+            set_be_int(
+                &mut fields.nbt,
+                FARMER_FERTILIZER_RATE_KEY,
+                after.fertilizer_tick_rate,
+            );
             write_tanks_n(&mut fields.nbt, &tanks, tier.tank_capacities());
         } else if slots_ready {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -3790,7 +4756,9 @@ fn farmer_line(
     let facing = level
         .and_then(|level| level.block_property(host, pos, "facing"))
         .unwrap_or_else(|| "west".to_owned());
-    let formed = level.is_some_and(|level| farmer_formed(host, level, tier, &facing, pos));
+    let formed = level.and_then(|level| farmer_formed(host, level, tier, &facing, pos));
+    let shape_text = formed.map_or_else(|| "-".to_owned(), |index| index.to_string());
+    let formed = formed.is_some();
     let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
     let amount = |index: usize, fluid: &str| match tanks.get(index) {
         Some(tank) if tank.fluid.as_deref() == Some(fluid) => tank.amount.max(0),
@@ -3798,8 +4766,48 @@ fn farmer_line(
     };
     let water_mb = amount(tier.water_tank(), WATER);
     let steam_mb = tier.steam_tank().map_or(0, |index| amount(index, STEAM));
-    let farmer = Farmer::from_saved(tier, be_int(&nbt, "energy"), be_int(&nbt, "processTicks"));
+    let fertilizer_mb = tier
+        .fertilizer_tank()
+        .and_then(|index| tanks.get(index))
+        .map_or(0, |tank| tank.amount.max(0));
+    let fertilizer_fluid = tier
+        .fertilizer_tank()
+        .and_then(|index| tanks.get(index))
+        .and_then(|tank| tank.fluid.clone())
+        .unwrap_or_else(|| "empty".to_owned());
+    let mut farmer = Farmer::from_saved(tier, be_int(&nbt, "energy"), be_int(&nbt, "processTicks"));
+    farmer.redstone = farmer_redstone(&nbt);
+    farmer.planting_mode = farmer_planting(&nbt, tier);
+    farmer.tilling = farmer_tilling(&nbt);
+    farmer.module = farmer_module(&nbt);
     let status = farmer.status(formed, steam_mb, water_mb);
+    // The redstone and enchantment modules are the electric twin's
+    // (`ElectricFarmerBlockEntity` registers the components; the steam tier has none
+    // upstream), so their fields ride the electric line only.
+    let redstone = match tier {
+        FarmerTier::Electric => {
+            let signal = level.is_some_and(|level| level.has_neighbor_signal(host, pos));
+            format!(
+                "redstone {} signal {} allowed {}, ",
+                farmer.redstone.word(),
+                if signal { "high" } else { "low" },
+                yes_no(farmer.redstone.allows(signal))
+            )
+        }
+        FarmerTier::Steam => String::new(),
+    };
+    let enchant = match (tier, farmer.module) {
+        (FarmerTier::Steam, _) => String::new(),
+        (FarmerTier::Electric, Some(module)) => format!(
+            "enchant {} level {} +{} EU, ",
+            module.id, module.level, module.eu_cost
+        ),
+        (FarmerTier::Electric, None) => "enchant none, ".to_owned(),
+    };
+    let fertilizer = match tier.fertilizer_tank() {
+        Some(_) => format!("fertilizer {fertilizer_mb} mB of {fertilizer_fluid}, "),
+        None => String::new(),
+    };
     let slots: Vec<String> = (0..SLOTS)
         .map(
             |index| match entity.item_slot(host, index as u32).ok().flatten() {
@@ -3822,13 +4830,16 @@ fn farmer_line(
         ),
     };
     Some(format!(
-        "{} at {},{},{}: {store}, formed {}, shape {}, water {} mB of {WATER}, process {}/{}, slots [{}], active {}, t={now}",
+        "{} at {},{},{}: {store}, formed {}, shape {}, planting {}, tilling {}, output {}, water {} mB of {WATER}, {fertilizer}process {}/{}, {redstone}{enchant}slots [{}], active {}, t={now}",
         tier.id(),
         pos[0],
         pos[1],
         pos[2],
         yes_no(status.formed),
-        tier.shape_index(),
+        shape_text,
+        farmer.planting_mode.word(),
+        if farmer.tilling { "on" } else { "off" },
+        output_face(&nbt, FARMER_OUTPUT_KEY),
         status.water_mb,
         status.process_ticks,
         crate::runtime::FARMER_PROCESS_WRAP,
@@ -5744,13 +6755,16 @@ fn lethal_module_container() -> ModContainer {
     }
 }
 
-/// Whether `item_id` is in the lethal module tag (upstream
-/// `EnchantmentModules.LETHAL_TESLA_COIL`, one member today): the tag is
-/// the registry, as the smalllists reads keep it.
+/// Whether `item_id` is a lethal coil module: this package's own
+/// `looting_module` (the one member of the shipped
+/// `enchantment_modules/lethal_tesla_coil` tag) or any other item the world's
+/// merged tag admits.
 fn lethal_module_tagged(host: &dyn Host, item_id: &str) -> bool {
-    host.registry_entry("minecraft:item", item_id)
-        .and_then(|entry| host.registry_entry_in_tag(&entry, LETHAL_MODULE_TAG_ID))
-        .unwrap_or(false)
+    item_id == crate::runtime::LETHAL_MODULE_ITEM_ID
+        || host
+            .registry_entry("minecraft:item", item_id)
+            .and_then(|entry| host.registry_entry_in_tag(&entry, LETHAL_MODULE_TAG_ID))
+            .unwrap_or(false)
 }
 
 fn declare_lethal_coil(r: &mut dyn Registrar) {
@@ -5760,6 +6774,7 @@ fn declare_lethal_coil(r: &mut dyn Registrar) {
         .blocks(&["lethal_tesla_coil"])
         .build();
     let _ = r.block_entity_part(&kind, LethalPart);
+    r.block_part(block, LethalBlock);
     r.block_energy(&block, tesla_coil_battery());
     // The enchantment module slot (slice 38): one stack, inserted by hand
     // use (the tower upgrade precedent), read back by the tick and readout.
@@ -5946,12 +6961,18 @@ fn lethal_hurt(
     (killcrit, pending_out)
 }
 
+/// The lethal coil's block Part: the right-click that fits a tagged module
+/// into the empty slot (`EnchantmentModuleComponent.onUse`, slice 38),
+/// separate from [`LethalPart`] (the boiler/tower precedent): block hooks
+/// ride their own `block_part` attachment.
+struct LethalBlock;
+
 /// The lethal coil's block-entity Part: the runtime's paid-tick rule, with
 /// the counter and the players toggle saved on the entity.
 struct LethalPart;
 
 #[mod_api::horizon_part]
-impl BlockPart for LethalPart {
+impl BlockPart for LethalBlock {
     /// Upstream `EnchantmentModuleComponent.onUse` (slice 38): a held
     /// tagged module installs one copy into the empty slot; anything else,
     /// or an occupied slot, passes (the tower upgrade precedent).
@@ -6036,6 +7057,9 @@ impl BlockPart for LethalPart {
         Some(InteractionResult::Success)
     }
 }
+
+#[mod_api::horizon_part]
+impl BlockPart for LethalPart {}
 
 #[mod_api::horizon_part]
 impl BlockEntityPart for LethalPart {
@@ -6433,6 +7457,12 @@ fn chest_config(nbt: &Compound) -> ChestConfig {
         if let Some(Tag::Int(cap)) = nbt.get(&format!("chestCap{index}").as_str().into()) {
             saved.slot_caps[index] = *cap;
         }
+        if let Some(Tag::String(lock)) = nbt.get(&format!("chestLock{index}").as_str().into()) {
+            let lock = lock.to_string_lossy();
+            if !lock.is_empty() {
+                saved.slot_locks[index] = Some(lock);
+            }
+        }
     }
     ChestConfig::from_saved(&saved)
 }
@@ -6448,6 +7478,11 @@ fn store_chest_config(nbt: &mut Compound, config: &ChestConfig) {
     for index in 0..CHEST_SLOTS {
         set_be_int(nbt, &format!("chestBits{index}"), saved.slot_bits[index]);
         set_be_int(nbt, &format!("chestCap{index}"), saved.slot_caps[index]);
+        let lock = saved.slot_locks[index].as_deref().unwrap_or("");
+        nbt.insert(
+            format!("chestLock{index}").as_str().into(),
+            Tag::String(lock.into()),
+        );
     }
 }
 
@@ -6569,6 +7604,11 @@ impl BlockEntityPart for ChestPart {
         {
             return None;
         }
+        // The slot lock (slice 40): a locked slot admits only its item.
+        let locked = config.locks.get(slot).and_then(Option::as_deref);
+        if !chest_lock_allows(locked, mod_api::__private::item_key_id(event.stack.item())) {
+            return Some(false);
+        }
         Some(config.slot(slot).admits(held.map_or(0, ItemStack::count)))
     }
 }
@@ -6600,8 +7640,19 @@ fn chest_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<
         .and_then(|level| level.game_time(host))
         .unwrap_or(0);
     let closed: Vec<String> = status.insert_closed.iter().map(usize::to_string).collect();
+    let locks: Vec<String> = config
+        .locks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, lock)| lock.as_ref().map(|id| format!("{index}={id}")))
+        .collect();
+    let locks = if locks.is_empty() {
+        "none".to_owned()
+    } else {
+        locks.join(", ")
+    };
     Some(format!(
-        "{CHEST_ID} at {},{},{}: filled {}/{}, output {}, extract {}, insert_closed [{}], slots [{}], t={now}",
+        "{CHEST_ID} at {},{},{}: filled {}/{}, output {}, extract {}, insert_closed [{}], locks [{}], slots [{}], t={now}",
         pos[0],
         pos[1],
         pos[2],
@@ -6610,6 +7661,7 @@ fn chest_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> Option<
         status.output_face,
         yes_no(status.extract_items),
         closed.join(", "),
+        locks,
         slots.join(", "),
     ))
 }
@@ -6658,6 +7710,66 @@ fn set_lethal_players(host: &mut dyn ServerHost, command: &CommandInvocation) {
             if on { "on" } else { "off" }
         ),
     );
+}
+
+/// `/extended_industrialization chestlock <slot> <x> <y> <z> <item|none>`:
+/// the harness surface for the slot lock (slice 40): lock one slot to an
+/// item id (only that item may be automation-inserted), or clear with
+/// `none`. The write rides the saved patch, as `chestslot`'s does.
+fn set_chest_lock(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(slot), Some(item)) = (
+        block_pos(command, "pos"),
+        integer(command, "slot"),
+        word(command, "item"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization chestlock <slot> <x> <y> <z> <item|none>",
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = chest_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a large configurable chest; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let mut config = chest_config(&nbt);
+    let index = usize::try_from(slot).unwrap_or(usize::MAX);
+    // A bare word names a vanilla item (the itemput convention); a full
+    // id with a namespace is stored as-is.
+    let locked_owned;
+    let locked = if item == "none" {
+        None
+    } else if item.contains(':') {
+        Some(item)
+    } else {
+        locked_owned = format!("minecraft:{item}");
+        Some(locked_owned.as_str())
+    };
+    if !config.set_lock(index, locked) {
+        say(
+            host,
+            format!("Slot {slot} is out of range (0..{}).", CHEST_SLOTS - 1),
+        );
+        return;
+    }
+    let mut patch = Compound::new();
+    store_chest_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    match locked {
+        Some(id) => say(host, format!("Chest slot {index} locked to {id}.")),
+        None => say(host, format!("Chest slot {index} lock cleared.")),
+    }
 }
 
 /// `/extended_industrialization chestslot <slot> <x> <y> <z> <mode|cap:N>`:
@@ -6967,6 +8079,9 @@ fn transformer_config(nbt: &Compound) -> TransformerConfig {
     if let Some(Tag::String(face)) = nbt.get(&"trOut".into()) {
         saved.output_face = face.to_string_lossy();
     }
+    if let Some(Tag::String(rs)) = nbt.get(&"trRs".into()) {
+        saved.redstone = rs.to_string_lossy();
+    }
     TransformerConfig::from_saved(&saved)
 }
 
@@ -6979,6 +8094,7 @@ fn store_transformer_config(nbt: &mut Compound, config: &TransformerConfig) {
         "trOut".into(),
         Tag::String(saved.output_face.as_str().into()),
     );
+    nbt.insert("trRs".into(), Tag::String(saved.redstone.as_str().into()));
 }
 
 /// The universal transformer's block-entity Part: the tick is upstream's
@@ -7021,6 +8137,17 @@ impl BlockEntityPart for TransformerPart {
             *event.reply = BlockEntityTickReply::Unchanged;
             return;
         };
+        // The redstone gate (slice 41): the extract side only operates
+        // when the saved polarity allows it at the live signal.
+        {
+            if !config
+                .redstone
+                .allows(level.has_neighbor_signal(&*host, pos))
+            {
+                *event.reply = BlockEntityTickReply::Unchanged;
+                return;
+            }
+        }
         let mut moved_any = false;
         for face_word in config.output_faces() {
             if energy <= 0 {
@@ -7090,7 +8217,7 @@ fn transformer_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> O
         "step-down"
     };
     Some(format!(
-        "{TRANSFORMER_ID} at {},{},{}: {}/{} FE ({} EU), from {} to {}, output {}, {}, t={now}",
+        "{TRANSFORMER_ID} at {},{},{}: {}/{} FE ({} EU), from {} to {}, output {}, {}, redstone {}, t={now}",
         pos[0],
         pos[1],
         pos[2],
@@ -7101,6 +8228,7 @@ fn transformer_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> O
         status.to.name(),
         status.output_face,
         routing,
+        config.redstone.word(),
     ))
 }
 
@@ -7109,6 +8237,587 @@ fn transformer_line(host: &dyn Host, entity: BlockEntityRef, pos: [i32; 3]) -> O
 /// output face, which this port has no GUI for. The tier words are
 /// lv/mv/hv/ev; the superconductor tier is refused — its 200 * 128M EU
 /// capacity overflows the declared i32 FE buffer, the SV hatch's gate.
+/// `/extended_industrialization transformerrs <x> <y> <z> <none|low|high>`:
+/// the harness surface for the redstone control module's polarity
+/// (slice 41): none always allows, low allows only with no neighbor
+/// signal, high only with one.
+fn set_transformer_redstone(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization transformerrs <x> <y> <z> <none|low|high>",
+        );
+        return;
+    };
+    let Some(redstone) = RedstoneControl::from_word(mode) else {
+        say(
+            host,
+            format!("Unknown redstone mode '{mode}': none, low or high."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = transformer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a universal transformer; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let mut config = transformer_config(&nbt);
+    config.redstone = redstone;
+    let mut patch = Compound::new();
+    store_transformer_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Transformer redstone mode set to {}.", redstone.word()),
+    );
+}
+
+/// `/extended_industrialization panelrs <x> <y> <z> <none|low|high>`: the harness
+/// surface for a solar panel's redstone control module (its signal polarity),
+/// which upstream fits by right-click with MI's module item (not carried here).
+/// `none` always allows, `low` allows only with no neighbor signal, `high` only
+/// with one (`doAllowNormalOperation`: `requiresLow != hasRedstoneHighSignal`).
+fn set_panel_redstone(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization panelrs <x> <y> <z> <none|low|high>",
+        );
+        return;
+    };
+    let Some(redstone) = RedstoneControl::from_word(mode) else {
+        say(
+            host,
+            format!("Unknown redstone mode '{mode}': none, low or high."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((_spec, entity)) = panel_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a solar panel; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let mut config = panel_config(&nbt);
+    config.redstone = redstone;
+    let mut patch = Compound::new();
+    store_panel_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Panel redstone mode set to {}.", redstone.word()),
+    );
+}
+
+/// `/extended_industrialization extractorrs <x> <y> <z> <none|low|high>`: the harness
+/// surface for the electric honey extractor's redstone control module (its signal
+/// polarity), which upstream fits by right-click with MI's module item (not carried
+/// here). `none` always allows, `low` allows only with no neighbour signal, `high`
+/// only with one (`doAllowNormalOperation`: `requiresLow != hasRedstoneHighSignal`).
+fn set_extractor_redstone(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization extractorrs <x> <y> <z> <none|low|high>",
+        );
+        return;
+    };
+    let Some(redstone) = RedstoneControl::from_word(mode) else {
+        say(
+            host,
+            format!("Unknown redstone mode '{mode}': none, low or high."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = extractor_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not an electric honey extractor; nothing was changed.",
+        );
+        return;
+    };
+    let mut patch = Compound::new();
+    store_extractor_redstone(&mut patch, redstone);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Extractor redstone mode set to {}.", redstone.word()),
+    );
+}
+
+/// `/extended_industrialization extractorout <x> <y> <z> <face>`: the harness surface for an
+/// extractor's output face (`OrientationComponent.outputDirection`), the one neighbour its fluid
+/// auto-extract pushes into. Both extractors share the saved word.
+fn set_extractor_output(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(face)) = (block_pos(command, "pos"), word(command, "face")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization extractorout <x> <y> <z> <face>",
+        );
+        return;
+    };
+    if face_of(face).is_none() {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    }
+    let base: &dyn Host = host;
+    let Some(entity) = any_extractor_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a honey extractor; nothing was changed.",
+        );
+        return;
+    };
+    let mut patch = Compound::new();
+    store_output_face(&mut patch, EXTRACTOR_OUTPUT_KEY, face);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(host, format!("Extractor output face set to {face}."));
+}
+
+/// `/extended_industrialization wastecollectorrs <x> <y> <z> <none|low|high>`: the harness
+/// surface for the electric waste collector's redstone control module (its signal polarity),
+/// which upstream fits by right-click with MI's module item (not carried here). Only the
+/// electric twin wraps its tick in the module; a steam tier is refused.
+fn set_waste_redstone(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization wastecollectorrs <x> <y> <z> <none|low|high>",
+        );
+        return;
+    };
+    let Some(redstone) = RedstoneControl::from_word(mode) else {
+        say(
+            host,
+            format!("Unknown redstone mode '{mode}': none, low or high."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((tier, entity)) = waste_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a waste collector; nothing was changed.",
+        );
+        return;
+    };
+    if tier.is_steam() {
+        say(
+            host,
+            "That waste collector is a steam tier; only the electric twin has a redstone module.",
+        );
+        return;
+    }
+    let mut patch = Compound::new();
+    store_waste_redstone(&mut patch, redstone);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Waste collector redstone mode set to {}.", redstone.word()),
+    );
+}
+
+/// `/extended_industrialization wastecollectorout <x> <y> <z> <face>`: the harness surface for
+/// a waste collector's output face (`OrientationComponent.outputDirection`), the one neighbour
+/// its fluid auto-extract pushes the manure into. All three tiers share the saved word.
+fn set_waste_output(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(face)) = (block_pos(command, "pos"), word(command, "face")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization wastecollectorout <x> <y> <z> <face>",
+        );
+        return;
+    };
+    if face_of(face).is_none() {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    }
+    let base: &dyn Host = host;
+    let Some((_tier, entity)) = waste_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a waste collector; nothing was changed.",
+        );
+        return;
+    };
+    let mut patch = Compound::new();
+    store_output_face(&mut patch, WASTE_OUTPUT_KEY, face);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(host, format!("Waste collector output face set to {face}."));
+}
+
+/// `/extended_industrialization farmerrs <x> <y> <z> <none|low|high>`: the harness surface
+/// for the electric farmer's redstone control module (its signal polarity), which upstream
+/// fits by right-click with MI's module item (not carried here). `none` always allows, `low`
+/// allows only with no neighbour signal, `high` only with one
+/// (`doAllowNormalOperation`: `requiresLow != hasRedstoneHighSignal`). Only the electric twin
+/// registers the component upstream; a steam farmer is refused.
+fn set_farmer_redstone(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization farmerrs <x> <y> <z> <none|low|high>",
+        );
+        return;
+    };
+    let Some(redstone) = RedstoneControl::from_word(mode) else {
+        say(
+            host,
+            format!("Unknown redstone mode '{mode}': none, low or high."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((tier, entity)) = farmer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a farmer; nothing was changed.",
+        );
+        return;
+    };
+    if tier.is_steam() {
+        say(
+            host,
+            "That farmer is a steam tier; only the electric farmer has a redstone module.",
+        );
+        return;
+    }
+    let mut patch = Compound::new();
+    store_farmer_redstone(&mut patch, redstone);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Farmer redstone mode set to {}.", redstone.word()),
+    );
+}
+
+/// `/extended_industrialization farmerplanting <x> <y> <z> <as_needed|alternating_lines|quadrants>`:
+/// the harness surface for the farmer's planting mode, which upstream cycles in the electric
+/// farmer's GUI (`canChoosePlantingMode` is false on the steam twin, whose mode is fixed to
+/// AS_NEEDED). The saved name is upstream's `planting_mode`.
+fn set_farmer_planting(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization farmerplanting <x> <y> <z> <as_needed|alternating_lines|quadrants>",
+        );
+        return;
+    };
+    let Some(planting) = PlantingMode::from_word(mode) else {
+        say(
+            host,
+            format!("Unknown planting mode '{mode}': as_needed, alternating_lines or quadrants."),
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((tier, entity)) = farmer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a farmer; nothing was changed.",
+        );
+        return;
+    };
+    if !tier.can_choose_planting() {
+        say(
+            host,
+            "That farmer is a steam tier; its planting mode is fixed to as_needed.",
+        );
+        return;
+    }
+    let mut patch = Compound::new();
+    store_farmer_planting(&mut patch, planting);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Farmer planting mode set to {}.", planting.word()),
+    );
+}
+
+/// `/extended_industrialization farmerenchant <x> <y> <z> <module|none>`: the harness
+/// surface for the electric farmer's enchantment module slot, which upstream fits by
+/// right-click with a module item of the `enchantment_modules/farmer` tag. Only the
+/// electric twin registers the component upstream; a steam farmer is refused.
+fn set_farmer_enchant(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(module)) = (block_pos(command, "pos"), word(command, "module")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization farmerenchant <x> <y> <z> <module|none>",
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some((tier, entity)) = farmer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a farmer; nothing was changed.",
+        );
+        return;
+    };
+    if tier.is_steam() {
+        say(
+            host,
+            "That farmer is a steam tier; only the electric farmer has an enchantment module.",
+        );
+        return;
+    }
+    // The module word is a bare name or a full id (`itemput`'s item word): a bare
+    // name is this package's namespace.
+    let module_id = if module.contains(':') {
+        module.to_owned()
+    } else {
+        format!("extended_industrialization:{module}")
+    };
+    let fitted = if module == "none" {
+        Some(String::new())
+    } else if crate::runtime::farmer_module_for(&module_id).is_some() {
+        Some(module_id.clone())
+    } else {
+        None
+    };
+    let Some(fitted) = fitted else {
+        say(
+            host,
+            format!(
+                "Unknown enchantment module '{module}': none, or extended_industrialization:looting_module (the only one this package registers)."
+            ),
+        );
+        return;
+    };
+    let mut patch = Compound::new();
+    patch.insert(
+        FARMER_MODULE_KEY.into(),
+        Tag::String(fitted.as_str().into()),
+    );
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        match crate::runtime::farmer_module_for(&module_id) {
+            Some(module) => format!(
+                "Farmer enchantment module set to {} (level {}, {} EU a tick).",
+                module.id, module.level, module.eu_cost
+            ),
+            None => "Farmer enchantment module cleared.".to_owned(),
+        },
+    );
+}
+
+/// `/extended_industrialization farmertill <x> <y> <z> <on|off>`: the harness surface for
+/// the farmer's tilling toggle, which upstream sets in its GUI checkbox (the saved
+/// `tilling` flag, off by default). The field is on the shared component, so both tiers
+/// carry it.
+fn set_farmer_tilling(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(mode)) = (block_pos(command, "pos"), word(command, "mode")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization farmertill <x> <y> <z> <on|off>",
+        );
+        return;
+    };
+    let on = match mode {
+        "on" => true,
+        "off" => false,
+        _ => {
+            say(host, format!("Unknown tilling mode '{mode}': on or off."));
+            return;
+        }
+    };
+    let base: &dyn Host = host;
+    let Some((_tier, entity)) = farmer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a farmer; nothing was changed.",
+        );
+        return;
+    };
+    let mut patch = Compound::new();
+    store_farmer_tilling(&mut patch, on);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Farmer tilling set to {}.", if on { "on" } else { "off" }),
+    );
+}
+
+/// `/extended_industrialization killprobe <x> <y> <z>`: a diagnostic harness surface for the
+/// lethal coil's kill criterion. It reports the coil's saved `killcrit` and `killcrit_pending`
+/// words and calls `PlayerRef::trigger_criterion` on the online placer outside a block-entity
+/// tick (the command turn), which tells whether the criterion fire is refused by the player
+/// lookup inside the tick or by the criterion itself.
+fn kill_probe_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(pos) = block_pos(command, "pos") else {
+        say(
+            host,
+            "Usage: /extended_industrialization killprobe <x> <y> <z>",
+        );
+        return;
+    };
+    let base: &dyn Host = host;
+    let Some(entity) = tesla_block_at(base, command, pos, LETHAL_TESLA_COIL_ID) else {
+        say(
+            host,
+            "That block entity is not a lethal tesla coil; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let killcrit = be_str(&nbt, "killcrit").unwrap_or_else(|| "none".to_owned());
+    let pending = be_str(&nbt, "killcrit_pending").unwrap_or_else(|| "none".to_owned());
+    let placer = lethal_placer_of(&nbt);
+    let players = host.players().server_players();
+    let placer_ref = placer.and_then(|uuid| players.iter().find(|p| p.uuid() == uuid).copied());
+    let trigger = Identifier::parse(LETHAL_KILL_TRIGGER_ID).ok();
+    let outcome = match (placer_ref, trigger) {
+        (Some(player), Some(trigger)) => {
+            let outcome = Arc::new(Mutex::new(None));
+            let test = KillCritTest {
+                killed_type: "minecraft:cow".to_owned(),
+                outcome: Arc::clone(&outcome),
+            };
+            let result = player.trigger_criterion(host, &trigger, Arc::new(test));
+            let verdict = outcome.lock().ok().and_then(|slot| *slot);
+            format!("{result:?} verdict {verdict:?}")
+        }
+        _ => "no online placer".to_owned(),
+    };
+    say(
+        host,
+        format!(
+            "killprobe at {},{},{}: killcrit {killcrit}, pending {pending}, trigger {outcome}",
+            pos[0], pos[1], pos[2]
+        ),
+    );
+}
+
+/// `/extended_industrialization farmerout <x> <y> <z> <face>`: the harness surface for a
+/// farmer's output face (`OrientationComponent.outputDirection`), the one neighbour its item
+/// auto-extract pushes into. Both tiers share the saved word.
+fn set_farmer_output(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(face)) = (block_pos(command, "pos"), word(command, "face")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization farmerout <x> <y> <z> <face>",
+        );
+        return;
+    };
+    if face_of(face).is_none() {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    }
+    let base: &dyn Host = host;
+    let Some((_tier, entity)) = farmer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a farmer; nothing was changed.",
+        );
+        return;
+    };
+    let mut patch = Compound::new();
+    store_output_face(&mut patch, FARMER_OUTPUT_KEY, face);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(host, format!("Farmer output face set to {face}."));
+}
+
+/// `/extended_industrialization panelout <x> <y> <z> <face>`: the harness surface
+/// for a panel's sneak-wrench output face (`OrientationComponent.outputDirection`),
+/// which decides the one neighbour `EnergyHelper.autoOutput` pushes into.
+fn set_panel_output(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(face)) = (block_pos(command, "pos"), word(command, "face")) else {
+        say(
+            host,
+            "Usage: /extended_industrialization panelout <x> <y> <z> <face>",
+        );
+        return;
+    };
+    if face_of(face).is_none() {
+        say(
+            host,
+            format!("Unknown face '{face}': down, up, north, south, west or east."),
+        );
+        return;
+    }
+    let base: &dyn Host = host;
+    let Some((_spec, entity)) = panel_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a solar panel; nothing was changed.",
+        );
+        return;
+    };
+    let Some(nbt) = entity.data(base) else {
+        say(host, "No block entity there.");
+        return;
+    };
+    let mut config = panel_config(&nbt);
+    config.output_face = face.to_owned();
+    let mut patch = Compound::new();
+    store_panel_config(&mut patch, &config);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(host, format!("Panel output face set to {face}."));
+}
+
 fn set_transformer(host: &mut dyn ServerHost, command: &CommandInvocation) {
     let (Some(pos), Some(from), Some(to), Some(face)) = (
         block_pos(command, "pos"),
@@ -8728,34 +10437,28 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
         }
         target_tank = tier.steam_tank().unwrap_or(INPUT_TANK);
     }
-    // A farmer's tanks are inputs only: steam ahead of water on the steam tier, the water
-    // tank alone on electric.
+    // A farmer's tanks are inputs only: steam ahead of water on the steam tier; water and a
+    // fertilizer (the potency fluids) on electric.
     if let Some((tier, _)) = farmer {
-        let accepted = match tier.steam_tank() {
-            Some(steam_tank) => {
-                if fluid == STEAM {
-                    target_tank = steam_tank;
-                    true
-                } else if fluid == WATER {
-                    target_tank = tier.water_tank();
-                    true
-                } else {
-                    false
-                }
-            }
-            None => {
-                if fluid == WATER {
-                    target_tank = tier.water_tank();
-                    true
-                } else {
-                    false
-                }
-            }
+        let steam_tank = tier.steam_tank();
+        let fertilizer_tank = tier.fertilizer_tank();
+        let potency = crate::runtime::fertilizer_potency(fluid).is_some();
+        let accepted = if fluid == STEAM && steam_tank.is_some() {
+            target_tank = steam_tank.unwrap_or(0);
+            true
+        } else if fluid == WATER {
+            target_tank = tier.water_tank();
+            true
+        } else if fertilizer_tank.is_some() && potency {
+            target_tank = fertilizer_tank.unwrap_or(0);
+            true
+        } else {
+            false
         };
         if !accepted {
             say(
                 host,
-                match tier.steam_tank() {
+                match steam_tank {
                     Some(steam_tank) => format!(
                         "The {}'s tanks hold {STEAM} (tank {}) or {WATER} (tank {}) only; nothing was inserted.",
                         tier.id(),
@@ -8763,7 +10466,7 @@ fn fill_fluid(host: &mut dyn ServerHost, command: &CommandInvocation) {
                         tier.water_tank()
                     ),
                     None => format!(
-                        "The {}'s input tank holds {WATER} only; nothing was inserted.",
+                        "The {}'s tanks hold {WATER} (tank 0) or a fertilizer (tank 1) only; nothing was inserted.",
                         tier.id()
                     ),
                 },
@@ -9098,6 +10801,8 @@ fn panel_line(
     let cell_id = stack.as_ref().map(|stack| stack.item().id(host));
     let level = entity.level(host);
     let sun = level.map_or_else(|| Sun::at(0).blocked(), |level| sun_at(host, level, pos));
+    let config = panel_config(&nbt);
+    let signal = level.is_some_and(|level| level.has_neighbor_signal(host, pos));
     let now = level.and_then(|level| level.game_time(host)).unwrap_or(0);
     let status = panel.status(cell, sun, water, spec.tier);
     let cell_text = match (cell_id, status.cell) {
@@ -9127,7 +10832,7 @@ fn panel_line(
         Weather::Thundering => "storm",
     };
     Some(format!(
-        "{} at {},{},{}: {}/{} FE ({} EU), cell {cell_text}, water {water_text}, sunlight {} sky {} {weather}, rate {} FE/t, t={now}",
+        "{} at {},{},{}: {}/{} FE ({} EU), output {}, cell {cell_text}, water {water_text}, sunlight {} sky {} {weather}, redstone {} signal {} allowed {}, rate {} FE/t, t={now}",
         spec.id,
         pos[0],
         pos[1],
@@ -9135,8 +10840,12 @@ fn panel_line(
         status.energy,
         status.capacity_fe,
         status.eu,
+        config.output_face,
         status.sun.time(),
         yes_no(status.sun.sky() == Sky::Clear),
+        config.redstone.word(),
+        if signal { "high" } else { "low" },
+        yes_no(config.allows(signal)),
         status.rate_fe,
     ))
 }
@@ -9759,7 +11468,7 @@ impl ItemPart for ElectricItem {
             {
                 return None;
             }
-            saber_sweep(server, player, spec);
+            saber_sweep(server, player, spec, event.stack);
             let group = server.item_cooldown_group(event.stack);
             let _ = player.set_item_cooldown(server, &group, 20);
             return Some(InteractionResult::Success);
@@ -9933,49 +11642,230 @@ const SHEEP_WOOL: [&str; 16] = [
     "minecraft:black_wool",
 ];
 
-/// The saber's sweep, instant form (deviation: upstream's travelling
-/// `NanoSaberSweepEntity` is not registered here): every living non-player
-/// within 4.5 blocks and the facing 120-degree cone takes the player's
-/// attack damage (1 + the saber's modifier; the quantum saber's infinite
-/// damage is the recorded MI-attribute gap, so it hits with the saber's).
-fn saber_sweep(host: &mut dyn ServerHost, player: PlayerRef, spec: ToolSpec) {
+/// What one travelling sweep remembers (`NanoSaberSweepEntity`'s saved data):
+/// its tick count, hurt power (as bits, so the quantum maximum rides exact),
+/// the owner's entity id and the beheading/quantum flags. The default is a
+/// sweep nobody configured (a summoned row): power 0, no owner.
+#[derive(Clone, Debug, mod_api::Wire)]
+struct SweepState {
+    ticks: u64,
+    power_bits: u32,
+    owner_id: u32,
+    beheading: bool,
+    quantum: bool,
+    /// The spawn point the travel segment is computed from (deviation 42:
+    /// the row's position does not advance at this pin).
+    origin: [f64; 3],
+    /// Blocks a tick along the look (upstream's deltaMovement).
+    velocity: [f64; 3],
+}
+
+fn sweep_state_default() -> SweepState {
+    SweepState {
+        ticks: 0,
+        power_bits: 0,
+        owner_id: 0,
+        beheading: false,
+        quantum: false,
+        origin: [0.0, 0.0, 0.0],
+        velocity: [0.0, 0.0, 0.0],
+    }
+}
+
+fn encode_sweep_state(state: &SweepState) -> Result<Compound, AttachmentError> {
+    let mut out = Compound::new();
+    out.insert("Ticks".into(), Tag::Long(state.ticks as i64));
+    out.insert("PowerBits".into(), Tag::Int(state.power_bits as i32));
+    out.insert("Owner".into(), Tag::Int(state.owner_id as i32));
+    out.insert("Beheading".into(), Tag::Int(i32::from(state.beheading)));
+    out.insert("Quantum".into(), Tag::Int(i32::from(state.quantum)));
+    for (axis, key) in [(0, "Ox"), (1, "Oy"), (2, "Oz")] {
+        out.insert(key.into(), Tag::Long(state.origin[axis].to_bits() as i64));
+    }
+    for (axis, key) in [(0, "Vx"), (1, "Vy"), (2, "Vz")] {
+        out.insert(key.into(), Tag::Long(state.velocity[axis].to_bits() as i64));
+    }
+    Ok(out)
+}
+
+fn decode_sweep_state(data: &Compound) -> Result<SweepState, AttachmentError> {
+    let int_of = |key: &str| match data.get(&key.into()) {
+        Some(Tag::Int(value)) => *value,
+        _ => 0,
+    };
+    let long_of = |key: &str| match data.get(&key.into()) {
+        Some(Tag::Long(value)) => *value,
+        _ => 0,
+    };
+    let ticks = match data.get(&"Ticks".into()) {
+        Some(Tag::Long(value)) => (*value).max(0) as u64,
+        _ => 0,
+    };
+    let point_of = |keys: [&str; 3]| {
+        [
+            f64::from_bits(long_of(keys[0]) as u64),
+            f64::from_bits(long_of(keys[1]) as u64),
+            f64::from_bits(long_of(keys[2]) as u64),
+        ]
+    };
+    Ok(SweepState {
+        ticks,
+        power_bits: int_of("PowerBits") as u32,
+        owner_id: int_of("Owner") as u32,
+        beheading: int_of("Beheading") != 0,
+        quantum: int_of("Quantum") != 0,
+        origin: point_of(["Ox", "Oy", "Oz"]),
+        velocity: point_of(["Vx", "Vy", "Vz"]),
+    })
+}
+
+/// The sweep's saved state (`addAdditionalSaveData`: Ticks/Quantum/Power,
+/// plus the owner and mode rides upstream keeps on the entity).
+/// `sync: false`: the client renderer (nano/quantum model) is not ported.
+static SWEEP_STATE: AttachmentType<SweepState> = AttachmentType {
+    namespace: "extended_industrialization",
+    name: "nano_saber_sweep_state",
+    default: sweep_state_default,
+    codec: Some(AttachmentCodec {
+        encode: encode_sweep_state,
+        decode: decode_sweep_state,
+    }),
+    copy_on_death: false,
+    sync: false,
+};
+
+/// The travelling sweep's Part: its `general_entity_tick` is upstream's
+/// `NanoSaberSweepEntity.tick` (segment clip, expanded-box hits, move,
+/// 200-tick discard).
+struct SweepPart;
+
+#[mod_api::horizon_part]
+impl EntityPart for SweepPart {
+    fn general_entity_tick(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut GeneralEntityTickEvent<'_>,
+    ) {
+        sweep_tick(host, event.entity);
+    }
+}
+
+impl EntityPartState for SweepPart {
+    type Data = SweepState;
+
+    const DATA: &'static AttachmentType<SweepState> = &SWEEP_STATE;
+}
+
+/// One sweep tick (`NanoSaberSweepEntity.tick` :164-195): discard at 200
+/// ticks or when the owner is gone, clip this tick's segment (a block hit
+/// discards), hurt every living entity in the bounding box expanded toward
+/// the movement (never the sweep itself or its owner), then count the tick.
+/// Travel is computed from state (origin + velocity*ticks): the pin does
+/// not move a general row - its tick dispatches only
+/// (entities/general/tick.rs) and `teleport_to` does not place a general
+/// row (place_teleport_in_level's Target::General arm is empty), measured
+/// in game on runs 49666576541/49676702698 (3-block hit, 10-block miss).
+/// The row therefore stays at its spawn point until discarded; the
+/// segment, hits and discard are upstream's.
+fn sweep_tick(host: &mut dyn ServerHost, entity: EntityRef) {
+    let Ok(state) = SweepPart::state(&*host, entity) else {
+        return;
+    };
+    if sweep_expired(state.ticks) {
+        let _ = entity.discard(host);
+        return;
+    }
+    let Some(level) = entity.level(&*host) else {
+        return;
+    };
+    let owner = if state.owner_id == 0 {
+        None
+    } else {
+        host.entity(state.owner_id)
+    };
+    if state.owner_id != 0 && owner.is_none() {
+        let _ = entity.discard(host);
+        return;
+    }
+    let (start, end) = sweep_segment(state.origin, state.velocity, state.ticks);
+    // The pin's clip has no fluid mode (ClipFluid::None only); upstream
+    // clips BLOCK.COLLIDER with Fluid.ANY. A block hit on the segment
+    // discards before this segment's entity hits (see deviation 42 note).
+    let block_hit = level
+        .clip(&*host, start, end, ClipBlock::Collider, ClipFluid::None)
+        .is_some_and(|hit| !hit.miss);
+    if sweep_wall_discards(block_hit) {
+        let _ = entity.discard(host);
+        return;
+    }
+    let half_width = SWEEP_WIDTH / 2.0;
+    let boxed_min = [start[0] - half_width, start[1], start[2] - half_width];
+    let boxed_max = [
+        start[0] + half_width,
+        start[1] + SWEEP_HEIGHT,
+        start[2] + half_width,
+    ];
+    let (min, max) = sweep_expand_towards(boxed_min, boxed_max, state.velocity);
+    if let Some(entities) = level.entities_in(&*host, min, max) {
+        let damage_type = sweep_damage_type(state.beheading);
+        let amount = f32::from_bits(state.power_bits);
+        for target in entities {
+            if target.id() == entity.id()
+                || owner.is_some_and(|owner| target.id() == owner.id())
+                || host.living(target).is_none()
+            {
+                continue;
+            }
+            let _ = target.hurt(host, damage_type, amount, Some(entity), owner);
+        }
+    }
+    let _ = SweepPart::edit_state(host, entity, |_, state| {
+        state.ticks += 1;
+    });
+}
+
+/// The saber's sweep (`ElectricToolItem.sweep` :876-895): spawn the
+/// travelling sweep entity at the upstream spawn point with the look
+/// velocity (3 blocks a tick), its power the attacker's attack damage or
+/// `Integer.MAX_VALUE` for the quantum saber, beheading from the tool's
+/// mode. The 8192 EU cost and 20-tick cooldown are paid by the caller.
+fn saber_sweep(host: &mut dyn ServerHost, player: PlayerRef, spec: ToolSpec, stack: &ItemStack) {
     let Some(level) = player.level(&*host) else {
         return;
     };
     let body = player.entity();
-    let Some(at) = body.position(&*host) else {
+    let (Some(pos), Some(eye), Some(rotation)) = (
+        body.position(&*host),
+        body.eye_position(&*host),
+        body.rotation(&*host),
+    ) else {
         return;
     };
-    let yaw = body.head_yaw(&*host).map_or(0.0, f64::from).to_radians();
-    let facing = [-yaw.sin(), yaw.cos()];
-    let damage = (1.0 + spec.attack_damage) as f32;
-    let min = [at[0] - 5.0, at[1] - 2.5, at[2] - 5.0];
-    let max = [at[0] + 5.0, at[1] + 2.5, at[2] + 5.0];
-    let Some(entities) = level.entities_in(&*host, min, max) else {
+    let look = look_vector(rotation[0], rotation[1]);
+    let spawn_pos = sweep_spawn_point(pos, eye[1] - pos[1], look);
+    let target = [
+        eye[0] + look[0] * 100.0,
+        eye[1] + look[1] * 100.0,
+        eye[2] + look[2] * 100.0,
+    ];
+    let velocity = sweep_velocity(sweep_direction(spawn_pos, target));
+    let quantum = spec.kind == ToolKind::QuantumSaber;
+    let power = sweep_damage(quantum, spec.attack_damage);
+    let beheading = tool_state_of(stack, spec.kind).mode == ToolMode::Beheading;
+    let mut spawn = EntitySpawn::new(SpawnBody::General);
+    spawn.velocity = velocity;
+    let Some(entity) = level.spawn_entity(host, SWEEP_ENTITY_ID, spawn_pos, &spawn) else {
         return;
     };
-    for entity in entities {
-        if entity.id() == body.id() || host.living(entity).is_none() {
-            continue;
-        }
-        let Some(pos) = entity.position(&*host) else {
-            continue;
-        };
-        let dx = pos[0] - at[0];
-        let dy = pos[1] - at[1];
-        let dz = pos[2] - at[2];
-        let horizontal = (dx * dx + dz * dz).sqrt();
-        if horizontal > 4.5 || dy.abs() > 2.5 {
-            continue;
-        }
-        if horizontal > 1.2 {
-            let dot = (dx * facing[0] + dz * facing[1]) / horizontal;
-            if dot < 0.5 {
-                continue;
-            }
-        }
-        let _ = entity.hurt(host, "minecraft:generic", damage, None, None);
-    }
+    let owner_id = body.id();
+    let _ = SweepPart::edit_state(host, entity, |_, state| {
+        state.owner_id = owner_id;
+        state.power_bits = power.to_bits();
+        state.beheading = beheading;
+        state.quantum = quantum;
+        state.origin = spawn_pos;
+        state.velocity = velocity;
+    });
 }
 
 /// `player_break_speed`: a held electric tool rescales the dig (0 flat, the
@@ -10396,6 +12286,23 @@ pub(crate) fn electric_attribute_modifiers(event: &mut ItemAttributeModifierEven
             && !tool_has_energy(spec.kind, item_energy_of(event.stack, spec.capacity_fe))
         {
             event.modifiers.clear();
+            return;
+        }
+        if spec.kind == ToolKind::QuantumSaber {
+            // Upstream's quantum saber carries only the infinite-damage
+            // modifier (`ElectricToolItem.getDefaultAttributeModifiers`):
+            // no attack-damage entry of its own.
+            event.modifiers.clear();
+            if let (Ok(modifier_id), Ok(attribute)) = (
+                Identifier::parse("extended_industrialization:base_infinite_damage"),
+                Identifier::parse("extended_industrialization:infinite_damage"),
+            ) {
+                event.modifiers.add(
+                    attribute,
+                    AttributeModifier::new(modifier_id, 1.0, AttributeOperation::AddValue),
+                    EquipmentSlotGroup::MainHand,
+                );
+            }
         }
         return;
     }
@@ -10405,6 +12312,31 @@ pub(crate) fn electric_attribute_modifiers(event: &mut ItemAttributeModifierEven
     if !suit_has_energy(&spec, item_energy_of(event.stack, spec.capacity_fe)) {
         event.modifiers.clear();
         return;
+    }
+    if spec.quantum {
+        // Every quantum piece grants +1 quantum armor, activated or not
+        // (`NanoSuitArmorItem.getModifiedDefaultAttributeModifiers`); the
+        // roll that reads it lives in `living_incoming_damage`.
+        let group = match spec.slot {
+            "head" => EquipmentSlotGroup::Head,
+            "chest" => EquipmentSlotGroup::Chest,
+            "legs" => EquipmentSlotGroup::Legs,
+            _ => EquipmentSlotGroup::Feet,
+        };
+        let modifier_id = format!(
+            "extended_industrialization:nano_quantum_armor_{}",
+            spec.slot
+        );
+        if let (Ok(modifier_id), Ok(attribute)) = (
+            Identifier::parse(&modifier_id),
+            Identifier::parse("extended_industrialization:quantum_armor"),
+        ) {
+            event.modifiers.add(
+                attribute,
+                AttributeModifier::new(modifier_id, 1.0, AttributeOperation::AddValue),
+                group,
+            );
+        }
     }
     if !suit_on_of(event.stack) {
         return;
@@ -10436,6 +12368,57 @@ pub(crate) fn electric_attribute_modifiers(event: &mut ItemAttributeModifierEven
         }
         _ => {}
     }
+}
+
+/// Worn quantum-piece counts by player entity id, refreshed every player
+/// tick by `worn_suit_tick`: `living_incoming_damage` is handed the level
+/// only (`LevelRandomHost`) and cannot read worn equipment itself (the
+/// artifacts precedent).
+static QUANTUM_PIECES: Mutex<Vec<(i32, u32)>> = Mutex::new(Vec::new());
+
+fn quantum_pieces_of(entity: i32) -> u32 {
+    QUANTUM_PIECES
+        .lock()
+        .expect("the quantum pieces lock is held")
+        .iter()
+        .find(|(id, _)| *id == entity)
+        .map_or(0, |(_, pieces)| *pieces)
+}
+
+/// `LivingIncomingDamageEvent`: the two MI attribute readers this package
+/// carries (deviation 42, amended). A quantum-saber weapon sets the amount
+/// to `Integer.MAX_VALUE` (`MI.java`); a victim wearing quantum pieces
+/// rolls pieces/4 and the hit is cancelled when the roll falls under it
+/// (`MIArmorEffects`).
+pub(crate) fn quantum_damage(
+    level: &mut dyn LevelRandomHost,
+    event: &mut LivingIncomingDamageEvent<'_>,
+) -> Flow {
+    if event.cancelled {
+        return Flow::Continue;
+    }
+    let weapon_is_quantum = event.weapon.is_some_and(|stack| {
+        mod_api::__private::item_key_id(stack.item())
+            == Some("extended_industrialization:nano_quantum_saber")
+    });
+    if weapon_is_quantum {
+        let amount = infinite_damage_amount(true, event.container.new_damage());
+        event.container.set_new_damage(amount);
+    }
+    let pieces = quantum_pieces_of(event.entity);
+    if pieces > 0 {
+        let roll = level.random().map(|mut random| {
+            let roll = random.next_double();
+            let _ = level.set_random(random);
+            roll
+        });
+        if let Some(roll) = roll
+            && quantum_armor_prevents(pieces, roll)
+        {
+            return Flow::Cancel;
+        }
+    }
+    Flow::Continue
 }
 
 /// `armor_hurt`: a charged worn piece pays its 1024 EU damage cost per hit
@@ -10484,6 +12467,7 @@ pub(crate) fn worn_suit_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     let abilities = player.abilities(&*host);
     let flying = abilities.as_ref().is_some_and(|abilities| abilities.flying);
     let mut flight_provided = false;
+    let mut quantum_pieces = 0u32;
     for slot_word in ["head", "chest", "legs", "feet"] {
         let Some(slot) = equipment_slot_of(slot_word) else {
             continue;
@@ -10496,6 +12480,9 @@ pub(crate) fn worn_suit_tick(host: &mut dyn ServerHost, player: PlayerRef) {
             continue;
         };
         let energy = item_energy_of(&stack, spec.capacity_fe);
+        if spec.quantum {
+            quantum_pieces += 1;
+        }
         let providing = suit_has_energy(&spec, energy) && suit_on_of(&stack);
         match spec.ability {
             SuitAbility::NightVision => {
@@ -10545,6 +12532,17 @@ pub(crate) fn worn_suit_tick(host: &mut dyn ServerHost, player: PlayerRef) {
                 }
             }
             SuitAbility::None => {}
+        }
+    }
+    // Refresh the quantum-armor reader's worn count for this player.
+    if let Ok(entity) = i32::try_from(player.entity().id()) {
+        let mut cache = QUANTUM_PIECES
+            .lock()
+            .expect("the quantum pieces lock is held");
+        if let Some(entry) = cache.iter_mut().find(|(id, _)| *id == entity) {
+            entry.1 = quantum_pieces;
+        } else {
+            cache.push((entity, quantum_pieces));
         }
     }
     // Flight is the game's own grant (creative) or a providing piece's; a
@@ -10685,6 +12683,108 @@ fn tool_set_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
     write_item_data(&mut stack, data);
     set_held_stack(host, player, Hand::Main, stack);
     say(host, format!("Tool {what} set to {value}."));
+}
+
+/// `/extended_industrialization speedstep <up|down>`: the server half of the
+/// Alt-wheel (`ModifyElectricToolSpeedPacket` :19-41) — one notch on the
+/// held adjustable tool's speed, clamped 1..10, written through its slot.
+/// The client wheel hook sends this as the player's own chat (the
+/// buildinggadgets2 form), since only the server writes the stack.
+fn speed_step_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(dir) = word(command, "dir") else {
+        say(
+            host,
+            "Usage: /extended_industrialization speedstep <up|down>",
+        );
+        return;
+    };
+    let increase = match dir {
+        "up" => true,
+        "down" => false,
+        _ => {
+            say(
+                host,
+                format!("Unknown direction {dir}; nothing was changed."),
+            );
+            return;
+        }
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Hold an adjustable electric tool first.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(mut stack) = place.stack(host) else {
+        say(host, "Hold an adjustable electric tool first.");
+        return;
+    };
+    let base: &dyn Host = host;
+    let id = stack.item().id(base);
+    let Some(spec) = tool_of(&id).filter(|spec| spec.adjustable_speed) else {
+        say(
+            host,
+            "That tool has no adjustable speed; nothing was changed.",
+        );
+        return;
+    };
+    let current = tool_state_of(&stack, spec.kind).speed;
+    let next = tool_speed_step(current, increase);
+    if next == current {
+        say(host, format!("Tool speed already at {current}."));
+        return;
+    }
+    let mut data = item_data_of(&stack);
+    data.insert(SPEED_KEY.into(), Tag::Int(next as i32));
+    write_item_data(&mut stack, data);
+    set_held_stack(host, player, Hand::Main, stack);
+    say(host, format!("Tool speed set to {next}."));
+}
+
+/// `mouse_scrolling`: Alt held with an adjustable-speed tool in the main
+/// hand steps its speed setting (`EIClient.java:78-95`). The client cannot
+/// write the stack, so it sends the speedstep command as the player's own
+/// chat (the buildinggadgets2 form); the notch is taken either way, so the
+/// hotbar does not scroll away from the tool.
+pub(crate) fn scroll_speed(host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
+    // GLFW modifier bit for Alt (the pin's glfw_modifiers packs alt as 4).
+    const ALT: u32 = 4;
+    if event.modifiers & ALT == 0 {
+        return Flow::Continue;
+    }
+    let steps = event.accumulated[1];
+    if steps == 0 {
+        return Flow::Continue;
+    }
+    let Some(player) = host.local_player() else {
+        return Flow::Continue;
+    };
+    let Some(slot) = player
+        .selected_slot(&*host)
+        .and_then(|slot| u32::try_from(slot).ok())
+    else {
+        return Flow::Continue;
+    };
+    let Some(stack) = player
+        .inventory_slots(&*host)
+        .and_then(|slots| slots.into_iter().find(|(at, _)| *at == slot))
+        .map(|(_, stack)| stack)
+    else {
+        return Flow::Continue;
+    };
+    let id = stack.item().id(&*host);
+    let Some(spec) = tool_of(&id).filter(|spec| spec.adjustable_speed) else {
+        return Flow::Continue;
+    };
+    let speed = tool_state_of(&stack, spec.kind).speed;
+    let increase = steps > 0;
+    if increase {
+        if speed < 10 {
+            let _ = host.send_chat("/extended_industrialization speedstep up");
+        }
+    } else if speed > 1 {
+        let _ = host.send_chat("/extended_industrialization speedstep down");
+    }
+    Flow::Cancel
 }
 
 /// `/extended_industrialization suit`: every worn piece's line.
@@ -10900,14 +13000,43 @@ fn steam_trigger_fuel(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) 
     let Some(mut stack) = place.stack(host) else {
         return false;
     };
-    let (mut state, fuel_burn) = steam_state_of(&stack);
-    let burn = move |_: &str| fuel_burn;
-    if !state.use_fuel(&burn) {
+    let (mut state, cached_burn) = steam_state_of(&stack);
+    let stored = state.fuel.clone().filter(|_| state.fuel_count > 0);
+    if !state.use_fuel(&|_: &str| cached_burn) {
         return false;
+    }
+    let mut fuel_burn = cached_burn;
+    // `SteamChainsawItem.consumeFuel`: a burnt stack's crafting remainder goes
+    // back into the tool's containing-item slot (ignoreFilter, ignoreLock).
+    if let Some(burnt) = stored {
+        let base: &dyn Host = host;
+        if let Some((id, count, max_stack, burn)) = steam_remainder_of(base, &burnt)
+            && state.insert_remainder(&id, count, max_stack) > 0
+        {
+            // The cached burn belongs to the stored resource, which is the
+            // remainder's now, not the burnt fuel's.
+            fuel_burn = burn;
+        }
     }
     write_steam_state(&mut stack, &state, fuel_burn);
     set_held_stack(host, player, hand, stack);
     true
+}
+
+/// The crafting remainder of the fuel item `burnt_id` with the values
+/// `ContainerItem.ItemHandler.insertItem` needs: its id, its count, the host's
+/// max stack for it and its burn time (0 when it is not a fuel).
+fn steam_remainder_of(host: &dyn Host, burnt_id: &str) -> Option<(String, u32, u32, i32)> {
+    let key = host.item_key(&Identifier::parse(burnt_id).ok()?)?;
+    let stack = ItemStack::new(key, 1)?;
+    let remainder = host.item_crafting_remainder(&stack)?;
+    let item = remainder.item();
+    Some((
+        item.id(host).to_owned(),
+        remainder.count(),
+        host.max_stack_size(item).unwrap_or(64),
+        host.item_burn_time(item).unwrap_or(0).max(0),
+    ))
 }
 
 /// The `player_set_inventory_slot` number of an `inventory_tick` slot
@@ -11182,6 +13311,37 @@ impl ItemPart for SteamItem {
 /// canned food for 256 EU, the tin can coming back to the carrier.
 struct FeederItem;
 
+/// The feeder's nested container rows: for every inventory stack with an
+/// `ITEM_ITEMS` handler, each slot's item id - (inventory slot, inner slot, id)
+/// in read order. The handler is the game's default provider, covering
+/// `minecraft:container` and `minecraft:bundle_contents`.
+fn feeder_nested_rows(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    slots: &[(u32, ItemStack)],
+) -> Vec<(u32, usize, String)> {
+    let mut rows = Vec::new();
+    for (slot, _) in slots {
+        let place = ItemPlace::PlayerSlot {
+            player: player.uuid(),
+            slot: i32::try_from(*slot).unwrap_or(i32::MAX),
+        };
+        let Some(handler) = place.capability(host, &ITEM_ITEMS) else {
+            continue;
+        };
+        for index in 0..handler.size(host) {
+            if let Some(resource) = handler.resource(host, index) {
+                rows.push((
+                    *slot,
+                    index,
+                    resource.as_stack().item().id(host).to_string(),
+                ));
+            }
+        }
+    }
+    rows
+}
+
 #[mod_api::horizon_part]
 impl ItemPart for FeederItem {
     fn inventory_tick(&self, host: &mut dyn ServerHost, event: &mut InventoryTickEvent<'_>) {
@@ -11210,13 +13370,7 @@ impl ItemPart for FeederItem {
             .iter()
             .find(|(_, stack)| stack.item().id(base) == ROBOT_FEEDER_ID)
             .cloned();
-        let canned = slots
-            .iter()
-            .find(|(_, stack)| stack.item().id(base) == CANNED_FOOD_ID)
-            .cloned();
-        let (Some((feeder_slot, mut feeder_stack)), Some((canned_slot, mut canned_stack))) =
-            (feeder, canned)
-        else {
+        let Some((feeder_slot, mut feeder_stack)) = feeder else {
             return;
         };
         let held = item_energy_of(&feeder_stack, FEEDER_CAPACITY_FE);
@@ -11226,21 +13380,80 @@ impl ItemPart for FeederItem {
         let instabuild = player
             .abilities(base)
             .is_some_and(|abilities| abilities.instabuild);
+        // Upstream's extraction order: the main inventory's loose stacks, then
+        // nested item-handler contents (the Curios mod slots sit between them
+        // and are blocked at this pin).
+        let loose: Vec<(u32, String)> = slots
+            .iter()
+            .map(|(slot, stack)| (*slot, stack.item().id(base).to_string()))
+            .collect();
+        let nested = feeder_nested_rows(host, player, &slots);
+        let loose_rows: Vec<(u32, &str)> = loose
+            .iter()
+            .map(|(slot, id)| (*slot, id.as_str()))
+            .collect();
+        let nested_rows: Vec<(u32, usize, &str)> = nested
+            .iter()
+            .map(|(container, inner, id)| (*container, *inner, id.as_str()))
+            .collect();
+        let Some(source) = feeder_first_source(&loose_rows, &nested_rows, CANNED_FOOD_ID) else {
+            return;
+        };
         // Take the canned food, eat it, return the tin can, pay 256 EU.
-        let _ = canned_stack.set_count(canned_stack.count().saturating_sub(1));
-        if canned_stack.count() == 0 {
-            let _ = player.set_inventory_slot(host, canned_slot, None);
-        } else {
-            let _ = player.set_inventory_slot(host, canned_slot, Some(canned_stack));
-        }
+        let origin = match source {
+            FeederSource::Loose(slot) => {
+                let Some((_, mut stack)) = slots.iter().find(|(s, _)| *s == slot).cloned() else {
+                    return;
+                };
+                let _ = stack.set_count(stack.count().saturating_sub(1));
+                if stack.count() == 0 {
+                    let _ = player.set_inventory_slot(host, slot, None);
+                } else {
+                    let _ = player.set_inventory_slot(host, slot, Some(stack));
+                }
+                None
+            }
+            FeederSource::Nested { container, inner } => {
+                let place = ItemPlace::PlayerSlot {
+                    player: player.uuid(),
+                    slot: i32::try_from(container).unwrap_or(i32::MAX),
+                };
+                let Some(handler) = place.capability(host, &ITEM_ITEMS) else {
+                    return;
+                };
+                let Some(resource) = handler.resource(host, inner) else {
+                    return;
+                };
+                let taken = host.transaction(|host, tx| {
+                    Ok::<u32, ()>(handler.extract(host, tx, inner, &resource, 1))
+                });
+                if !matches!(taken, Ok(1)) {
+                    return;
+                }
+                Some((handler, inner))
+            }
+        };
         if !player.feed(host, CANNED_NUTRITION, CANNED_SATURATION_MODIFIER) {
             return;
         }
-        if !instabuild
-            && let Ok(identifier) = Identifier::parse(TIN_CAN_ID)
-            && let Some(key) = host.item_key(&identifier)
-        {
-            let _ = player.give_stack(host, ItemStack::of(key));
+        if !instabuild {
+            let can = Identifier::parse(TIN_CAN_ID)
+                .ok()
+                .and_then(|identifier| host.item_key(&identifier))
+                .map(ItemStack::of);
+            let returned = match (&origin, &can) {
+                (Some((handler, inner)), Some(can)) => {
+                    let resource = ItemResource::of(can);
+                    let inserted = host.transaction(|host, tx| {
+                        Ok::<u32, ()>(handler.insert(host, tx, *inner, &resource, 1))
+                    });
+                    matches!(inserted, Ok(count) if count > 0)
+                }
+                _ => false,
+            };
+            if !returned && let Some(can) = can {
+                let _ = player.give_stack(host, can);
+            }
         }
         apply_item_energy(
             &mut feeder_stack,
@@ -11412,6 +13625,41 @@ fn steam_fuel_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
         host,
         format!("Steam fuel inserted {inserted} of {item_id}; store {fuel}."),
     );
+}
+
+/// `/extended_industrialization steamtake <count>`: the containing-item slot's
+/// extract on the held chainsaw (the GUI click the command replaces).
+fn steam_take_command(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let Some(count) = integer(command, "count") else {
+        say(host, "Usage: /extended_industrialization steamtake <count>");
+        return;
+    };
+    let Some(player) = host.players().acting_player() else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let place = hand_place(player, Hand::Main);
+    let Some(mut stack) = place.stack(host) else {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    };
+    let base: &dyn Host = host;
+    if stack.item().id(base) != STEAM_CHAINSAW_ID {
+        say(host, "Hold a steam chainsaw first.");
+        return;
+    }
+    let (mut state, mut cached_burn) = steam_state_of(&stack);
+    let taken = state.take_fuel(u32::try_from(count.max(0)).unwrap_or(0));
+    if state.fuel.is_none() {
+        cached_burn = 0;
+    }
+    write_steam_state(&mut stack, &state, cached_burn);
+    set_held_stack(host, player, Hand::Main, stack);
+    let fuel = match (&state.fuel, state.fuel_count) {
+        (Some(id), held) if held > 0 => format!("{id} x{held}"),
+        _ => "none".to_owned(),
+    };
+    say(host, format!("Steam fuel taken {taken}; store {fuel}."));
 }
 
 /// The feeder stack in the acting player's inventory, with its slot number.
@@ -12151,8 +14399,12 @@ mod tests {
         );
         assert_eq!(steam.faces.len(), 6);
         let electric = farmer_tanks(FarmerTier::Electric);
-        assert_eq!(electric.tanks, vec![16_000], "the water tank alone");
-        assert_eq!(electric.inputs, vec![0]);
+        assert_eq!(
+            electric.tanks,
+            vec![16_000, 16_000],
+            "the water tank then the fertilizer tank"
+        );
+        assert_eq!(electric.inputs, vec![0, 1]);
         assert!(electric.outputs.is_empty());
         let battery = battery();
         assert_eq!(
@@ -12168,6 +14420,26 @@ mod tests {
         );
         assert_eq!(container.inputs, vec![0, 1]);
         assert_eq!(container.outputs, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_farmers_enchantment_module_reads_back_from_its_saved_id() {
+        let mut nbt = Compound::new();
+        assert_eq!(farmer_module(&nbt), None, "nothing saved is no module");
+        nbt.insert(
+            FARMER_MODULE_KEY.into(),
+            Tag::String("extended_industrialization:looting_module".into()),
+        );
+        assert_eq!(
+            farmer_module(&nbt).map(|module| (module.level, module.eu_cost)),
+            Some((1, 32)),
+            "the looting module at the LV fallback"
+        );
+        nbt.insert(
+            FARMER_MODULE_KEY.into(),
+            Tag::String("extended_industrialization:unknown_module".into()),
+        );
+        assert_eq!(farmer_module(&nbt), None, "an unregistered id is no module");
     }
 
     #[test]

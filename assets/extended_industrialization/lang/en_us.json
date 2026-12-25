@@ -150,5 +150,9 @@
   "item.extended_industrialization.potassium_hydroxide_bucket": "Potassium Hydroxide Bucket",
   "block.extended_industrialization.npk_fertilizer": "NPK Fertilizer",
   "item.extended_industrialization.npk_fertilizer_bucket": "NPK Fertilizer Bucket",
-  "item.extended_industrialization.looting_module": "Looting Module"
+  "item.extended_industrialization.looting_module": "Looting Module",
+  "entity.extended_industrialization.nano_saber_sweep": "Nano Saber Sweep",
+  "death.attack.extended_industrialization.nano_saber_sweep": "%1$s was vaporized",
+  "death.attack.extended_industrialization.nano_saber_sweep.player": "%1$s was vaporized by %2$s",
+  "death.attack.extended_industrialization.nano_saber_sweep.item": "%1$s was vaporized by %2$s using %3$s"
 }

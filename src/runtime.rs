@@ -866,6 +866,17 @@ impl PanelTier {
         self.capacity_eu() * FE_PER_EU
     }
 
+    /// The shared cable-tier vocabulary this panel's voltage names (the one
+    /// [`transformer_neighbour_tier`] answers neighbours in).
+    #[must_use]
+    pub const fn cable_tier(self) -> TeslaTier {
+        match self {
+            Self::Lv => TeslaTier::Lv,
+            Self::Mv => TeslaTier::Mv,
+            Self::Hv => TeslaTier::Hv,
+        }
+    }
+
     /// The tier an id part names.
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tier| tier.id() == id)
@@ -1247,6 +1258,99 @@ impl Panel {
     }
 }
 
+/// The faces a panel's output direction may name.
+pub const PANEL_FACES: &[&str] = &["north", "south", "west", "east", "up", "down"];
+/// A fresh panel's output face: `OrientationComponent`'s default before a placer
+/// turns it (`onPlaced` sets it to the placer's view, down for this machine).
+pub const PANEL_DEFAULT_OUTPUT: &str = "north";
+
+/// A solar panel's saved configuration, as two words in its block entity's compound:
+/// upstream saves `OrientationComponent`'s `outputDirection` and the
+/// `RedstoneControlComponent`'s module stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelSaved {
+    /// The output face's word (default north).
+    pub output_face: String,
+    /// The redstone mode's word (default none: no module fitted).
+    pub redstone: String,
+}
+
+impl Default for PanelSaved {
+    fn default() -> Self {
+        Self {
+            output_face: PANEL_DEFAULT_OUTPUT.to_owned(),
+            redstone: String::new(),
+        }
+    }
+}
+
+/// One solar panel's configuration: where its buffer auto-outputs
+/// (`EnergyHelper.autoOutput(this, orientation, tier, extractable)`) and how its
+/// redstone control gates the generator (`doAllowNormalOperation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelConfig {
+    /// The configured output face's word.
+    pub output_face: String,
+    /// The redstone control's signal polarity.
+    pub redstone: RedstoneControl,
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PanelConfig {
+    /// A fresh panel: output north, no redstone module fitted.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            output_face: PANEL_DEFAULT_OUTPUT.to_owned(),
+            redstone: RedstoneControl::Ignore,
+        }
+    }
+
+    /// The configuration a saved form describes; an unknown face reads as north
+    /// and an unknown mode as no module.
+    #[must_use]
+    pub fn from_saved(saved: &PanelSaved) -> Self {
+        Self {
+            output_face: if PANEL_FACES.contains(&saved.output_face.as_str()) {
+                saved.output_face.clone()
+            } else {
+                PANEL_DEFAULT_OUTPUT.to_owned()
+            },
+            redstone: RedstoneControl::from_word(&saved.redstone)
+                .unwrap_or(RedstoneControl::Ignore),
+        }
+    }
+
+    /// The saved form of this configuration.
+    #[must_use]
+    pub fn saved(&self) -> PanelSaved {
+        PanelSaved {
+            output_face: self.output_face.clone(),
+            redstone: self.redstone.word().to_owned(),
+        }
+    }
+
+    /// Whether the generator may tick at this neighbor signal
+    /// (`redstoneControl.doAllowNormalOperation(this)`).
+    #[must_use]
+    pub const fn allows(&self, has_signal: bool) -> bool {
+        self.redstone.allows(has_signal)
+    }
+}
+
+/// FE a panel's auto-output moves in one tick: `EnergyStorageUtil.move` takes
+/// from the buffer no more than the neighbour's room, so the smaller of the two
+/// (both non-negative; a negative saved value reads as empty).
+#[must_use]
+pub fn panel_auto_output(energy: i32, room: i32) -> i32 {
+    energy.max(0).min(room.max(0))
+}
+
 // ---------------------------------------------------------------------------
 // The solar boilers (slice 3)
 // ---------------------------------------------------------------------------
@@ -1585,6 +1689,34 @@ pub fn hive_pos(pos: [i32; 3], facing: &str) -> Option<[i32; 3]> {
     Some([pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]])
 }
 
+/// The output face a machine pushes its fluids into when its compound carries no word:
+/// `OrientationComponent` starts `outputDirection` at north, and the port's saved face
+/// defaults to it.
+pub const DEFAULT_OUTPUT_FACE: &str = "north";
+
+/// Millibuckets one fluid auto-extract moves out of a machine's output tank in one tick:
+/// `MIInventory.autoExtractFluids` hands the neighbour's handler
+/// `TransferHelper.tryFluidTransfer(target, source, Integer.MAX_VALUE, true)`, so the
+/// neighbour takes what it accepts, never more than the tank holds (a negative saved
+/// amount reads as empty).
+#[must_use]
+pub fn auto_extract_moved(amount: i32, accepted: i32) -> i32 {
+    amount.max(0).min(accepted.max(0))
+}
+
+/// The fluid and amount a tank keeps after one auto-extract moved `moved` mB out of it:
+/// the amount falls, and an emptied tank forgets its fluid.
+#[must_use]
+pub fn tank_after_push(fluid: Option<&str>, amount: i32, moved: i32) -> (Option<String>, i32) {
+    let amount = amount.max(0);
+    let left = amount - auto_extract_moved(amount, moved);
+    if left == 0 {
+        (None, 0)
+    } else {
+        (fluid.map(str::to_owned), left)
+    }
+}
+
 /// What the extractor's tick reads and writes outside its own state: the hive in front and
 /// the honey tank.
 pub trait ExtractorPorts {
@@ -1630,23 +1762,35 @@ pub struct ExtractorStatus {
     pub active: bool,
 }
 
-/// The electric honey extractor's state: its buffer and the pumping ticks banked toward the
-/// next harvest (`pumpingTicks`, saved upstream). The tank and the hive belong to the world.
+/// The electric honey extractor's state: its buffer, the pumping ticks banked toward the
+/// next harvest (`pumpingTicks`, saved upstream) and its redstone control module
+/// (`RedstoneControlComponent`). The tank and the hive belong to the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Extractor {
     /// Stored FE (the block entity's saved `energy`).
     pub energy: i32,
     /// Ticks paid toward the next harvest.
     pub pumping_ticks: i32,
+    /// The fitted redstone control module's polarity; no module always allows.
+    pub redstone: RedstoneControl,
 }
 
 impl Extractor {
-    /// The extractor a saved compound describes, clamped to what upstream can reach.
+    /// The extractor a saved compound describes, clamped to what upstream can reach, with
+    /// no redstone module.
     pub fn from_saved(energy: i32, pumping_ticks: i32) -> Self {
         Self {
             energy: energy.clamp(0, EXTRACTOR_CAPACITY_FE),
             pumping_ticks: pumping_ticks.clamp(0, EXTRACTOR_PUMPING_TICKS - 1),
+            redstone: RedstoneControl::Ignore,
         }
+    }
+
+    /// The extractor with this redstone module fitted (its saved module stack reads it).
+    #[must_use]
+    pub fn with_redstone(mut self, redstone: RedstoneControl) -> Self {
+        self.redstone = redstone;
+        self
     }
 
     /// Takes up to `amount` FE into the buffer, answering how many it took.
@@ -1671,11 +1815,17 @@ impl Extractor {
 
     /// `FluidHarvestingMachineBlockEntity.tick` with `HoneyExtractorBehavior`: with a hive in
     /// front, pay 4 EU a tick; every 100 paid ticks, take one honey level for 400 mB — but
-    /// only when the whole amount fits. Upstream's `operate` drops the level before measuring
+    /// only when the whole amount fits. Upstream wraps the whole tick in its
+    /// `RedstoneControlComponent` (`doAllowNormalOperation`), so a module that does not allow
+    /// normal operation at `has_signal` banks no pumping ticks, spends no FE and takes no
+    /// level. Upstream's `operate` drops the level before measuring
     /// the room, so a full tank eats the level for nothing; that defect is fixed here (see
     /// notes.md): no room for the whole harvest, no level taken.
-    pub fn tick(&mut self, ports: &mut dyn ExtractorPorts) -> ExtractorTick {
+    pub fn tick(&mut self, ports: &mut dyn ExtractorPorts, has_signal: bool) -> ExtractorTick {
         let mut tick = ExtractorTick::default();
+        if !self.redstone.allows(has_signal) {
+            return tick;
+        }
         let Some(level) = ports.hive_level() else {
             return tick;
         };
@@ -2008,24 +2158,36 @@ pub struct WasteStatus {
     pub active: bool,
 }
 
-/// The electric waste collector's state: its buffer and the pumping ticks banked toward the
-/// next harvest (`pumpingTicks`, saved upstream). The tank and the animals belong to the
-/// world.
+/// The electric waste collector's state: its buffer, the pumping ticks banked toward the
+/// next harvest (`pumpingTicks`, saved upstream) and its redstone control module
+/// (`RedstoneControlComponent`, the electric twin only). The tank and the animals belong
+/// to the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WasteCollector {
     /// Stored FE (the block entity's saved `energy`).
     pub energy: i32,
     /// Ticks paid toward the next harvest.
     pub pumping_ticks: i32,
+    /// The fitted redstone control module's polarity; no module always allows.
+    pub redstone: RedstoneControl,
 }
 
 impl WasteCollector {
-    /// The collector a saved compound describes, clamped to what upstream can reach.
+    /// The collector a saved compound describes, clamped to what upstream can reach, with
+    /// no redstone module.
     pub fn from_saved(energy: i32, pumping_ticks: i32) -> Self {
         Self {
             energy: energy.clamp(0, WASTE_BUFFER_FE),
             pumping_ticks: pumping_ticks.clamp(0, WASTE_PUMPING_TICKS - 1),
+            redstone: RedstoneControl::Ignore,
         }
+    }
+
+    /// The collector with this redstone module fitted (its saved module stack reads it).
+    #[must_use]
+    pub fn with_redstone(mut self, redstone: RedstoneControl) -> Self {
+        self.redstone = redstone;
+        self
     }
 
     /// Takes up to `amount` FE into the buffer, answering how many it took.
@@ -2053,9 +2215,15 @@ impl WasteCollector {
     /// `FluidHarvestingMachineBlockEntity.tick` with `WasteCollectorBehavior.ELECTRIC`: with
     /// an animal over it, pay 4 EU a tick; every 300 paid ticks put
     /// `min(4 * 500 * animals, remaining space)` of manure in the tank — one animal counted,
-    /// as upstream's `canOperate` caps the count at `MAX_ANIMALS`.
-    pub fn tick(&mut self, ports: &mut dyn WastePorts) -> WasteTick {
+    /// as upstream's `canOperate` caps the count at `MAX_ANIMALS`. Upstream's electric twin
+    /// wraps the whole tick in its `RedstoneControlComponent` (`doAllowNormalOperation`), so a
+    /// module that does not allow normal operation at `has_signal` banks no pumping ticks and
+    /// spends no FE.
+    pub fn tick(&mut self, ports: &mut dyn WastePorts, has_signal: bool) -> WasteTick {
         let mut tick = WasteTick::default();
+        if !self.redstone.allows(has_signal) {
+            return tick;
+        }
         if ports.animals_found().min(WASTE_MAX_ANIMALS) <= 0 {
             return tick;
         }
@@ -2204,6 +2372,171 @@ pub const FARMER_BUFFER_FE: i32 = 32_000;
 pub const FARMER_TANK_MB: i32 = 16_000;
 /// The process tick wraps here (`FarmerComponent.tick`: `60 * 20`).
 pub const FARMER_PROCESS_WRAP: i32 = 1200;
+/// One hydrate's water cost (`FarmerComponent.consumeWater`: 50 mB of water a tile).
+pub const HYDRATE_WATER_MB: i32 = 50;
+/// Farmland's maximum `moisture` (`FarmBlock.MAX_MOISTURE`): a tile already at it is left alone.
+pub const FARMLAND_MAX_MOISTURE: i32 = 7;
+
+/// The output slots a farmer's auto-extract tick pushes, in slot order: the occupied slots
+/// among its two item outputs (`MIInventory.autoExtractItems` walks the whole inventory; the
+/// input pair is never pushed).
+#[must_use]
+pub fn farmer_extractable_slots(occupied: &[bool]) -> Vec<usize> {
+    (INPUT_SLOTS..SLOTS)
+        .filter(|index| occupied.get(*index).copied().unwrap_or(false))
+        .collect()
+}
+
+/// The count a pushed stack keeps after the neighbour took `moved`: `None` when it emptied
+/// (`ItemStack.split`'s remainder).
+#[must_use]
+pub fn stack_after_push(count: u32, moved: u32) -> Option<u32> {
+    let left = count.saturating_sub(moved.min(count));
+    (left > 0).then_some(left)
+}
+
+/// What the 26.3 hoe transformer makes of one disc tile
+/// (`data/minecraft/block_transformer/hoe.json`): the tilling task fakes a diamond hoe, so
+/// a tile changes exactly as a player's hoe would change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FarmerTill {
+    /// The tile becomes farmland at moisture 0 (the hoe's farmland rule).
+    Farmland,
+    /// The tile becomes plain dirt (the hoe's coarse-dirt and rooted-dirt rules).
+    Dirt,
+}
+
+impl FarmerTill {
+    /// The block id the tile becomes.
+    pub const fn block_id(self) -> &'static str {
+        match self {
+            Self::Farmland => "minecraft:farmland",
+            Self::Dirt => "minecraft:dirt",
+        }
+    }
+}
+
+/// One disc tile the tilling task may change: its position and what the hoe makes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarmerTillCell {
+    pub pos: [i32; 3],
+    pub result: FarmerTill,
+}
+
+/// What a diamond hoe's till makes of a disc tile at 26.3, or `None` when the hoe would
+/// change nothing: upstream's task gates on `BlockTags.DIRT` first and then asks vanilla's
+/// `getToolModifiedState(HOE_TILL)`, whose 26.3 data rules are `turns_into_farmland` with
+/// air above -> farmland, coarse dirt with air above -> dirt, and rooted dirt -> dirt
+/// (`data/minecraft/block_transformer/hoe.json`).
+pub fn farmer_till_result(
+    block_id: &str,
+    above_is_air: bool,
+    is_dirt: bool,
+    turns_into_farmland: bool,
+) -> Option<FarmerTill> {
+    if !is_dirt {
+        return None;
+    }
+    if above_is_air && turns_into_farmland {
+        return Some(FarmerTill::Farmland);
+    }
+    if above_is_air && block_id == "minecraft:coarse_dirt" {
+        return Some(FarmerTill::Dirt);
+    }
+    if block_id == "minecraft:rooted_dirt" {
+        return Some(FarmerTill::Dirt);
+    }
+    None
+}
+
+/// Random-tick tries one fertilizer charge may make on a crop that is not bonemealable
+/// (`EIConfig.farmerFertilizerMaxRandomTicks`, default 80).
+pub const FERTILIZER_MAX_RANDOM_TICKS: i32 = 80;
+
+/// One fertilizer's potency: the jar's `fertilizer_potency` fluid data map entry
+/// (`FertilizerPotency(tickRate, mbToConsumePerFertilizerTick)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FertilizerPotency {
+    /// Process ticks between two grow operations paid by one charge.
+    pub tick_rate: i32,
+    /// Millibuckets one charge costs.
+    pub mb_per_tick: i32,
+}
+
+/// The potency of `fluid_id`, if it is a fertilizer: the jar's data map
+/// (`data_maps/fluid/fertilizer_potency.json` at the packed jar).
+pub fn fertilizer_potency(fluid_id: &str) -> Option<FertilizerPotency> {
+    let (tick_rate, mb_per_tick) = match fluid_id {
+        "extended_industrialization:npk_fertilizer" => (10, 30),
+        "extended_industrialization:composted_manure" => (25, 150),
+        "extended_industrialization:manure" => (25, 300),
+        _ => return None,
+    };
+    Some(FertilizerPotency {
+        tick_rate,
+        mb_per_tick,
+    })
+}
+
+/// One enchantment module's effect at the farmer's fixed LV tier: the jar's
+/// `EnchantmentModule` item data map. The LV tier has no `values` entry, so the
+/// fallback value applies (level 1, 32 EU for the looting module).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarmerModule {
+    /// The module's item id.
+    pub id: &'static str,
+    /// The enchantment level it applies to the harvest tool.
+    pub level: u32,
+    /// Additional EU the farmer pays a tick while it is fitted
+    /// (`EnchantmentModuleComponent.getAdditionalEuCost`).
+    pub eu_cost: i32,
+    /// The enchantments it applies to the harvest tool (`applyEnchantment`).
+    pub enchantments: &'static [&'static str],
+}
+
+impl FarmerModule {
+    /// The looting level among its enchantments (0 when it has none): the level
+    /// `LootTableHarvestableBehavior` reads for its drop bonus.
+    pub fn looting_level(&self) -> u32 {
+        if self.enchantments.contains(&"minecraft:looting") {
+            self.level
+        } else {
+            0
+        }
+    }
+}
+
+/// The module `item_id` names, if this package carries it: the jar's
+/// `enchantment_module` item data map at LV, filtered to the farmer tag's members
+/// registered here.
+pub fn farmer_module_for(item_id: &str) -> Option<FarmerModule> {
+    match item_id {
+        "extended_industrialization:looting_module" => Some(FarmerModule {
+            id: "extended_industrialization:looting_module",
+            level: 1,
+            eu_cost: 32,
+            enchantments: &["minecraft:looting", "minecraft:fortune"],
+        }),
+        _ => None,
+    }
+}
+
+/// The jar's `LootTableHarvestableBehavior.applyBonusToDrops`: every drop stack
+/// gains one roll in `0..=level` (`#374` buffs all drops, not only fortune's).
+/// `roll` is one draw of the level's random for the given bound.
+pub fn farmer_bonus_drops(
+    drops: &mut [(String, u32)],
+    level: u32,
+    roll: &mut dyn FnMut(i32) -> u32,
+) {
+    if level == 0 {
+        return;
+    }
+    let bound = i32::try_from(level + 1).unwrap_or(i32::MAX);
+    for (_, count) in drops.iter_mut() {
+        *count += roll(bound);
+    }
+}
 
 /// The farmers' two tiers (`EIMachines.java:130-137`): the steam farmer on bronze plated
 /// bricks (`SteamFarmerBlockEntity`, baseEuCost 32, two shapes) and the electric farmer on
@@ -2266,6 +2599,34 @@ impl FarmerTier {
         }
     }
 
+    /// Ticks between hydrating runs (`FarmerProcessRates`: HYDRATING (1, 1) on both tiers).
+    pub const fn hydrating_interval(self) -> i32 {
+        match self {
+            Self::Steam | Self::Electric => 1,
+        }
+    }
+
+    /// Hydrating operations one run may do (HYDRATING's max operations: 1 on both tiers).
+    const fn max_hydrate_ops(self) -> i32 {
+        match self {
+            Self::Steam | Self::Electric => 1,
+        }
+    }
+
+    /// Ticks between tilling runs (`FarmerProcessRates`: TILLING (1, 1) on both tiers).
+    pub const fn tilling_interval(self) -> i32 {
+        match self {
+            Self::Steam | Self::Electric => 1,
+        }
+    }
+
+    /// Tilling operations one run may do (TILLING's max operations: 1 on both tiers).
+    const fn max_till_ops(self) -> i32 {
+        match self {
+            Self::Steam | Self::Electric => 1,
+        }
+    }
+
     /// Harvesting operations one run may do: 1 on steam, unbounded (`Integer.MAX_VALUE`)
     /// on electric.
     const fn max_harvest_ops(self) -> i32 {
@@ -2286,12 +2647,6 @@ impl FarmerTier {
             Self::Steam => 2,
             Self::Electric => 4,
         }
-    }
-
-    /// The shape index this port's controller is built to: the smallest (index 0). Upstream
-    /// cycles shapes in its GUI (`ShapeSelection`); there is no GUI here (see `notes.md`).
-    pub const fn shape_index(self) -> usize {
-        0
     }
 
     /// The tower's base casing block: MI's `bronze_plated_bricks` on steam and
@@ -2316,11 +2671,11 @@ impl FarmerTier {
 
     /// The tier's tank capacities in slot order: the locked steam input ahead of the water
     /// input on steam (`SteamHelper.consumeSteamEu` draws from the fluid inputs; the farmer
-    /// also drinks water to hydrate), the water input alone on electric.
+    /// also drinks water to hydrate), the water input then the fertilizer input on electric
+    /// (`FertilizingFarmerTask` scans the fluid inputs for a potency fluid).
     pub const fn tank_capacities(self) -> &'static [i32] {
         match self {
-            Self::Steam => &[FARMER_TANK_MB, FARMER_TANK_MB],
-            Self::Electric => &[FARMER_TANK_MB],
+            Self::Steam | Self::Electric => &[FARMER_TANK_MB, FARMER_TANK_MB],
         }
     }
 
@@ -2332,11 +2687,96 @@ impl FarmerTier {
         }
     }
 
-    /// The water input slot: behind the steam slot on steam, the only tank on electric.
+    /// The water input slot: behind the steam slot on steam, the first input on electric.
     pub const fn water_tank(self) -> usize {
         match self {
             Self::Steam => 1,
             Self::Electric => 0,
+        }
+    }
+
+    /// The fertilizer input slot: the electric tier's second fluid input (the steam tier
+    /// has no fertilizing task upstream).
+    pub const fn fertilizer_tank(self) -> Option<usize> {
+        match self {
+            Self::Steam => None,
+            Self::Electric => Some(1),
+        }
+    }
+
+    /// The planting mode a fresh farmer (or a saved one with no mode) runs:
+    /// `PlantingMode.AS_NEEDED` is the steam farmer's default and
+    /// `ALTERNATING_LINES` the electric farmer's (`SteamFarmerBlockEntity:34`,
+    /// `ElectricFarmerBlockEntity:64`).
+    pub const fn default_planting_mode(self) -> PlantingMode {
+        match self {
+            Self::Steam => PlantingMode::AsNeeded,
+            Self::Electric => PlantingMode::AlternatingLines,
+        }
+    }
+
+    /// Whether the player may choose the planting mode: upstream's
+    /// `canChoosePlantingMode` is true only on the electric twin (the steam farmer
+    /// passes false and its GUI has no mode selector).
+    pub const fn can_choose_planting(self) -> bool {
+        matches!(self, Self::Electric)
+    }
+}
+
+/// How a planting run picks the plantable for a tile (`PlantingMode.java`): all
+/// three upstream modes are carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlantingMode {
+    /// Every plantable is tried on each tile in turn (upstream's index `-1`);
+    /// the steam farmer's default.
+    #[default]
+    AsNeeded,
+    /// A tile plants only the plantable its line selects
+    /// (`line % plantables.size()`); the electric farmer's default.
+    AlternatingLines,
+    /// A tile plants only the plantable its quadrant selects
+    /// (`quadrant % plantables.size()`).
+    Quadrants,
+}
+
+impl PlantingMode {
+    /// Every mode this port carries.
+    pub const ALL: [Self; 3] = [Self::AsNeeded, Self::AlternatingLines, Self::Quadrants];
+
+    /// The mode a harness word (or the saved mode name) names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "as_needed" => Some(Self::AsNeeded),
+            "alternating_lines" => Some(Self::AlternatingLines),
+            "quadrants" => Some(Self::Quadrants),
+            _ => None,
+        }
+    }
+
+    /// The saved/readout word.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::AsNeeded => "as_needed",
+            Self::AlternatingLines => "alternating_lines",
+            Self::Quadrants => "quadrants",
+        }
+    }
+
+    /// The index into the plantable list a tile plants, or `None` when every
+    /// plantable is tried (upstream's `-1`). `plantables` is never zero here
+    /// (the task returns early on an empty list upstream).
+    #[must_use]
+    pub fn index(self, line: i32, quadrant: i32, plantables: usize) -> Option<usize> {
+        if plantables == 0 {
+            return None;
+        }
+        let size = i32::try_from(plantables).unwrap_or(i32::MAX);
+        match self {
+            Self::AsNeeded => None,
+            Self::AlternatingLines => Some(usize::try_from(line.rem_euclid(size)).unwrap_or(0)),
+            Self::Quadrants => Some(usize::try_from(quadrant.rem_euclid(size)).unwrap_or(0)),
         }
     }
 }
@@ -2461,6 +2901,52 @@ pub fn farmer_tiles(
         .collect()
 }
 
+/// A disc tile's line index (`FarmerTile.line` in `FarmerBlockMap.fromOffsets`):
+/// upstream measures the tile's world X from the **template** disc's minimum X
+/// (`Math.abs(dirtPos.getX() - minX)`), so every tile in one column shares a line
+/// and the index is the column's distance from the disc's left edge. For a
+/// south-facing farmer at controller x `c`, template x `t` gives line `|c + t - min|`.
+pub fn farmer_tile_line(tier: FarmerTier, size: usize, tile_x: i32) -> i32 {
+    let min_x = farmer_dirt_offsets(tier, size)
+        .iter()
+        .map(|offset| offset[0])
+        .min()
+        .unwrap_or(0);
+    (tile_x - min_x).abs()
+}
+
+/// The quadrant origin of `FarmerBlockMap.fromOffsets`: the block behind the controller
+/// (`controllerPos.relative(controllerDirection.getOpposite())`), as `(x, z)`.
+pub fn farmer_quadrant_centre(controller: [i32; 3], facing: &str) -> [i32; 2] {
+    let [dx, dz] = match facing {
+        "north" => [0, 1],
+        "south" => [0, -1],
+        "east" => [-1, 0],
+        "west" => [1, 0],
+        _ => [0, 0],
+    };
+    [controller[0] + dx, controller[2] + dz]
+}
+
+/// A disc tile's quadrant around the controller's back position
+/// (`FarmerBlockMap.quadrant`): 0 for x > centre and z <= centre, then 1, 2 and 3 in
+/// that order of tests (so the boundaries x == centre and z == centre belong to 1/2/3
+/// as upstream assigns them). `None` exactly at the centre block, where upstream throws
+/// and where no disc tile can stand (the controller's tower occupies it).
+pub fn farmer_tile_quadrant(tile_x: i32, tile_z: i32, centre_x: i32, centre_z: i32) -> Option<i32> {
+    if tile_x > centre_x && tile_z <= centre_z {
+        Some(0)
+    } else if tile_x >= centre_x && tile_z > centre_z {
+        Some(1)
+    } else if tile_x < centre_x && tile_z >= centre_z {
+        Some(2)
+    } else if tile_x <= centre_x && tile_z < centre_z {
+        Some(3)
+    } else {
+        None
+    }
+}
+
 /// Whether the blocks `block_at` reports complete a farmer shape: every base member is the
 /// tier's base casing, every pipe member its pipe casing, and every dirt member answers `is_dirt`
 /// — the glue's runtime read of the jar's `farmer_dirt` tag (`ShapeWrapper.complete`'s `DIRT`
@@ -2486,10 +2972,29 @@ pub fn farmer_shape_matches(
     })
 }
 
+/// The registered shape index a farmer matches, if any: the first template that completes, in
+/// registration order (the smallest first). Upstream picks the index in its GUI
+/// (`ShapeSelection`); with no GUI here the built shape decides, as the processing array
+/// reads its active shape (deviation 33 in `notes.md`). The shapes are mutually exclusive
+/// on the tower's layer count, so a correct tower matches exactly one.
+pub fn farmer_matched_shape(
+    tier: FarmerTier,
+    facing: &str,
+    controller: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+    is_dirt: &dyn Fn(&str) -> bool,
+) -> Option<usize> {
+    (0..tier.shape_count())
+        .find(|&size| farmer_shape_matches(tier, size, facing, controller, block_at, is_dirt))
+}
+
 /// How the farmer may harvest a crop block: a tall crop column (the jar's
 /// `farmer_simple_tall_crop_size` data map, cactus and sugar cane at max height 3, harvested
-/// whole when taller than one block), or a bush crop at its maximum age
-/// (`BushBlockHarvestable`).
+/// whole when taller than one block), a bush crop at its maximum age
+/// (`BushBlockHarvestable`), an upward-growing plant column (`GrowingPlantHarvestable`:
+/// kelp and twisting vines, harvested whole when taller than one block), or a tree
+/// (`TreeHarvestable`: a sapling or a log the world's tags name, its trunk read by
+/// [`farmer_tree_blocks`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FarmerHarvestKind {
     Tall {
@@ -2497,11 +3002,146 @@ pub enum FarmerHarvestKind {
         max_height: i32,
     },
     Bush,
+    GrowingPlant,
+    Tree,
+}
+
+/// The tallest growing-plant column scan: upstream `GrowingPlantHarvestable.getBlocks`
+/// walks `y = 0..=26` from the crop cell.
+pub const FARMER_GROWING_MAX_HEIGHT: i32 = 26;
+
+/// Whether `block_id` is an upward-growing plant (`GrowingPlantBlock` with
+/// `growthDirection == UP`). The 26.3 census (the prepared root's `block-behaviours.json`):
+/// kelp and its plant body, twisting vines and theirs. Weeping vines and cave vines grow
+/// down and are not this handler's.
+pub fn farmer_growing_plant(block_id: &str) -> bool {
+    matches!(
+        block_id,
+        "minecraft:kelp"
+            | "minecraft:kelp_plant"
+            | "minecraft:twisting_vines"
+            | "minecraft:twisting_vines_plant"
+    )
+}
+
+/// The blocks a growing-plant harvest takes (`GrowingPlantHarvestable.getBlocks`): every
+/// consecutive upward-growing plant block from `start` up, at most 27 (`0..=26`), returned
+/// top-down, and only when the column is 2 or more blocks (a single block harvests nothing).
+pub fn farmer_growing_column(
+    start: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+) -> Vec<[i32; 3]> {
+    let mut blocks = Vec::new();
+    for dy in 0..=FARMER_GROWING_MAX_HEIGHT {
+        let pos = [start[0], start[1] + dy, start[2]];
+        match block_at(pos) {
+            Some(id) if farmer_growing_plant(&id) => blocks.push(pos),
+            _ => break,
+        }
+    }
+    if blocks.len() > 1 {
+        blocks.reverse();
+        blocks
+    } else {
+        Vec::new()
+    }
+}
+
+/// The longest trunk a tree harvest walks up from its origin.
+pub const FARMER_TREE_TRUNK_MAX: i32 = 32;
+/// How many blocks one tree harvest takes at most: the trunk and its canopy.
+pub const FARMER_TREE_MAX_BLOCKS: usize = 256;
+
+/// The blocks a tree harvest takes, or `None` when the tile holds no tree.
+///
+/// Upstream's `TreeHarvestable` matches a tile whose tree it recorded earlier from a
+/// `TreeGrowthEvent` (the blocks above the origin, sorted top-down, saved under `trees` and
+/// dropped after the harvest; the origin must stand on a dirt tile of the farmer's map).
+/// The pin has no tree-growth event, so this port detects the tree from block reads:
+/// the tile's crop cell is a sapling (what the farmer planted, taken with the tree) or a
+/// trunk log (a tree that has already replaced its origin), a trunk of two or more logs
+/// stands above it, and the canopy is every leaf reachable from the trunk. A single log
+/// over a sapling is no tree. The result is sorted top-down (upstream's reverse y order),
+/// then by x and z, so the drop rolls are deterministic.
+pub fn farmer_tree_blocks(
+    start: [i32; 3],
+    block_at: &dyn Fn([i32; 3]) -> Option<String>,
+    is_log: &dyn Fn(&str) -> bool,
+    is_leaf: &dyn Fn(&str) -> bool,
+    is_sapling: &dyn Fn(&str) -> bool,
+) -> Option<Vec<[i32; 3]>> {
+    let origin = block_at(start)?;
+    let mut blocks = Vec::new();
+    let trunk_start = if is_sapling(&origin) {
+        blocks.push(start);
+        [start[0], start[1] + 1, start[2]]
+    } else if is_log(&origin) {
+        start
+    } else {
+        return None;
+    };
+    let mut trunk = Vec::new();
+    for dy in 0..FARMER_TREE_TRUNK_MAX {
+        let pos = [trunk_start[0], trunk_start[1] + dy, trunk_start[2]];
+        match block_at(pos) {
+            Some(id) if is_log(&id) => trunk.push(pos),
+            _ => break,
+        }
+    }
+    if trunk.len() < 2 {
+        return None;
+    }
+    blocks.extend(trunk.iter().copied());
+    let mut queue: std::collections::VecDeque<[i32; 3]> = trunk.iter().copied().collect();
+    let mut seen: std::collections::BTreeSet<[i32; 3]> = trunk.iter().copied().collect();
+    while let Some(pos) = queue.pop_front() {
+        if blocks.len() >= FARMER_TREE_MAX_BLOCKS {
+            break;
+        }
+        for [dx, dy, dz] in [
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 1, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ] {
+            let next = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+            if !seen.insert(next) {
+                continue;
+            }
+            let Some(id) = block_at(next) else {
+                continue;
+            };
+            if !is_leaf(&id) {
+                continue;
+            }
+            blocks.push(next);
+            queue.push_back(next);
+            if blocks.len() >= FARMER_TREE_MAX_BLOCKS {
+                break;
+            }
+        }
+    }
+    blocks.sort_by(|a, b| b[1].cmp(&a[1]).then(a[0].cmp(&b[0])).then(a[2].cmp(&b[2])));
+    Some(blocks)
 }
 
 /// The harvestable kind of the crop block `block_id` at `age` (the block's `age` property,
-/// when it has one), if the farmer harvests it.
-pub fn farmer_harvestable(block_id: &str, age: Option<i32>) -> Option<FarmerHarvestKind> {
+/// when it has one), if the farmer harvests it. `is_sapling`/`is_log` are the world's
+/// `minecraft:saplings`/`minecraft:logs` tag reads: a tree's origin is either.
+pub fn farmer_harvestable(
+    block_id: &str,
+    age: Option<i32>,
+    is_sapling: bool,
+    is_log: bool,
+) -> Option<FarmerHarvestKind> {
+    if is_sapling || is_log {
+        return Some(FarmerHarvestKind::Tree);
+    }
+    if farmer_growing_plant(block_id) {
+        return Some(FarmerHarvestKind::GrowingPlant);
+    }
     match block_id {
         "minecraft:cactus" | "minecraft:sugar_cane" => {
             Some(FarmerHarvestKind::Tall { max_height: 3 })
@@ -2544,7 +3184,9 @@ pub fn farmer_voidable(item_id: &str) -> bool {
 
 /// Whether an item may be planted: the jar's `farmer_plantable` tag (seeds and crops,
 /// saplings and fungi included, wheat and beetroot removed by the tag itself), restricted
-/// here to the block items this port places (see `notes.md`).
+/// here to the entries this port plants (see `notes.md`): the block items it places itself
+/// and the crop items whose block `Host::item_block` resolves (the 26.3
+/// `#minecraft:villager_plantable_seeds` family, `pitcher_pod` excepted as a double plant).
 pub fn farmer_plantable(item_id: &str) -> bool {
     matches!(
         item_id,
@@ -2561,20 +3203,68 @@ pub fn farmer_plantable(item_id: &str) -> bool {
             | "minecraft:dark_oak_sapling"
             | "minecraft:cherry_sapling"
             | "minecraft:pale_oak_sapling"
+            | "minecraft:azalea"
+            | "minecraft:flowering_azalea"
+            | "minecraft:poplar_sapling"
             | "minecraft:mangrove_propagule"
+            | "minecraft:sweet_berries"
+            | "minecraft:kelp"
+            | "minecraft:wheat_seeds"
+            | "minecraft:potato"
+            | "minecraft:carrot"
+            | "minecraft:beetroot_seeds"
+            | "minecraft:torchflower_seeds"
     )
 }
 
-/// Whether `item_id` can be planted on the soil block `soil_id` below the tile's crop cell
-/// (`FarmerPlantable.canPlace`'s sustain check, read for the plantables above): fungi want
-/// their nylium, sugar cane additionally wants water beside its soil (the glue checks the
-/// neighbours), and the rest take any soil the glue's runtime `farmer_dirt` tag read accepts
-/// (`soil_is_dirt`).
-pub fn farmer_can_plant(item_id: &str, soil_id: &str, soil_is_dirt: bool) -> bool {
+/// What the glue read about the ground a planting run may use: the soil below the tile's
+/// crop cell and the cell itself.
+#[derive(Debug, Clone, Copy)]
+pub struct FarmerGround<'a> {
+    /// The soil block's id.
+    pub soil: &'a str,
+    /// Whether the soil is in the jar's `farmer_dirt` tag, read at runtime.
+    pub soil_is_dirt: bool,
+    /// Whether the soil is in the 26.3 `minecraft:supports_vegetation` tag.
+    pub soil_supports_vegetation: bool,
+    /// Whether the soil is in the 26.3 `minecraft:supports_azalea` tag.
+    pub soil_supports_azalea: bool,
+    /// Whether the crop cell holds water (a kelp head stands in water).
+    pub cell_is_water: bool,
+}
+
+/// Whether `item_id` can be planted on `ground` below the tile's crop cell
+/// (`FarmerPlantable.canPlace`'s sustain check, read for the plantables above): a crop wants
+/// farmland (the one block the 26.3 `minecraft:supports_crops` tag holds), fungi want their
+/// nylium, sugar cane additionally wants water beside its soil (the glue checks the
+/// neighbours), a kelp head wants water in its cell over a support that is not magma, and
+/// the plants admitted by their own 26.3 `mayPlaceOn` want its tag: a vegetation plant
+/// (`#minecraft:supports_vegetation`) or an azalea (`#minecraft:supports_azalea`). The rest
+/// take any soil the glue's runtime `farmer_dirt` tag read accepts (`soil_is_dirt`).
+pub fn farmer_can_plant(item_id: &str, ground: &FarmerGround<'_>) -> bool {
     match item_id {
-        "minecraft:crimson_fungus" => soil_id == "minecraft:crimson_nylium",
-        "minecraft:warped_fungus" => soil_id == "minecraft:warped_nylium",
-        _ => farmer_plantable(item_id) && soil_is_dirt,
+        "minecraft:crimson_fungus" => ground.soil == "minecraft:crimson_nylium",
+        "minecraft:warped_fungus" => ground.soil == "minecraft:warped_nylium",
+        "minecraft:wheat_seeds"
+        | "minecraft:potato"
+        | "minecraft:carrot"
+        | "minecraft:beetroot_seeds"
+        | "minecraft:torchflower_seeds" => ground.soil == "minecraft:farmland",
+        // VegetationBlock.mayPlaceOn: #minecraft:supports_vegetation (#substrate_overworld
+        // plus farmland at 26.3).
+        "minecraft:sweet_berries" | "minecraft:poplar_sapling" => ground.soil_supports_vegetation,
+        // AzaleaBlock.mayPlaceOn: #minecraft:supports_azalea (vegetation plus clay).
+        "minecraft:azalea" | "minecraft:flowering_azalea" => ground.soil_supports_azalea,
+        // GrowingPlantBlock: a kelp head in water attaches to a face-sturdy support that is
+        // not magma (the `cannot_support_kelp` tag). The face-sturdy check is approximated
+        // by the farmer_dirt read, whose members are support blocks apart from water.
+        "minecraft:kelp" => {
+            ground.cell_is_water
+                && ground.soil_is_dirt
+                && ground.soil != "minecraft:water"
+                && ground.soil != "minecraft:magma_block"
+        }
+        _ => farmer_plantable(item_id) && ground.soil_is_dirt,
     }
 }
 
@@ -2584,6 +3274,17 @@ pub fn farmer_can_plant(item_id: &str, soil_id: &str, soil_is_dirt: bool) -> boo
 pub struct FarmerHarvest {
     pub blocks: Vec<[i32; 3]>,
     pub drops: Vec<(String, u32)>,
+}
+
+/// One empty disc tile a planting run may use: the crop cell, its line index
+/// (`FarmerTile.line`, `|world x - the disc's minimum template x|`, computed in
+/// `FarmerBlockMap.fromOffsets`) and its quadrant (`FarmerTile.quadrant`, around the
+/// block behind the controller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarmerTileCell {
+    pub pos: [i32; 3],
+    pub line: i32,
+    pub quadrant: i32,
 }
 
 /// What a farmer's tick reads and writes outside its own state: whether its shape holds,
@@ -2608,11 +3309,40 @@ pub trait FarmerPorts {
     fn plantables(&self) -> Vec<String>;
     /// Takes one of `item` out of the input slots, answering whether one was there.
     fn take_plantable(&mut self, item: &str) -> bool;
-    /// The crop cells standing empty (air, or a fluid's legacy block), in tile order.
-    fn empty_tiles(&self) -> Vec<[i32; 3]>;
+    /// The crop cells standing empty (air, or a fluid's legacy block), in tile order,
+    /// each with its line index.
+    fn empty_tiles(&self) -> Vec<FarmerTileCell>;
     /// Plants `item` at `pos` when it can stand there (`FarmerPlantable.plant`), answering
     /// whether it went in. The item is not consumed here.
     fn try_plant(&mut self, pos: [i32; 3], item: &str) -> bool;
+    /// Water in the water input tank, the hydrate's availability check
+    /// (`FarmerComponent.consumeWater(inventory, Simulation.SIMULATE)`).
+    fn water_mb(&self) -> i32;
+    /// Takes up to `amount` millibuckets of water out of the water input, answering how much
+    /// it took (`FarmerComponent.consumeWater`).
+    fn take_water(&mut self, amount: i32) -> i32;
+    /// The first disc tile standing on farmland below maximum moisture, in tile order
+    /// (`HydratingFarmerTask`'s scan over `blockMap.tiles()`).
+    fn dry_farmland(&mut self) -> Option<[i32; 3]>;
+    /// Sets a farmland tile's `moisture` (`newState.setValue(FarmBlock.MOISTURE, 7)`).
+    fn set_farmland_moisture(&mut self, pos: [i32; 3], moisture: i32);
+    /// The first disc tile the fake diamond hoe would change, in tile order
+    /// (`TillingFarmerTask`'s scan: the `minecraft:dirt` gate, then vanilla's hoe rules
+    /// over the `minecraft:turns_into_farmland` tag and the block above).
+    fn tillable_tile(&mut self) -> Option<FarmerTillCell>;
+    /// Sets a disc tile's block (`dirt.setBlock(level, newState, 1 | 2 | 8)`), answering
+    /// whether it went in.
+    fn set_tile_block(&mut self, pos: [i32; 3], block_id: &str) -> bool;
+    /// The fluid inputs in tank order, with what each holds
+    /// (`FertilizingFarmerTask.tryConsumeFertilizer` scans them for a fertilizer).
+    fn fluid_inputs(&self) -> Vec<(String, i32)>;
+    /// Takes up to `amount` of `fluid` out of its input tank, answering how much it took.
+    fn take_fluid(&mut self, fluid: &str, amount: i32) -> i32;
+    /// Grows one crop tile: bone meal first, then bounded random ticks, answering whether
+    /// the crop changed (`FertilizingFarmerTask`'s crop pick and grow).
+    fn fertilize_crop(&mut self) -> bool;
+    /// One draw of the level's random in `0..bound` (the looting bonus roll).
+    fn bonus_roll(&mut self, bound: i32) -> u32;
 }
 
 /// What one farmer tick decided.
@@ -2628,6 +3358,12 @@ pub struct FarmerTick {
     pub harvested: bool,
     /// Whether this tick planted a crop.
     pub planted: bool,
+    /// Whether this tick tilled at least one disc tile.
+    pub tilled: bool,
+    /// Whether this tick hydrated at least one farmland tile.
+    pub hydrated: bool,
+    /// Whether this tick fertilized (grew) a crop.
+    pub fertilized: bool,
 }
 
 /// What `/extended_industrialization info` prints for a farmer.
@@ -2648,8 +3384,10 @@ pub struct FarmerStatus {
     pub active: bool,
 }
 
-/// A farmer's state: its tier, its FE buffer (electric) and its process tick. The shape,
-/// the tanks, the crops and the slots belong to the world.
+/// A farmer's state: its tier, its FE buffer (electric), its process tick, its redstone
+/// control module (`RedstoneControlComponent`, the electric tier only), its planting
+/// mode and its enchantment module. The shape, the tanks, the crops and the slots belong
+/// to the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Farmer {
     pub tier: FarmerTier,
@@ -2657,15 +3395,84 @@ pub struct Farmer {
     pub energy: i32,
     /// Ticks paid toward the next task interval (`processTick`).
     pub process_ticks: i32,
+    /// The fitted redstone control module's polarity; no module always allows.
+    pub redstone: RedstoneControl,
+    /// How the planting run picks a tile's plantable (`planting_mode`).
+    pub planting_mode: PlantingMode,
+    /// Whether the tilling task runs (upstream's saved `tilling` flag, the GUI checkbox's
+    /// field; off by default).
+    pub tilling: bool,
+    /// Ticks left on the fertilizer charge (`fertilizer_ticks`, saved upstream).
+    pub fertilizer_ticks: i32,
+    /// Process ticks between two grow operations of one charge (`fertilizer_tick_rate`).
+    pub fertilizer_tick_rate: i32,
+    /// The fitted enchantment module (electric tier only upstream).
+    pub module: Option<FarmerModule>,
 }
 
 impl Farmer {
-    /// The farmer a saved compound describes, clamped to what upstream can reach.
+    /// The farmer a saved compound describes, clamped to what upstream can reach, with no
+    /// redstone module and the tier's default planting mode.
     pub fn from_saved(tier: FarmerTier, energy: i32, process_ticks: i32) -> Self {
         Self {
             tier,
             energy: energy.clamp(0, FARMER_BUFFER_FE),
             process_ticks: process_ticks.clamp(0, FARMER_PROCESS_WRAP - 1),
+            redstone: RedstoneControl::Ignore,
+            planting_mode: tier.default_planting_mode(),
+            tilling: false,
+            fertilizer_ticks: 0,
+            fertilizer_tick_rate: 0,
+            module: None,
+        }
+    }
+
+    /// The farmer with this redstone module fitted (its saved module stack reads it).
+    #[must_use]
+    pub fn with_redstone(mut self, redstone: RedstoneControl) -> Self {
+        self.redstone = redstone;
+        self
+    }
+
+    /// The farmer with this planting mode (its saved `planting_mode` name reads it).
+    #[must_use]
+    pub fn with_planting_mode(mut self, planting_mode: PlantingMode) -> Self {
+        self.planting_mode = planting_mode;
+        self
+    }
+
+    /// The farmer with its tilling toggle set (upstream's saved `tilling` flag, the GUI
+    /// checkbox's field).
+    #[must_use]
+    pub fn with_tilling(mut self, tilling: bool) -> Self {
+        self.tilling = tilling;
+        self
+    }
+
+    /// The farmer with a fertilizer charge in progress (its saved task fields).
+    #[must_use]
+    pub fn with_fertilizer(mut self, ticks: i32, tick_rate: i32) -> Self {
+        self.fertilizer_ticks = ticks.max(0);
+        self.fertilizer_tick_rate = tick_rate.max(0);
+        self
+    }
+
+    /// The farmer with this enchantment module fitted (electric tier only upstream).
+    #[must_use]
+    pub fn with_module(mut self, module: Option<FarmerModule>) -> Self {
+        self.module = module;
+        self
+    }
+
+    /// EU one paid tick costs: the tier's `baseEuCost` plus the fitted enchantment
+    /// module's `getAdditionalEuCost` at the highest cable tier (LV here, so the
+    /// module's fallback value). The steam farmer has no module upstream.
+    pub fn eu_per_tick(&self) -> i32 {
+        let base = self.tier.eu_per_tick();
+        if self.tier.is_steam() {
+            base
+        } else {
+            base + self.module.map_or(0, |module| module.eu_cost)
         }
     }
 
@@ -2681,18 +3488,26 @@ impl Farmer {
             active: formed
                 && match self.tier {
                     FarmerTier::Steam => steam_mb > 0,
-                    FarmerTier::Electric => self.energy >= FE_PER_EU,
+                    FarmerTier::Electric => self.energy >= self.eu_per_tick() * FE_PER_EU,
                 },
         }
     }
 
     /// `FarmerBlockEntity.tick` with `FarmerComponent.tick`: with the shape valid, pay the
     /// tier's EU a tick (steam millibuckets out of the steam input, FE out of the buffer);
-    /// only then does the process tick advance, and on its intervals the harvesting task
-    /// (first) and the planting task run. Tilling is off by default upstream and its GUI
-    /// toggle is not ported; hydrating and fertilizing are not ported (see `notes.md`).
-    pub fn tick(&mut self, ports: &mut dyn FarmerPorts) -> FarmerTick {
+    /// only then does the process tick advance, and on its intervals the tasks run in
+    /// upstream's order: tilling (only with its toggle on), hydrating (every tick),
+    /// fertilizing (electric only, every tick), harvesting, then planting.
+    /// Upstream gates the whole thing on `isEnabled()`: the electric tier's
+    /// `RedstoneControlComponent.doAllowNormalOperation(this)` at `has_signal` (the steam
+    /// tier has no module and always allows).
+    pub fn tick(&mut self, ports: &mut dyn FarmerPorts, has_signal: bool) -> FarmerTick {
         let mut tick = FarmerTick::default();
+        // Only the electric twin registers the component upstream; the steam farmer's
+        // `isEnabled()` is always true.
+        if self.tier == FarmerTier::Electric && !self.redstone.allows(has_signal) {
+            return tick;
+        }
         if !ports.formed() {
             return tick;
         }
@@ -2706,7 +3521,7 @@ impl Farmer {
                 tick.energy_used_eu = i64::from(taken);
             }
             FarmerTier::Electric => {
-                let moved_eu = i64::from(self.tier.eu_per_tick())
+                let moved_eu = i64::from(self.eu_per_tick())
                     .min(i64::from(self.energy / FE_PER_EU))
                     .max(0);
                 if moved_eu == 0 {
@@ -2719,6 +3534,15 @@ impl Farmer {
         tick.active = true;
         self.process_ticks += 1;
         let process_tick = self.process_ticks;
+        if process_tick % self.tier.tilling_interval() == 0 {
+            tick.tilled = self.till(&mut *ports);
+        }
+        if process_tick % self.tier.hydrating_interval() == 0 {
+            tick.hydrated = self.hydrate(&mut *ports);
+        }
+        if self.tier == FarmerTier::Electric {
+            tick.fertilized = self.fertilize(&mut *ports);
+        }
         if process_tick % self.tier.harvest_interval() == 0 {
             tick.harvested = self.harvest(&mut *ports);
         }
@@ -2731,9 +3555,88 @@ impl Farmer {
         tick
     }
 
+    /// One fertilizing run (`FertilizingFarmerTask`, electric only): a charge is one
+    /// potency amount out of the first fluid input holding a fertilizer; every
+    /// `tick_rate` process ticks it bone-meals (or random-ticks) one growing crop and
+    /// uses the charge up. The saved task fields are `fertilizer_ticks` and
+    /// `fertilizer_tick_rate`.
+    fn fertilize(&mut self, ports: &mut dyn FarmerPorts) -> bool {
+        if self.fertilizer_ticks <= 0 || self.fertilizer_tick_rate <= 0 {
+            let inputs = ports.fluid_inputs();
+            let charge = inputs.iter().find_map(|(fluid, amount)| {
+                let potency = fertilizer_potency(fluid)?;
+                if *amount < potency.mb_per_tick {
+                    return None;
+                }
+                Some((fluid.clone(), potency))
+            });
+            if let Some((fluid, potency)) = charge
+                && ports.take_fluid(&fluid, potency.mb_per_tick) == potency.mb_per_tick
+            {
+                self.fertilizer_tick_rate = potency.tick_rate;
+                self.fertilizer_ticks = 1;
+            }
+        }
+        if self.fertilizer_ticks > 0
+            && self.fertilizer_tick_rate > 0
+            && self.process_ticks % self.fertilizer_tick_rate == 0
+            && ports.fertilize_crop()
+        {
+            self.fertilizer_ticks -= 1;
+            return true;
+        }
+        false
+    }
+
+    /// One tilling run (`TillingFarmerTask`): only with the tilling toggle on and 50 mB of
+    /// water present in the fluid inputs (upstream's `hasWater` simulate check; tilling
+    /// itself spends no water), the first disc tile the fake diamond hoe would change is
+    /// set to its result, one operation a run.
+    fn till(&mut self, ports: &mut dyn FarmerPorts) -> bool {
+        if !self.tilling || ports.water_mb() < HYDRATE_WATER_MB {
+            return false;
+        }
+        let mut operations = 0;
+        while operations < self.tier.max_till_ops() {
+            let Some(cell) = ports.tillable_tile() else {
+                break;
+            };
+            if !ports.set_tile_block(cell.pos, cell.result.block_id()) {
+                break;
+            }
+            operations += 1;
+        }
+        operations > 0
+    }
+
+    /// One hydrating run (`HydratingFarmerTask`): farmland tiles below maximum moisture
+    /// are watered to 7 in tile order, each paying 50 mB out of the water input, until the
+    /// tier's operation cap. The task upstream checks the water first (`hasWater`) and pays
+    /// per tile (`FarmerComponent.consumeWater`).
+    fn hydrate(&mut self, ports: &mut dyn FarmerPorts) -> bool {
+        let mut hydrated = false;
+        let mut operations = 0;
+        while operations < self.tier.max_hydrate_ops() {
+            if ports.water_mb() < HYDRATE_WATER_MB {
+                break;
+            }
+            let Some(pos) = ports.dry_farmland() else {
+                break;
+            };
+            if ports.take_water(HYDRATE_WATER_MB) != HYDRATE_WATER_MB {
+                break;
+            }
+            ports.set_farmland_moisture(pos, FARMLAND_MAX_MOISTURE);
+            hydrated = true;
+            operations += 1;
+        }
+        hydrated
+    }
+
     /// One harvesting run: harvest mature crops in tile order until the tier's operation
     /// limit, each only when every non-voidable drop fits the outputs (upstream simulates
-    /// the insert before breaking anything).
+    /// the insert before breaking anything). The fitted module's looting bonus is rolled
+    /// per drop stack before the fit check (`applyBonusToDrops`).
     fn harvest(&mut self, ports: &mut dyn FarmerPorts) -> bool {
         let mut harvested = false;
         let mut operations = 0;
@@ -2744,15 +3647,19 @@ impl Farmer {
             if crop.blocks.is_empty() || crop.drops.is_empty() {
                 break;
             }
-            let fits = crop
-                .drops
+            let mut drops = crop.drops;
+            let level = self.module.map_or(0, |module| module.looting_level());
+            if level > 0 {
+                farmer_bonus_drops(&mut drops, level, &mut |bound| ports.bonus_roll(bound));
+            }
+            let fits = drops
                 .iter()
                 .filter(|(item, _)| !farmer_voidable(item))
                 .all(|(item, count)| ports.output_room(item, *count));
             if !fits {
                 break;
             }
-            for (item, count) in &crop.drops {
+            for (item, count) in &drops {
                 let _ = ports.put_item(item, *count);
             }
             for pos in &crop.blocks {
@@ -2764,23 +3671,165 @@ impl Farmer {
         harvested
     }
 
-    /// One planting run: plant on the first empty tile a plantable input can stand on
-    /// (upstream's `PlantingFarmerTask` under its default modes; with one plantable type
-    /// the modes agree), taking the item from the inputs.
+    /// One planting run (`PlantingFarmerTask`): over the empty tiles in tile order, the
+    /// selected mode picks the plantable the tile tries. `AS_NEEDED` tries every
+    /// plantable in input order (the steam default); `ALTERNATING_LINES` tries only
+    /// `plantables[line % size]` (the electric default); `QUADRANTS` tries only
+    /// `plantables[quadrant % size]`. A tile whose selected type cannot stand is left
+    /// empty instead of falling back to another type. The first planted tile takes one
+    /// item from the inputs and ends the run (upstream's one operation).
     fn plant(&mut self, ports: &mut dyn FarmerPorts) -> bool {
         let plantables = ports.plantables();
         if plantables.is_empty() {
             return false;
         }
-        for pos in ports.empty_tiles() {
-            for item in &plantables {
-                if ports.try_plant(pos, item) {
-                    ports.take_plantable(item);
-                    return true;
+        for tile in ports.empty_tiles() {
+            match self
+                .planting_mode
+                .index(tile.line, tile.quadrant, plantables.len())
+            {
+                None => {
+                    for item in &plantables {
+                        if ports.try_plant(tile.pos, item) {
+                            ports.take_plantable(item);
+                            return true;
+                        }
+                    }
+                }
+                Some(index) => {
+                    let item = &plantables[index];
+                    if ports.try_plant(tile.pos, item) {
+                        ports.take_plantable(item);
+                        return true;
+                    }
                 }
             }
         }
         false
+    }
+}
+
+/// One farmer's disc in mod memory: the tiles its built shape covers, its tilling toggle
+/// and the water its moisture listener queued.
+///
+/// The listeners run outside the farmer's own block entity: the pin's `farmland_trample`
+/// event is given no level at all and `moisture_change` a read-only one, so neither can see
+/// a farmer's disc or write its tank. The farmer's tick publishes this entry, the listeners
+/// read it, and the tick pays what they queued (a one-tick deferral, recorded in `notes.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FarmerDisc {
+    /// The dimension the farmer stands in (`LevelRef::dimension_id`).
+    pub dimension: &'static str,
+    /// The controller's position: the entry's key within its dimension.
+    pub pos: [i32; 3],
+    /// The disc tiles the shape match accepted (the dirt layer).
+    pub tiles: Vec<[i32; 3]>,
+    /// The saved tilling toggle: both listeners act only while it is on.
+    pub tilling: bool,
+    /// Water left in the water input, as of the farmer's last tick or queued loss.
+    pub water_mb: i32,
+    /// Water the moisture listener queued for the farmer's next tick.
+    pub pending_mb: i32,
+    /// The glue's monotonic milliseconds when the farmer last refreshed this entry.
+    pub seen_ms: u64,
+}
+
+/// Every loaded farmer's disc, for the trample and moisture listeners.
+#[derive(Debug, Default)]
+pub struct DiscCache {
+    entries: Vec<FarmerDisc>,
+}
+
+impl DiscCache {
+    /// An empty cache (usable in a `static`).
+    pub const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// The entry of the farmer at `pos` in `dimension`, for writing.
+    fn entry_mut(&mut self, dimension: &str, pos: [i32; 3]) -> Option<&mut FarmerDisc> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.dimension == dimension && entry.pos == pos)
+    }
+
+    /// Publishes a farmer's disc as its tick sees it. A queued debit survives the
+    /// refresh: the listener queued it and only the tick pays it.
+    pub fn upsert(&mut self, disc: FarmerDisc) {
+        match self.entry_mut(disc.dimension, disc.pos) {
+            Some(entry) => {
+                let pending = entry.pending_mb;
+                *entry = FarmerDisc {
+                    pending_mb: pending,
+                    ..disc
+                };
+            }
+            None => self.entries.push(disc),
+        }
+    }
+
+    /// Forgets a farmer (its shape no longer holds).
+    pub fn remove(&mut self, dimension: &str, pos: [i32; 3]) {
+        self.entries
+            .retain(|entry| !(entry.dimension == dimension && entry.pos == pos));
+    }
+
+    /// Drops entries no farmer refreshed within `ttl_ms`: a broken or unloaded farmer
+    /// must stop protecting its old tiles.
+    pub fn prune(&mut self, now_ms: u64, ttl_ms: u64) {
+        self.entries
+            .retain(|entry| now_ms.saturating_sub(entry.seen_ms) <= ttl_ms);
+    }
+
+    /// Whether a trample at `pos` is on a tilling farmer's disc
+    /// (`FarmerComponent`'s `tilling && blockMap.containsDirtAt(pos)`). The trample
+    /// event names no dimension, so a same-position disc in another dimension answers
+    /// too (recorded deviation).
+    pub fn cancels_trample(&self, pos: [i32; 3]) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.tilling && entry.tiles.contains(&pos))
+    }
+
+    /// Whether a moisture change at `pos` from `from` to `to` in `dimension` is one a
+    /// tilling farmer keeps: only a loss (`to < from`, upstream's
+    /// `FarmlandLoseMoistureEvent`) on its disc, and only while its water input can pay
+    /// `HYDRATE_WATER_MB` (`consumeWater(SIMULATE)`). The cost is then queued for the
+    /// farmer's next tick, which the read-only hook cannot spend itself.
+    pub fn cancels_moisture_loss(
+        &mut self,
+        dimension: &str,
+        pos: [i32; 3],
+        from: i32,
+        to: i32,
+    ) -> bool {
+        if to >= from {
+            return false;
+        }
+        let Some(entry) = self.entries.iter_mut().find(|entry| {
+            entry.dimension == dimension
+                && entry.tilling
+                && entry.tiles.contains(&pos)
+                && entry.water_mb >= HYDRATE_WATER_MB
+        }) else {
+            return false;
+        };
+        entry.water_mb -= HYDRATE_WATER_MB;
+        entry.pending_mb += HYDRATE_WATER_MB;
+        true
+    }
+
+    /// Pays up to `available_mb` of the debit queued for the farmer at `pos`, answering
+    /// what was paid; the rest stays queued for a later tick.
+    pub fn pay_pending(&mut self, dimension: &str, pos: [i32; 3], available_mb: i32) -> i32 {
+        let Some(entry) = self.entry_mut(dimension, pos) else {
+            return 0;
+        };
+        let paid = entry.pending_mb.min(available_mb.max(0)).max(0);
+        entry.pending_mb -= paid;
+        paid
     }
 }
 
@@ -5745,14 +6794,18 @@ pub fn array_formed_shape(
 
 /// One recipe of any accepted family, seen alike: the multiplied tick computes its stages
 /// over the same four lists (items and fluids, in and out) for each. The canning and
-/// composter rows are the jar/manager tables; the brewery row is the runtime-resolved
-/// candidate the glue derives from the brewing recipes in force (slice 32's route), carried
-/// by name because its items are not `static` specs.
+/// composter rows are the jar/manager tables first; their runtime-generated rows and the
+/// brewery row are the candidates the glue derives from the game's data at run time
+/// (slice 32's route), carried by name because their items are not `static` specs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ArrayRecipeRef {
     Canning(&'static CanningRecipe),
     Composter(ComposterRecipeRef),
     Brewery(BreweryCandidate),
+    /// A generated canning row the glue resolved (deviation 46's canning half).
+    CanningGenerated(CanningCandidate),
+    /// A generated composter row the glue resolved (deviation 46's composter half).
+    ComposterGenerated(CompostCandidate),
 }
 
 impl ArrayRecipeRef {
@@ -5761,6 +6814,19 @@ impl ArrayRecipeRef {
             Self::Canning(recipe) => recipe.id,
             Self::Composter(recipe) => recipe.id(),
             Self::Brewery(candidate) => &candidate.id,
+            Self::CanningGenerated(candidate) => &candidate.id,
+            Self::ComposterGenerated(candidate) => &candidate.id,
+        }
+    }
+
+    /// The runtime-resolved id of a generated row, `None` for a static one: the run
+    /// rides `active_generated` instead of `active`.
+    fn generated_id(&self) -> Option<&str> {
+        match self {
+            Self::Brewery(candidate) => Some(&candidate.id),
+            Self::CanningGenerated(candidate) => Some(&candidate.id),
+            Self::ComposterGenerated(candidate) => Some(&candidate.id),
+            Self::Canning(_) | Self::Composter(_) => None,
         }
     }
 
@@ -5769,6 +6835,8 @@ impl ArrayRecipeRef {
             Self::Canning(recipe) => recipe.eu,
             Self::Composter(recipe) => recipe.eu(),
             Self::Brewery(_) => BREWERY_EU,
+            Self::CanningGenerated(candidate) => candidate.eu,
+            Self::ComposterGenerated(_) => GENERATED_EU,
         }
     }
 
@@ -5778,6 +6846,8 @@ impl ArrayRecipeRef {
             Self::Canning(recipe) => recipe.total_eu(),
             Self::Composter(recipe) => recipe.total_eu(),
             Self::Brewery(candidate) => candidate.total_eu(),
+            Self::CanningGenerated(candidate) => candidate.total_eu(),
+            Self::ComposterGenerated(_) => i64::from(GENERATED_EU) * i64::from(GENERATED_DURATION),
         }
     }
 
@@ -5927,6 +6997,10 @@ impl ArrayRecipeRef {
                 (candidate.input.clone(), BREWERY_INPUT_COUNT),
                 (OwnedSpec::plain(&candidate.reagent), 1),
             ],
+            Self::CanningGenerated(candidate) => candidate.item_inputs.clone(),
+            Self::ComposterGenerated(candidate) => {
+                vec![(OwnedSpec::plain(&candidate.item), candidate.amount)]
+            }
         }
     }
 
@@ -5946,11 +7020,13 @@ impl ArrayRecipeRef {
             Self::Brewery(candidate) => {
                 vec![(candidate.output.clone(), BREWERY_OUTPUT_COUNT)]
             }
+            Self::CanningGenerated(candidate) => candidate.item_outputs.clone(),
+            Self::ComposterGenerated(_) => vec![(OwnedSpec::plain(BONE_MEAL), 2)],
         }
     }
 
     /// One run's fluid inputs as `(fluid, millibuckets)` pairs.
-    fn fluid_inputs(&self) -> Vec<(&'static str, i32)> {
+    fn fluid_inputs(&self) -> Vec<(&str, i32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .fluid_inputs
@@ -5963,11 +7039,17 @@ impl ArrayRecipeRef {
                 .map(|input| (input.fluid, input.amount))
                 .collect(),
             Self::Brewery(_) => vec![(BLAZING_ESSENCE, BREWERY_ESSENCE_MB)],
+            Self::CanningGenerated(candidate) => candidate
+                .fluid_inputs
+                .iter()
+                .map(|(fluid, amount)| (fluid.as_str(), *amount))
+                .collect(),
+            Self::ComposterGenerated(_) => Vec::new(),
         }
     }
 
     /// One run's fluid outputs as `(fluid, millibuckets)` pairs.
-    fn fluid_outputs(&self) -> Vec<(&'static str, i32)> {
+    fn fluid_outputs(&self) -> Vec<(&str, i32)> {
         match self {
             Self::Canning(recipe) => recipe
                 .fluid_outputs
@@ -5980,6 +7062,12 @@ impl ArrayRecipeRef {
                 .map(|output| (output.fluid, output.amount))
                 .collect(),
             Self::Brewery(_) => Vec::new(),
+            Self::CanningGenerated(candidate) => candidate
+                .fluid_outputs
+                .iter()
+                .map(|(fluid, amount)| (fluid.as_str(), *amount))
+                .collect(),
+            Self::ComposterGenerated(_) => Vec::new(),
         }
     }
 }
@@ -6006,9 +7094,9 @@ fn array_recipe_ref(family: ArrayFamily, id: &str) -> Option<ArrayRecipeRef> {
     }
 }
 
-/// The recipe of `family` with this id, resolving a brewery candidate through
-/// the glue's runtime read (`generated_brewery_by_id`) when the family is the
-/// brewery, so a run in progress finishes into the row it started from.
+/// The recipe of `family` with this id, resolving a runtime-generated row through
+/// the glue's own read (`generated_*_by_id`) when no static table holds the id, so a
+/// run in progress finishes into the row it started from.
 fn array_recipe_ref_for(
     ports: &dyn Ports,
     family: ArrayFamily,
@@ -6018,7 +7106,16 @@ fn array_recipe_ref_for(
         ArrayFamily::Brewery => ports
             .generated_brewery_by_id(id)
             .map(ArrayRecipeRef::Brewery),
-        _ => array_recipe_ref(family, id),
+        ArrayFamily::Canning => array_recipe_ref(family, id).or_else(|| {
+            ports
+                .generated_canning_by_id(id)
+                .map(ArrayRecipeRef::CanningGenerated)
+        }),
+        ArrayFamily::Composter => array_recipe_ref(family, id).or_else(|| {
+            ports
+                .generated_compost_by_id(id)
+                .map(ArrayRecipeRef::ComposterGenerated)
+        }),
     }
 }
 
@@ -6049,10 +7146,18 @@ fn array_candidate(
             .then_some((recipe, multiplier))
     };
     match family {
+        // The jar rows first, then the runtime-generated canning family, as the
+        // single canning machine's own list orders them.
         ArrayFamily::Canning => RECIPES
             .iter()
             .filter(|recipe| recipe.eu <= MAX_EU)
-            .find_map(|recipe| try_recipe(ArrayRecipeRef::Canning(recipe))),
+            .find_map(|recipe| try_recipe(ArrayRecipeRef::Canning(recipe)))
+            .or_else(|| {
+                ports
+                    .generated_canning()
+                    .filter(|candidate| candidate.eu <= MAX_EU)
+                    .and_then(|candidate| try_recipe(ArrayRecipeRef::CanningGenerated(candidate)))
+            }),
         ArrayFamily::Composter => {
             let manager =
                 ArrayRecipeRef::Composter(ComposterRecipeRef::Manager(&COMPOSTED_MANURE_RECIPE));
@@ -6061,8 +7166,11 @@ fn array_candidate(
             {
                 return Some(found);
             }
-            // The generated composter family is deferred in the array (gate).
-            None
+            // Manager family first, then the generated one, as upstream's list orders it.
+            ports
+                .generated_compost()
+                .filter(|_| GENERATED_EU <= MAX_EU)
+                .and_then(|candidate| try_recipe(ArrayRecipeRef::ComposterGenerated(candidate)))
         }
         ArrayFamily::Brewery => ports
             .generated_brewery()
@@ -6173,8 +7281,8 @@ pub struct ArrayMachine {
     pub max_efficiency: i32,
     /// The active recipe's id; a warm machine stays locked to it.
     pub active: Option<&'static str>,
-    /// The active runtime-resolved candidate's id (a brewery row); a warm
-    /// machine stays locked to it the same way.
+    /// The active runtime-resolved candidate's id (a generated canning,
+    /// composter or brewery row); a warm machine stays locked to it the same way.
     pub active_generated: Option<String>,
     /// The active run's batch multiplier.
     pub multiplier: u32,
@@ -6193,9 +7301,9 @@ impl ArrayMachine {
         let active = saved
             .active
             .and_then(|id| family.and_then(|family| array_recipe_id(family, id)));
-        // A runtime-resolved brewery run rides its generated id; the tick
-        // re-derives the row through the ports and clears it if the row (or the
-        // brewery family) is gone, as upstream resets a lost recipe.
+        // A runtime-resolved run rides its generated id; the tick re-derives
+        // the row through the ports and clears it if the row (or its family)
+        // is gone, as upstream resets a lost recipe.
         let active_generated = if active.is_none() {
             saved.active_generated.clone()
         } else {
@@ -6333,15 +7441,12 @@ impl ArrayMachine {
                     self.efficiency = self.efficiency.min(self.max_efficiency);
                 }
                 found.take_inputs(ports, multiplier);
-                match &found {
-                    ArrayRecipeRef::Brewery(candidate) => {
-                        self.active = None;
-                        self.active_generated = Some(candidate.id.clone());
-                    }
-                    _ => {
-                        self.active = array_recipe_id(family, found.id());
-                        self.active_generated = None;
-                    }
+                if let Some(id) = found.generated_id() {
+                    self.active = None;
+                    self.active_generated = Some(id.to_owned());
+                } else {
+                    self.active = array_recipe_id(family, found.id());
+                    self.active_generated = None;
                 }
                 self.used_eu = 0;
                 self.multiplier = multiplier;
@@ -8288,6 +9393,17 @@ impl ChestSlotConfig {
     }
 }
 
+/// Whether a locked slot admits an incoming item: unlocked admits
+/// anything; locked admits only its item id, and refuses an incoming
+/// stack whose item id could not be resolved (slice 40).
+#[must_use]
+pub fn chest_lock_allows(locked: Option<&str>, incoming: Option<&str>) -> bool {
+    match locked {
+        None => true,
+        Some(id) => incoming == Some(id),
+    }
+}
+
 /// The four pipe modes a slot's GUI buttons offer (`SlotConfig`'s
 /// insert/extract toggles): both ways, either way alone, or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8342,6 +9458,9 @@ pub struct ChestSaved {
     pub slot_bits: [i32; CHEST_SLOTS],
     /// Per-slot adjusted capacities.
     pub slot_caps: [i32; CHEST_SLOTS],
+    /// Per-slot locked item ids (slice 40): the one item a locked slot
+    /// admits, `None` when unlocked.
+    pub slot_locks: Vec<Option<String>>,
 }
 
 impl Default for ChestSaved {
@@ -8351,6 +9470,7 @@ impl Default for ChestSaved {
             extract_items: false,
             slot_bits: [3; CHEST_SLOTS],
             slot_caps: [i32::try_from(CHEST_DEFAULT_CAP).unwrap_or(64); CHEST_SLOTS],
+            slot_locks: vec![None; CHEST_SLOTS],
         }
     }
 }
@@ -8361,6 +9481,8 @@ impl Default for ChestSaved {
 pub struct ChestConfig {
     /// Per-slot pipe configuration, in slot order.
     pub slots: Vec<ChestSlotConfig>,
+    /// Per-slot locked item ids (slice 40), in slot order.
+    pub locks: Vec<Option<String>>,
     /// The output face's word: the neighbour the auto-extract tick pushes
     /// into (`orientation.outputDirection`).
     pub output_face: String,
@@ -8381,6 +9503,7 @@ impl ChestConfig {
     pub fn new() -> Self {
         Self {
             slots: vec![ChestSlotConfig::default(); CHEST_SLOTS],
+            locks: vec![None; CHEST_SLOTS],
             output_face: "north".to_owned(),
             extract_items: false,
         }
@@ -8401,6 +9524,9 @@ impl ChestConfig {
                 "north".to_owned()
             },
             extract_items: saved.extract_items,
+            locks: (0..CHEST_SLOTS)
+                .map(|index| saved.slot_locks.get(index).cloned().flatten())
+                .collect(),
         }
     }
 
@@ -8418,6 +9544,9 @@ impl ChestConfig {
             extract_items: self.extract_items,
             slot_bits,
             slot_caps,
+            slot_locks: (0..CHEST_SLOTS)
+                .map(|index| self.locks.get(index).cloned().flatten())
+                .collect(),
         }
     }
 
@@ -8448,6 +9577,16 @@ impl ChestConfig {
             return false;
         };
         slot.cap = cap.min(CHEST_DEFAULT_CAP);
+        true
+    }
+
+    /// Lock one slot to an item id (or unlock it with `None`); false when
+    /// the slot does not exist (slice 40).
+    pub fn set_lock(&mut self, index: usize, locked: Option<&str>) -> bool {
+        let Some(slot) = self.locks.get_mut(index) else {
+            return false;
+        };
+        *slot = locked.map(str::to_owned);
         true
     }
 
@@ -8615,6 +9754,8 @@ pub struct TransformerSaved {
     pub to: String,
     /// The output face's word (default north).
     pub output_face: String,
+    /// The redstone mode's word (default none).
+    pub redstone: String,
 }
 
 impl Default for TransformerSaved {
@@ -8623,6 +9764,57 @@ impl Default for TransformerSaved {
             from: String::new(),
             to: String::new(),
             output_face: TRANSFORMER_DEFAULT_OUTPUT.to_owned(),
+            redstone: String::new(),
+        }
+    }
+}
+
+/// The redstone control's signal polarity (slice 41, MI
+/// `RedstoneControlComponent`): no module fitted allows always; a
+/// low-signal module allows only with no signal; a high-signal module
+/// only with signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedstoneControl {
+    /// No control module fitted: normal operation always allows.
+    #[default]
+    Ignore,
+    /// Requires low signal: allows only while no neighbor signal stands.
+    Low,
+    /// Requires high signal: allows only while a signal stands.
+    High,
+}
+
+impl RedstoneControl {
+    /// The mode a harness word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "none" => Some(Self::Ignore),
+            "low" => Some(Self::Low),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    /// The saved/readout word.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Ignore => "none",
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+
+    /// Whether normal (extract-side) operation is allowed at this signal
+    /// (`doAllowNormalOperation`: `requiresLow != hasHighSignal`, with no
+    /// module always allowing).
+    #[must_use]
+    pub const fn allows(self, has_signal: bool) -> bool {
+        match self {
+            Self::Ignore => true,
+            Self::Low => !has_signal,
+            Self::High => has_signal,
         }
     }
 }
@@ -8637,6 +9829,8 @@ pub struct TransformerConfig {
     pub to: TeslaTier,
     /// The configured output face's word.
     pub output_face: String,
+    /// The redstone control's signal polarity.
+    pub redstone: RedstoneControl,
 }
 
 impl Default for TransformerConfig {
@@ -8654,6 +9848,7 @@ impl TransformerConfig {
             from: TeslaTier::Lv,
             to: TeslaTier::Lv,
             output_face: TRANSFORMER_DEFAULT_OUTPUT.to_owned(),
+            redstone: RedstoneControl::Ignore,
         }
     }
 
@@ -8670,6 +9865,8 @@ impl TransformerConfig {
             } else {
                 TRANSFORMER_DEFAULT_OUTPUT.to_owned()
             },
+            redstone: RedstoneControl::from_word(&saved.redstone)
+                .unwrap_or(RedstoneControl::Ignore),
         }
     }
 
@@ -8680,6 +9877,7 @@ impl TransformerConfig {
             from: self.from.name().to_owned(),
             to: self.to.name().to_owned(),
             output_face: self.output_face.clone(),
+            redstone: self.redstone.word().to_owned(),
         }
     }
 
@@ -8975,6 +10173,18 @@ pub fn tool_default_mode(kind: ToolKind) -> ToolMode {
     }
 }
 
+/// One wheel notch on the speed setting (`ModifyElectricToolSpeedPacket`
+/// :31-32): plus or minus one, clamped to the jar's 1..10.
+#[must_use]
+pub fn tool_speed_step(speed: u32, increase: bool) -> u32 {
+    let next = if increase {
+        speed.saturating_add(1)
+    } else {
+        speed.saturating_sub(1)
+    };
+    next.clamp(1, 10)
+}
+
 /// The next mode in a type's cycle (sneak + use upstream).
 #[must_use]
 pub fn tool_mode_next(kind: ToolKind, mode: ToolMode) -> ToolMode {
@@ -9149,6 +10359,159 @@ pub fn suit_tick_cost_fe(spec: &SuitSpec, flying: bool) -> i64 {
     }
 }
 
+/// MI's quantum-armor prevention roll (`MIArmorEffects.quantumArmorPreventsDamage`):
+/// a hit is prevented when `roll` (drawn from [0, 1)) falls under the worn
+/// quantum pieces divided by four - never at zero pieces, always at four.
+#[must_use]
+pub fn quantum_armor_prevents(pieces: u32, roll: f64) -> bool {
+    roll < f64::from(pieces) / 4.0
+}
+
+/// The amount a hit dealt with the quantum saber takes
+/// (`MI.java`'s infinite-damage listener): `Integer.MAX_VALUE` when the
+/// weapon is the quantum saber, the hit's own amount otherwise.
+#[must_use]
+pub fn infinite_damage_amount(weapon_is_quantum_saber: bool, amount: f32) -> f32 {
+    if weapon_is_quantum_saber {
+        i32::MAX as f32
+    } else {
+        amount
+    }
+}
+
+/// A saber sweep's hurt amount (`ElectricToolItem.sweep`): the attacker's
+/// attack damage, or `Integer.MAX_VALUE` under the infinite-damage
+/// attribute (the quantum saber).
+#[must_use]
+pub fn sweep_damage(quantum: bool, attack_damage: f64) -> f32 {
+    if quantum {
+        i32::MAX as f32
+    } else {
+        (1.0 + attack_damage) as f32
+    }
+}
+
+/// The travelling sweep entity's type id (`EIEntities.java:17`).
+pub const SWEEP_ENTITY_ID: &str = "extended_industrialization:nano_saber_sweep";
+/// The sweep's damage type id (`EIDamageTypes.java:58`).
+pub const SWEEP_DAMAGE_TYPE_ID: &str = "extended_industrialization:nano_saber_sweep";
+/// The beheading sweep's damage type id (`EIDamageTypes.java:59`).
+pub const SWEEP_BEHEADING_DAMAGE_TYPE_ID: &str =
+    "extended_industrialization:nano_saber_sweep_beheading";
+/// The sweep entity's width in blocks (`EIEntities.java:19` sized 1.5f).
+pub const SWEEP_WIDTH: f64 = 1.5;
+/// The sweep entity's height in blocks (`EIEntities.java:19` sized 6f/16f).
+pub const SWEEP_HEIGHT: f64 = 6.0 / 16.0;
+/// The sweep's speed in blocks a tick (`NanoSaberSweepEntity.java:70` multiply(3,3,3)).
+pub const SWEEP_VELOCITY_PER_TICK: f64 = 3.0;
+/// The sweep's lifetime in ticks (`NanoSaberSweepEntity.java:164` 10*20).
+pub const SWEEP_LIFETIME_TICKS: u64 = 200;
+
+/// The sweep damage type for a mode (`EIDamageTypes.nanoSweep` :61-68).
+#[must_use]
+pub fn sweep_damage_type(beheading: bool) -> &'static str {
+    if beheading {
+        SWEEP_BEHEADING_DAMAGE_TYPE_ID
+    } else {
+        SWEEP_DAMAGE_TYPE_ID
+    }
+}
+
+/// The unit vector along `delta`, or the zero vector when it has no length.
+fn normalized(delta: [f64; 3]) -> [f64; 3] {
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length > 0.0 && length.is_finite() {
+        [delta[0] / length, delta[1] / length, delta[2] / length]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+/// The sweep spawn point (`ElectricToolItem.java:885`): the player's position
+/// raised by half the eye height, pushed a quarter block along the look.
+#[must_use]
+pub fn sweep_spawn_point(player_pos: [f64; 3], eye_height: f64, look: [f64; 3]) -> [f64; 3] {
+    let look = normalized(look);
+    [
+        player_pos[0] + look[0] * 0.25,
+        player_pos[1] + eye_height / 2.0 + look[1] * 0.25,
+        player_pos[2] + look[2] * 0.25,
+    ]
+}
+
+/// The sweep velocity for a look direction (`NanoSaberSweepEntity.java:70`):
+/// the normalized look at 3 blocks a tick.
+#[must_use]
+pub fn sweep_velocity(look: [f64; 3]) -> [f64; 3] {
+    let look = normalized(look);
+    [
+        look[0] * SWEEP_VELOCITY_PER_TICK,
+        look[1] * SWEEP_VELOCITY_PER_TICK,
+        look[2] * SWEEP_VELOCITY_PER_TICK,
+    ]
+}
+
+/// The unit direction from `from` to `to` (`ElectricToolItem.java:887`
+/// motion = target.subtract(spawnPos).normalize()).
+#[must_use]
+pub fn sweep_direction(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    normalized([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
+}
+
+/// Whether the sweep has reached its lifetime (`NanoSaberSweepEntity.java:164`).
+#[must_use]
+pub const fn sweep_expired(ticks: u64) -> bool {
+    ticks >= SWEEP_LIFETIME_TICKS
+}
+
+/// One tick's travel segment (`NanoSaberSweepEntity.java:143-144,187`):
+/// from the origin advanced by `ticks` velocities to one velocity more.
+/// The row's own position does not advance at this pin (deviation 42), so
+/// the segment is computed from state, not read off the entity.
+#[must_use]
+pub fn sweep_segment(origin: [f64; 3], velocity: [f64; 3], ticks: u64) -> ([f64; 3], [f64; 3]) {
+    let advanced = ticks as f64;
+    let start = [
+        origin[0] + velocity[0] * advanced,
+        origin[1] + velocity[1] * advanced,
+        origin[2] + velocity[2] * advanced,
+    ];
+    let end = [
+        start[0] + velocity[0],
+        start[1] + velocity[1],
+        start[2] + velocity[2],
+    ];
+    (start, end)
+}
+
+/// Whether a block hit on the sweep's clip segment discards it
+/// (`NanoSaberSweepEntity.java:176-178`, onHitBlock :228).
+#[must_use]
+pub const fn sweep_wall_discards(block_hit: bool) -> bool {
+    block_hit
+}
+
+/// The hit box for one sweep tick (`NanoSaberSweepEntity.java:147`
+/// boundingBox.expandTowards(movement)): grow max toward a positive
+/// movement component and min toward a negative one.
+#[must_use]
+pub fn sweep_expand_towards(
+    min: [f64; 3],
+    max: [f64; 3],
+    movement: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    let mut lo = min;
+    let mut hi = max;
+    for axis in 0..3 {
+        if movement[axis] < 0.0 {
+            lo[axis] += movement[axis];
+        } else {
+            hi[axis] += movement[axis];
+        }
+    }
+    (lo, hi)
+}
+
 /// The stripped twin's name for `block`: vanilla's naming convention, named here and
 /// confirmed against the registry by the caller. `None` for an id without a namespace or
 /// one already stripped.
@@ -9305,6 +10668,39 @@ impl SteamChainsaw {
         inserted
     }
 
+    /// The containing-item slot's insert (`ContainerItem.ItemHandler.insertItem`
+    /// with `ignoreFilter` and `ignoreLock` set): what `SteamChainsawItem.consumeFuel`
+    /// does with a burnt fuel's crafting remainder. Past the burnable filter and
+    /// the lock, the slot takes the remainder only when it is blank or already
+    /// holds it, up to the remainder's own max stack. The leftover is upstream's
+    /// silently dropped answer; returns how many went in.
+    pub fn insert_remainder(&mut self, item: &str, count: u32, max_stack: u32) -> u32 {
+        if count == 0 {
+            return 0;
+        }
+        if self.fuel.as_deref().is_some_and(|held| held != item) {
+            return 0;
+        }
+        let room = max_stack.saturating_sub(self.fuel_count);
+        let inserted = count.min(room);
+        if inserted > 0 {
+            self.fuel = Some(item.to_owned());
+            self.fuel_count += inserted;
+        }
+        inserted
+    }
+
+    /// The containing-item slot's extract: take up to `count` of the stored
+    /// resource out (the GUI click the command replaces). Returns how many left.
+    pub fn take_fuel(&mut self, count: u32) -> u32 {
+        let taken = count.min(self.fuel_count);
+        self.fuel_count -= taken;
+        if self.fuel_count == 0 {
+            self.fuel = None;
+        }
+        taken
+    }
+
     /// The tooltip's whole-percent water level.
     #[must_use]
     pub fn water_percent(&self) -> i32 {
@@ -9342,6 +10738,41 @@ pub fn feeder_should_feed(food_level: i32, energy_fe: i64) -> bool {
 #[must_use]
 pub fn feeder_level_after(food_level: i32) -> i32 {
     (food_level + CANNED_NUTRITION).clamp(0, 20)
+}
+
+/// Where the feeder's next canned food comes from: a loose inventory stack, or
+/// a nested container item's contents (the inventory slot holding the
+/// container, and the slot inside it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeederSource {
+    /// The inventory slot holding a loose stack of the wanted item.
+    Loose(u32),
+    /// A container stack in an inventory slot, and the slot inside it.
+    Nested { container: u32, inner: usize },
+}
+
+/// The first source holding `wanted` in the feeder's extraction order (upstream
+/// `RobotAutoFeederItem.inventoryTick` scans the main inventory, then Curios mod
+/// slots, then nested item handlers; the mod slots are blocked at this pin): any
+/// loose row first, then the first nested row in read order. `loose` is
+/// (inventory slot, item id); `nested` is (inventory slot, inner slot, item id),
+/// both in the order the glue reads them.
+#[must_use]
+pub fn feeder_first_source(
+    loose: &[(u32, &str)],
+    nested: &[(u32, usize, &str)],
+    wanted: &str,
+) -> Option<FeederSource> {
+    loose
+        .iter()
+        .find(|(_, id)| *id == wanted)
+        .map(|&(slot, _)| FeederSource::Loose(slot))
+        .or_else(|| {
+            nested
+                .iter()
+                .find(|(_, _, id)| *id == wanted)
+                .map(|&(container, inner, _)| FeederSource::Nested { container, inner })
+        })
 }
 
 /// The block a tool flattens `block` into, from the glue's runtime answers: `flatten_tagged`
@@ -11021,6 +12452,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_panel_auto_output_moves_only_what_fits() {
+        // EnergyStorageUtil.move(energySource, storage, Long.MAX_VALUE): the
+        // neighbour's room bounds what leaves the buffer.
+        assert_eq!(panel_auto_output(6_400, 32_000), 6_400);
+        assert_eq!(panel_auto_output(6_400, 1_000), 1_000);
+        assert_eq!(
+            panel_auto_output(6_400, 0),
+            0,
+            "a full neighbour takes nothing"
+        );
+        assert_eq!(
+            panel_auto_output(0, 32_000),
+            0,
+            "an empty buffer sends nothing"
+        );
+        assert_eq!(
+            panel_auto_output(-5, 32_000),
+            0,
+            "a negative saved value is empty"
+        );
+        assert_eq!(panel_auto_output(6_400, -5), 0);
+    }
+
+    #[test]
+    fn the_panel_config_round_trips_its_saved_words() {
+        let mut config = PanelConfig::new();
+        assert_eq!(config.output_face, "north");
+        assert_eq!(config.redstone, RedstoneControl::Ignore);
+        assert!(config.allows(false), "no module always allows");
+        config.output_face = "down".to_owned();
+        config.redstone = RedstoneControl::Low;
+        assert!(
+            !config.allows(true),
+            "a low-signal module blocks on a signal"
+        );
+        assert!(config.allows(false));
+        let saved = config.saved();
+        assert_eq!(saved.output_face, "down");
+        assert_eq!(saved.redstone, "low");
+        assert_eq!(PanelConfig::from_saved(&saved), config);
+        // An unknown face or mode word reads back as the fresh defaults.
+        let junk = PanelSaved {
+            output_face: "sideways".to_owned(),
+            redstone: "bogus".to_owned(),
+        };
+        assert_eq!(PanelConfig::from_saved(&junk), PanelConfig::new());
+    }
+
     /// A boiler's two tanks without the game: the input holds water, the output steam.
     #[derive(Debug)]
     struct SteamBench {
@@ -11396,11 +12876,103 @@ mod tests {
     }
 
     #[test]
+    fn the_auto_extract_moves_exactly_what_the_neighbour_takes() {
+        // `autoExtractFluids` drains the output tank into the neighbour's handler: the
+        // neighbour takes what it accepts, never more than the tank holds.
+        assert_eq!(auto_extract_moved(2_000, 700), 700);
+        assert_eq!(auto_extract_moved(400, 400), 400, "the whole tank moves");
+        assert_eq!(
+            auto_extract_moved(400, 900),
+            400,
+            "never more than the tank holds"
+        );
+        assert_eq!(auto_extract_moved(0, 500), 0, "an empty tank moves nothing");
+        assert_eq!(
+            auto_extract_moved(400, 0),
+            0,
+            "a full neighbour takes nothing"
+        );
+        assert_eq!(
+            auto_extract_moved(400, -5),
+            0,
+            "a negative acceptance moves nothing"
+        );
+        assert_eq!(
+            auto_extract_moved(-100, 500),
+            0,
+            "a negative saved amount reads as empty"
+        );
+    }
+
+    #[test]
+    fn the_tank_keeps_its_fluid_until_the_push_empties_it() {
+        assert_eq!(
+            tank_after_push(Some(HONEY), 400, 150),
+            (Some(HONEY.to_owned()), 250),
+            "a partial push keeps the fluid and the rest"
+        );
+        assert_eq!(
+            tank_after_push(Some(HONEY), 400, 400),
+            (None, 0),
+            "the last mB clears it"
+        );
+        assert_eq!(
+            tank_after_push(None, 0, 400),
+            (None, 0),
+            "an empty tank pushes nothing"
+        );
+        assert_eq!(
+            tank_after_push(Some(HONEY), 400, 0),
+            (Some(HONEY.to_owned()), 400)
+        );
+    }
+
+    #[test]
+    fn a_farmer_pushes_only_its_occupied_output_slots() {
+        // `MIInventory.autoExtractItems` walks the inventory; the farmer's input pair is
+        // never pushed, and an empty output has nothing to move.
+        assert_eq!(
+            farmer_extractable_slots(&[true, true, true, false]),
+            vec![2],
+            "one occupied output"
+        );
+        assert_eq!(
+            farmer_extractable_slots(&[false, false, true, true]),
+            vec![2, 3],
+            "both outputs, in slot order"
+        );
+        assert!(
+            farmer_extractable_slots(&[true, true, false, false]).is_empty(),
+            "the input pair is never pushed"
+        );
+        assert!(
+            farmer_extractable_slots(&[]).is_empty(),
+            "a missing slot list pushes nothing"
+        );
+    }
+
+    #[test]
+    fn a_pushed_stack_keeps_what_the_neighbour_did_not_take() {
+        assert_eq!(
+            stack_after_push(64, 64),
+            None,
+            "a fully accepted stack empties"
+        );
+        assert_eq!(stack_after_push(64, 10), Some(54), "the rest stays");
+        assert_eq!(
+            stack_after_push(5, 0),
+            Some(5),
+            "a full neighbour takes nothing"
+        );
+        assert_eq!(stack_after_push(5, 9), None, "never keeps a negative count");
+    }
+
+    #[test]
     fn the_extractor_pumps_100_ticks_then_takes_one_honey_level() {
         let mut bench = HiveBench::new(Some(3));
         let mut extractor = Extractor::from_saved(32_000, 0);
         for _ in 0..99 {
-            let tick = extractor.tick(&mut bench);
+            let tick = extractor.tick(&mut bench, false);
             assert!(tick.active);
             assert!(!tick.harvested);
         }
@@ -11410,7 +12982,7 @@ mod tests {
             "nothing is collected before the 100th tick"
         );
         assert_eq!(bench.level, Some(3));
-        let tick = extractor.tick(&mut bench);
+        let tick = extractor.tick(&mut bench, false);
         assert!(tick.harvested);
         assert_eq!(tick.collected_mb, 400);
         assert_eq!(bench.honey_mb, 400);
@@ -11428,7 +13000,7 @@ mod tests {
         let mut bench = HiveBench::new(None);
         let mut extractor = Extractor::from_saved(32_000, 0);
         for _ in 0..120 {
-            let tick = extractor.tick(&mut bench);
+            let tick = extractor.tick(&mut bench, false);
             assert!(!tick.active);
             assert!(!tick.harvested);
         }
@@ -11444,7 +13016,7 @@ mod tests {
         let mut bench = HiveBench::new(Some(0));
         let mut extractor = Extractor::from_saved(32_000, 0);
         for _ in 0..100 {
-            extractor.tick(&mut bench);
+            extractor.tick(&mut bench, false);
         }
         assert_eq!(bench.honey_mb, 0);
         assert_eq!(bench.level, Some(0));
@@ -11460,7 +13032,7 @@ mod tests {
         let mut bench = HiveBench::new(Some(5));
         bench.honey_mb = EXTRACTOR_TANK_MB - 399;
         let mut extractor = Extractor::from_saved(32_000, 99);
-        let tick = extractor.tick(&mut bench);
+        let tick = extractor.tick(&mut bench, false);
         assert!(!tick.harvested);
         assert_eq!(bench.level, Some(5), "no room, no level taken");
         assert_eq!(bench.honey_mb, EXTRACTOR_TANK_MB - 399);
@@ -11470,7 +13042,7 @@ mod tests {
     fn the_extractor_holds_its_pumping_ticks_while_unpowered() {
         let mut bench = HiveBench::new(Some(1));
         let mut extractor = Extractor::from_saved(0, 40);
-        let tick = extractor.tick(&mut bench);
+        let tick = extractor.tick(&mut bench, false);
         assert!(!tick.active);
         assert_eq!(
             extractor.pumping_ticks, 40,
@@ -11478,6 +13050,46 @@ mod tests {
         );
         assert_eq!(extractor.insert_fe(50_000), 32_000);
         assert_eq!(extractor.energy, 32_000);
+    }
+
+    #[test]
+    fn the_extractor_redstone_module_gates_its_pump() {
+        // `RedstoneControlComponent` wraps the whole harvesting tick
+        // (`doAllowNormalOperation`): a low-signal module with a neighbour signal
+        // banks no pumping ticks, spends no FE and takes no honey level.
+        let mut bench = HiveBench::new(Some(3));
+        let mut extractor = Extractor::from_saved(4_000, 0).with_redstone(RedstoneControl::Low);
+        for _ in 0..120 {
+            let tick = extractor.tick(&mut bench, true);
+            assert!(!tick.active, "a disallowed tick pays nothing");
+            assert!(!tick.harvested);
+        }
+        assert_eq!(
+            extractor.pumping_ticks, 0,
+            "a redstone-blocked extractor banks no pumping ticks"
+        );
+        assert_eq!(
+            extractor.energy, 4_000,
+            "a redstone-blocked extractor spends no FE"
+        );
+        assert_eq!(bench.level, Some(3), "a blocked extractor takes no level");
+        assert_eq!(bench.honey_mb, 0);
+        // The same module with no signal allows the pump: 100 ticks cost 4,000 FE.
+        for _ in 0..100 {
+            extractor.tick(&mut bench, false);
+        }
+        assert_eq!(bench.level, Some(2), "the pump resumes with no signal");
+        assert_eq!(bench.honey_mb, 400);
+        assert_eq!(extractor.energy, 0);
+        // No module fitted: a neighbour signal does not block
+        // (`doAllowNormalOperation` always allows an empty module stack).
+        let mut bench = HiveBench::new(Some(3));
+        let mut extractor = Extractor::from_saved(4_000, 0);
+        for _ in 0..100 {
+            extractor.tick(&mut bench, true);
+        }
+        assert_eq!(bench.level, Some(2));
+        assert_eq!(bench.honey_mb, 400);
     }
 
     // -----------------------------------------------------------------------
@@ -11810,13 +13422,13 @@ mod tests {
         let mut bench = WasteBench::new(3, 32_000);
         let mut collector = WasteCollector::from_saved(32_000, 0);
         for _ in 0..299 {
-            let tick = collector.tick(&mut bench);
+            let tick = collector.tick(&mut bench, false);
             assert!(tick.active);
             assert!(!tick.harvested);
         }
         assert_eq!(collector.pumping_ticks, 299);
         assert_eq!(bench.manure_mb, 0, "nothing before the 300th paid tick");
-        let tick = collector.tick(&mut bench);
+        let tick = collector.tick(&mut bench, false);
         assert!(tick.harvested);
         assert_eq!(
             tick.collected_mb, 2_000,
@@ -11836,7 +13448,7 @@ mod tests {
         let mut bench = WasteBench::new(0, 32_000);
         let mut collector = WasteCollector::from_saved(32_000, 7);
         for _ in 0..320 {
-            let tick = collector.tick(&mut bench);
+            let tick = collector.tick(&mut bench, false);
             assert!(!tick.active);
             assert!(!tick.harvested);
         }
@@ -11849,13 +13461,67 @@ mod tests {
     fn the_electric_waste_collector_harvests_nothing_without_fe() {
         let mut bench = WasteBench::new(2, 32_000);
         let mut collector = WasteCollector::from_saved(0, 40);
-        let tick = collector.tick(&mut bench);
+        let tick = collector.tick(&mut bench, false);
         assert!(!tick.active);
         assert_eq!(
             collector.pumping_ticks, 40,
             "an unpaid tick does not advance"
         );
         assert_eq!(bench.manure_mb, 0);
+    }
+
+    #[test]
+    fn the_waste_collector_redstone_module_gates_its_pump() {
+        // The electric twin wraps its whole harvesting tick in a
+        // `RedstoneControlComponent` (`doAllowNormalOperation`): a low-signal module
+        // with a neighbour signal banks no pumping ticks, spends no FE and harvests
+        // nothing; with no signal the pump resumes.
+        let mut bench = WasteBench::new(1, 32_000);
+        let mut collector =
+            WasteCollector::from_saved(12_000, 0).with_redstone(RedstoneControl::Low);
+        for _ in 0..320 {
+            let tick = collector.tick(&mut bench, true);
+            assert!(!tick.active, "a disallowed tick pays nothing");
+            assert!(!tick.harvested);
+        }
+        assert_eq!(
+            collector.pumping_ticks, 0,
+            "a blocked collector banks no pumping ticks"
+        );
+        assert_eq!(collector.energy, 12_000, "a blocked collector spends no FE");
+        assert_eq!(bench.manure_mb, 0, "a blocked collector harvests nothing");
+        // The block leaves: 300 paid ticks harvest 2,000 mB for exactly 12,000 FE.
+        for _ in 0..300 {
+            collector.tick(&mut bench, false);
+        }
+        assert_eq!(bench.manure_mb, 2_000, "multiplier 4 * 500 mB, one animal");
+        assert_eq!(
+            collector.energy, 0,
+            "300 ticks at 4 EU (40 FE) is exactly 12,000 FE"
+        );
+        assert_eq!(collector.pumping_ticks, 0);
+        // A high-signal module is the mirror: blocked with no signal, allowed with one.
+        let mut bench = WasteBench::new(1, 32_000);
+        let mut high = WasteCollector::from_saved(12_000, 0).with_redstone(RedstoneControl::High);
+        for _ in 0..320 {
+            high.tick(&mut bench, false);
+        }
+        assert_eq!(high.pumping_ticks, 0, "a high module blocks with no signal");
+        assert_eq!(high.energy, 12_000);
+        high.tick(&mut bench, true);
+        assert_eq!(high.pumping_ticks, 1, "a high module allows with a signal");
+        // No module fitted: the same signal does not block (an empty module stack
+        // always allows).
+        let mut bench = WasteBench::new(1, 32_000);
+        let mut twin = WasteCollector::from_saved(12_000, 0);
+        for _ in 0..300 {
+            twin.tick(&mut bench, true);
+        }
+        assert_eq!(
+            bench.manure_mb, 2_000,
+            "the no-module twin harvests beside the same block"
+        );
+        assert_eq!(twin.energy, 0);
     }
 
     #[test]
@@ -11916,7 +13582,7 @@ mod tests {
         let mut bench = WasteBench::new(1, 32_000);
         bench.manure_mb = 32_000 - 1_000;
         let mut collector = WasteCollector::from_saved(32_000, 299);
-        let tick = collector.tick(&mut bench);
+        let tick = collector.tick(&mut bench, false);
         assert_eq!(tick.collected_mb, 1_000, "only the room left is taken");
         assert_eq!(bench.manure_mb, 32_000);
     }
@@ -12383,9 +14049,23 @@ mod tests {
         removed: Vec<[i32; 3]>,
         outputs: Vec<(String, u32)>,
         no_room: Vec<String>,
-        empty_tiles: Vec<[i32; 3]>,
+        empty_tiles: Vec<FarmerTileCell>,
         plantables: Vec<String>,
+        taken: Vec<String>,
         planted: Vec<([i32; 3], String)>,
+        refuse: Vec<String>,
+        water: i32,
+        farmland: Vec<[i32; 3]>,
+        moisture: Vec<([i32; 3], i32)>,
+        fluids: Vec<(String, i32)>,
+        fertilize_succeeds: bool,
+        rolls: std::collections::VecDeque<u32>,
+        /// The disc tiles as the world holds them: (position, block id, air above).
+        tiles: Vec<([i32; 3], String, bool)>,
+        /// The blocks the bench's `minecraft:dirt` tag holds.
+        dirt_tag: Vec<String>,
+        /// The blocks the bench's `minecraft:turns_into_farmland` tag holds.
+        farmland_tag: Vec<String>,
     }
 
     impl FarmerBench {
@@ -12400,6 +14080,17 @@ mod tests {
             self.harvests.push(FarmerHarvest {
                 blocks: vec![[3, 100, -3], [3, 101, -3]],
                 drops: vec![("minecraft:cactus".to_owned(), 2)],
+            });
+            self
+        }
+
+        fn with_cane_pair(mut self) -> Self {
+            self.harvests.push(FarmerHarvest {
+                blocks: vec![[3, 100, -3], [3, 101, -3]],
+                drops: vec![
+                    ("minecraft:sugar_cane".to_owned(), 1),
+                    ("minecraft:sugar_cane".to_owned(), 1),
+                ],
             });
             self
         }
@@ -12446,21 +14137,101 @@ mod tests {
         }
 
         fn take_plantable(&mut self, item: &str) -> bool {
-            if let Some(position) = self.plantables.iter().position(|held| held == item) {
-                self.plantables.remove(position);
+            // One entry per input slot, its count unbounded (upstream keeps the
+            // slot's entry in the list while the stack is not empty): the entry is
+            // not removed, the take is recorded.
+            if self.plantables.iter().any(|held| held == item) {
+                self.taken.push(item.to_owned());
                 true
             } else {
                 false
             }
         }
 
-        fn empty_tiles(&self) -> Vec<[i32; 3]> {
-            self.empty_tiles.clone()
+        fn empty_tiles(&self) -> Vec<FarmerTileCell> {
+            self.empty_tiles
+                .iter()
+                .copied()
+                .filter(|tile| !self.planted.iter().any(|(pos, _)| *pos == tile.pos))
+                .collect()
         }
 
         fn try_plant(&mut self, pos: [i32; 3], item: &str) -> bool {
+            if self.refuse.iter().any(|held| held == item) {
+                return false;
+            }
             self.planted.push((pos, item.to_owned()));
             true
+        }
+
+        fn water_mb(&self) -> i32 {
+            self.water
+        }
+
+        fn take_water(&mut self, amount: i32) -> i32 {
+            let taken = amount.max(0).min(self.water);
+            self.water -= taken;
+            taken
+        }
+
+        fn dry_farmland(&mut self) -> Option<[i32; 3]> {
+            self.farmland.first().copied()
+        }
+
+        fn set_farmland_moisture(&mut self, pos: [i32; 3], moisture: i32) {
+            if let Some(position) = self.farmland.iter().position(|at| *at == pos) {
+                self.farmland.remove(position);
+            }
+            self.moisture.push((pos, moisture));
+        }
+
+        fn tillable_tile(&mut self) -> Option<FarmerTillCell> {
+            for (pos, block_id, above_is_air) in &self.tiles {
+                let is_dirt = self.dirt_tag.iter().any(|held| held == block_id);
+                let turns_into_farmland = self.farmland_tag.iter().any(|held| held == block_id);
+                if let Some(result) =
+                    farmer_till_result(block_id, *above_is_air, is_dirt, turns_into_farmland)
+                {
+                    return Some(FarmerTillCell { pos: *pos, result });
+                }
+            }
+            None
+        }
+
+        fn set_tile_block(&mut self, pos: [i32; 3], block_id: &str) -> bool {
+            let Some(tile) = self.tiles.iter_mut().find(|(at, _, _)| *at == pos) else {
+                return false;
+            };
+            tile.1 = block_id.to_owned();
+            if block_id == "minecraft:farmland" {
+                self.farmland.push(pos);
+            }
+            true
+        }
+
+        fn fluid_inputs(&self) -> Vec<(String, i32)> {
+            self.fluids.clone()
+        }
+
+        fn take_fluid(&mut self, fluid: &str, amount: i32) -> i32 {
+            let Some(entry) = self.fluids.iter_mut().find(|(id, _)| id == fluid) else {
+                return 0;
+            };
+            let taken = amount.max(0).min(entry.1);
+            entry.1 -= taken;
+            taken
+        }
+
+        fn fertilize_crop(&mut self) -> bool {
+            self.fertilize_succeeds
+        }
+
+        fn bonus_roll(&mut self, bound: i32) -> u32 {
+            assert!(bound > 0, "a bonus roll needs a positive bound");
+            self.rolls
+                .pop_front()
+                .unwrap_or(0)
+                .min(u32::try_from(bound - 1).unwrap_or(0))
         }
     }
 
@@ -12507,7 +14278,12 @@ mod tests {
         assert_eq!(FarmerTier::Steam.shape_count(), 2);
         assert_eq!(FarmerTier::Electric.shape_count(), 4);
         assert_eq!(FarmerTier::Steam.tank_capacities(), &[16_000, 16_000][..]);
-        assert_eq!(FarmerTier::Electric.tank_capacities(), &[16_000][..]);
+        assert_eq!(
+            FarmerTier::Electric.tank_capacities(),
+            &[16_000, 16_000][..]
+        );
+        assert_eq!(FarmerTier::Steam.fertilizer_tank(), None);
+        assert_eq!(FarmerTier::Electric.fertilizer_tank(), Some(1));
         assert_eq!(
             FarmerTier::from_id(FarmerTier::Steam.id()),
             Some(FarmerTier::Steam)
@@ -12663,27 +14439,281 @@ mod tests {
     }
 
     #[test]
+    fn a_larger_farmer_shape_is_matched_by_its_tower_and_works_tiles_beyond_the_smallest_disc() {
+        use std::collections::HashMap;
+        fn at<'w>(
+            world: &'w HashMap<[i32; 3], String>,
+        ) -> impl Fn([i32; 3]) -> Option<String> + 'w {
+            move |pos: [i32; 3]| world.get(&pos).cloned()
+        }
+        let controller = [0, 104, 0];
+        let build = |tier: FarmerTier, size: usize| {
+            let mut world: HashMap<[i32; 3], String> = HashMap::new();
+            for member in farmer_shape(tier, size) {
+                let id = match member.role {
+                    FarmerRole::Base => tier.base_block(),
+                    FarmerRole::Pipe => tier.pipe_block(),
+                    FarmerRole::Dirt => "minecraft:dirt",
+                };
+                world.insert(
+                    farmer_to_world(controller, "south", member.offset),
+                    id.to_owned(),
+                );
+            }
+            world
+        };
+        let is_dirt = |id: &str| id == "minecraft:dirt";
+        // The size-1 tower's fifth layer breaks shape 0 (its y=-3 layer is pipe, shape 0's
+        // bottom is base), so the built tower decides the index: 1 for the larger, 0 for the
+        // smallest. Upstream picks it in its GUI, which this port has not.
+        let large = build(FarmerTier::Electric, 1);
+        let large_shape = farmer_matched_shape(
+            FarmerTier::Electric,
+            "south",
+            controller,
+            &at(&large),
+            &is_dirt,
+        );
+        assert_eq!(large_shape, Some(1));
+        let small = build(FarmerTier::Electric, 0);
+        let small_shape = farmer_matched_shape(
+            FarmerTier::Electric,
+            "south",
+            controller,
+            &at(&small),
+            &is_dirt,
+        );
+        assert_eq!(small_shape, Some(0));
+        // Template (5, -1, 3): x^2 + z^2 = 29, outside the size-0 disc (4.5^2 truncated 20)
+        // and inside size 1's (6.5^2 truncated 42): a tile only the larger shape works.
+        let far = farmer_to_world(controller, "south", [5, -1, 3]);
+        assert!(farmer_tiles(FarmerTier::Electric, 1, "south", controller).contains(&far));
+        assert!(!farmer_tiles(FarmerTier::Electric, 0, "south", controller).contains(&far));
+        // A size-1 tower missing one far disc block matches nothing (no smaller shape fits
+        // its taller tower).
+        let mut broken = build(FarmerTier::Electric, 1);
+        broken.remove(&far);
+        let broken_shape = farmer_matched_shape(
+            FarmerTier::Electric,
+            "south",
+            controller,
+            &at(&broken),
+            &is_dirt,
+        );
+        assert_eq!(broken_shape, None);
+        // Steam registers two shapes; the same tower rule applies to it.
+        let steam_large = build(FarmerTier::Steam, 1);
+        let steam_shape = farmer_matched_shape(
+            FarmerTier::Steam,
+            "south",
+            controller,
+            &at(&steam_large),
+            &is_dirt,
+        );
+        assert_eq!(steam_shape, Some(1));
+    }
+
+    #[test]
     fn the_harvestable_kinds_are_the_jars_data_map_and_the_bush_crops() {
         // FarmerSimpleTallCropSize (the jar's data map): cactus and sugar cane, max height 3.
         // BushBlockHarvestable: a BushBlock crop at its maximum age.
         assert_eq!(
-            farmer_harvestable("minecraft:cactus", None),
+            farmer_harvestable("minecraft:cactus", None, false, false),
             Some(FarmerHarvestKind::Tall { max_height: 3 })
         );
         assert_eq!(
-            farmer_harvestable("minecraft:sugar_cane", Some(0)),
+            farmer_harvestable("minecraft:sugar_cane", Some(0), false, false),
             Some(FarmerHarvestKind::Tall { max_height: 3 })
         );
         assert_eq!(
-            farmer_harvestable("minecraft:wheat", Some(7)),
+            farmer_harvestable("minecraft:wheat", Some(7), false, false),
             Some(FarmerHarvestKind::Bush)
         );
-        assert_eq!(farmer_harvestable("minecraft:wheat", Some(6)), None);
         assert_eq!(
-            farmer_harvestable("minecraft:nether_wart", Some(3)),
+            farmer_harvestable("minecraft:wheat", Some(6), false, false),
+            None
+        );
+        assert_eq!(
+            farmer_harvestable("minecraft:nether_wart", Some(3), false, false),
             Some(FarmerHarvestKind::Bush)
         );
-        assert_eq!(farmer_harvestable("minecraft:stone", None), None);
+        assert_eq!(
+            farmer_harvestable("minecraft:stone", None, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn the_tree_family_is_a_sapling_or_a_log() {
+        // TreeHarvestable's origin is a tile the farmer planted: the tags decide, so both a
+        // sapling and a trunk log are the family's origin.
+        assert_eq!(
+            farmer_harvestable("minecraft:oak_sapling", None, true, false),
+            Some(FarmerHarvestKind::Tree)
+        );
+        assert_eq!(
+            farmer_harvestable("minecraft:oak_log", None, false, true),
+            Some(FarmerHarvestKind::Tree)
+        );
+        assert_eq!(
+            farmer_harvestable("minecraft:oak_leaves", None, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn the_growing_plant_family_is_the_upward_growing_plants() {
+        // GrowingPlantBlock with growthDirection UP at 26.3 (the prepared root's
+        // block-behaviours.json): kelp and its plant body, twisting vines and theirs.
+        // Weeping vines and cave vines grow down and are not this handler's.
+        for id in [
+            "minecraft:kelp",
+            "minecraft:kelp_plant",
+            "minecraft:twisting_vines",
+            "minecraft:twisting_vines_plant",
+        ] {
+            assert_eq!(
+                farmer_harvestable(id, None, false, false),
+                Some(FarmerHarvestKind::GrowingPlant),
+                "{id}"
+            );
+        }
+        for id in [
+            "minecraft:weeping_vines",
+            "minecraft:weeping_vines_plant",
+            "minecraft:cave_vines",
+            "minecraft:cave_vines_plant",
+        ] {
+            assert_eq!(farmer_harvestable(id, None, false, false), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_growing_plant_column_is_harvested_top_down_only_when_two_or_more() {
+        let column = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+            farmer_growing_column([3, 100, -3], &move |pos: [i32; 3]| {
+                let dy = usize::try_from(pos[1] - 100).unwrap_or(usize::MAX);
+                ids.get(dy).cloned()
+            })
+        };
+        // Whole column, top-down (upstream reverses a growing plant's blocks).
+        assert_eq!(
+            column(&["minecraft:kelp", "minecraft:kelp_plant"]),
+            vec![[3, 101, -3], [3, 100, -3]]
+        );
+        // A column of one harvests nothing.
+        assert_eq!(column(&["minecraft:kelp"]), Vec::<[i32; 3]>::new());
+        // The family is mixed (kelp head then plant body) and the scan stops at the first
+        // non-member.
+        assert_eq!(
+            column(&[
+                "minecraft:kelp",
+                "minecraft:kelp_plant",
+                "minecraft:water",
+                "minecraft:kelp",
+            ]),
+            vec![[3, 101, -3], [3, 100, -3]]
+        );
+        // The scan is capped at 27 blocks (y 0..=26).
+        let long = vec!["minecraft:kelp_plant"; 30];
+        assert_eq!(column(&long).len(), 27);
+    }
+
+    /// A block map for the tree tests: the blocks given as (position, id) pairs, air elsewhere.
+    fn tree_world<'a>(
+        blocks: &'a [([i32; 3], &'a str)],
+    ) -> impl Fn([i32; 3]) -> Option<String> + 'a {
+        move |pos| {
+            Some(
+                blocks
+                    .iter()
+                    .find(|(at, _)| *at == pos)
+                    .map_or("minecraft:air", |(_, id)| *id)
+                    .to_owned(),
+            )
+        }
+    }
+
+    fn tree_blocks(blocks: &[([i32; 3], &str)]) -> Option<Vec<[i32; 3]>> {
+        let world = tree_world(blocks);
+        farmer_tree_blocks(
+            [3, 100, -3],
+            &world,
+            &|id: &str| id.ends_with("_log"),
+            &|id: &str| id.ends_with("_leaves"),
+            &|id: &str| id.ends_with("_sapling"),
+        )
+    }
+
+    #[test]
+    fn a_tree_is_a_two_log_trunk_and_its_reachable_canopy_taken_top_down() {
+        // The pin has no tree-growth event (notes.md, deviation 29): the tile's sapling is
+        // taken with a 2+ log trunk above it and every leaf reachable from that trunk, in
+        // upstream's reverse-y order (then x, then z).
+        let tree = [
+            ([3, 100, -3], "minecraft:oak_sapling"),
+            ([3, 101, -3], "minecraft:oak_log"),
+            ([3, 102, -3], "minecraft:oak_log"),
+            ([3, 103, -3], "minecraft:oak_log"),
+            ([3, 104, -3], "minecraft:oak_leaves"),
+            ([4, 103, -3], "minecraft:oak_leaves"),
+            ([2, 102, -3], "minecraft:oak_leaves"),
+        ];
+        assert_eq!(
+            tree_blocks(&tree),
+            Some(vec![
+                [3, 104, -3],
+                [3, 103, -3],
+                [4, 103, -3],
+                [2, 102, -3],
+                [3, 102, -3],
+                [3, 101, -3],
+                [3, 100, -3],
+            ])
+        );
+        // A grown tree has replaced its origin sapling with the trunk.
+        let grown = [
+            ([3, 100, -3], "minecraft:oak_log"),
+            ([3, 101, -3], "minecraft:oak_log"),
+        ];
+        assert_eq!(tree_blocks(&grown), Some(vec![[3, 101, -3], [3, 100, -3]]));
+        // A lone log over a sapling is no tree (the control).
+        let one = [
+            ([3, 100, -3], "minecraft:oak_sapling"),
+            ([3, 101, -3], "minecraft:oak_log"),
+        ];
+        assert_eq!(tree_blocks(&one), None);
+        // Nothing tree-like at all.
+        assert_eq!(tree_blocks(&[([3, 100, -3], "minecraft:air")]), None);
+    }
+
+    #[test]
+    fn the_tree_canopy_gather_is_capped() {
+        let trunk = [[0, 100, 0], [0, 101, 0]];
+        let field = |pos: [i32; 3]| -> Option<String> {
+            if trunk.contains(&pos) {
+                Some("minecraft:oak_log".to_owned())
+            } else if (99..=110).contains(&pos[1]) && pos[0].abs() <= 6 && pos[2].abs() <= 6 {
+                Some("minecraft:oak_leaves".to_owned())
+            } else {
+                Some("minecraft:air".to_owned())
+            }
+        };
+        let blocks = farmer_tree_blocks(
+            [0, 100, 0],
+            &field,
+            &|id: &str| id.ends_with("_log"),
+            &|id: &str| id.ends_with("_leaves"),
+            &|id: &str| id.ends_with("_sapling"),
+        )
+        .expect("a trunk of two is a tree");
+        assert_eq!(blocks.len(), FARMER_TREE_MAX_BLOCKS);
+        assert_eq!(
+            blocks.iter().filter(|pos| trunk.contains(*pos)).count(),
+            2,
+            "the trunk is always taken"
+        );
     }
 
     #[test]
@@ -12694,12 +14724,12 @@ mod tests {
         bench.steam = 1280;
         let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
         for _ in 0..39 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert_eq!(bench.steam, 32, "39 ticks at 32 mB of steam");
         assert!(bench.outputs.is_empty(), "nothing harvested before tick 40");
         assert_eq!(farmer.process_ticks, 39);
-        let tick = farmer.tick(&mut bench);
+        let tick = farmer.tick(&mut bench, false);
         assert!(tick.harvested);
         assert_eq!(tick.steam_used_mb, 32);
         assert_eq!(bench.steam, 0);
@@ -12711,7 +14741,7 @@ mod tests {
         assert_eq!(bench.removed, vec![[3, 100, -3], [3, 101, -3]]);
         assert_eq!(farmer.process_ticks, 40);
         // With an empty tank the farmer neither spends nor advances its process tick.
-        farmer.tick(&mut bench);
+        farmer.tick(&mut bench, false);
         assert_eq!(farmer.process_ticks, 40);
     }
 
@@ -12726,16 +14756,67 @@ mod tests {
         });
         let mut farmer = Farmer::from_saved(FarmerTier::Electric, 3200, 0);
         for _ in 0..4 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert!(bench.outputs.is_empty());
         assert_eq!(farmer.energy, 640);
-        let tick = farmer.tick(&mut bench);
+        let tick = farmer.tick(&mut bench, false);
         assert!(tick.harvested);
         assert_eq!(tick.energy_used_eu, 64);
         assert_eq!(farmer.energy, 0, "exactly 320 EU spent");
         assert_eq!(bench.outputs.len(), 2, "both columns in one interval tick");
         assert_eq!(bench.removed.len(), 3);
+    }
+
+    #[test]
+    fn the_farmer_redstone_module_gates_its_tick() {
+        // `FarmerBlockEntity.tick` runs only when `isEnabled() && isShapeValid()`, and
+        // `ElectricFarmerBlockEntity.isEnabled()` is
+        // `redstoneControl.doAllowNormalOperation(this)`: a low-signal module with a
+        // neighbour signal pays nothing, banks no process ticks and harvests nothing.
+        let mut bench = FarmerBench::new().with_cactus_column();
+        let farmer = Farmer::from_saved(FarmerTier::Electric, 3200, 0);
+        let mut farmer = farmer.with_redstone(RedstoneControl::Low);
+        for _ in 0..40 {
+            let tick = farmer.tick(&mut bench, true);
+            assert!(!tick.active, "a disallowed tick pays nothing");
+            assert!(!tick.harvested);
+        }
+        assert_eq!(
+            farmer.energy, 3200,
+            "a redstone-blocked farmer spends no FE"
+        );
+        assert_eq!(
+            farmer.process_ticks, 0,
+            "a blocked farmer banks no process ticks"
+        );
+        assert!(bench.outputs.is_empty());
+        assert!(bench.removed.is_empty());
+        // The same module with no signal allows the tick: 5 paid ticks cost exactly 320 EU
+        // and run the harvesting interval.
+        for _ in 0..5 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(farmer.energy, 0, "the resumed harvest cost exactly 320 EU");
+        assert_eq!(farmer.process_ticks, 5);
+        assert_eq!(bench.outputs, vec![("minecraft:cactus".to_owned(), 2)]);
+        // No module fitted: a neighbour signal does not block
+        // (`doAllowNormalOperation` always allows an empty module stack).
+        let mut bench = FarmerBench::new().with_cactus_column();
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 3200, 0);
+        for _ in 0..5 {
+            farmer.tick(&mut bench, true);
+        }
+        assert_eq!(bench.outputs, vec![("minecraft:cactus".to_owned(), 2)]);
+        assert_eq!(farmer.energy, 0);
+        // The steam tier has no module upstream (`FarmerBlockEntity.isEnabled()` is true):
+        // a stray saved word does not block it.
+        let mut bench = FarmerBench::new();
+        bench.steam = 32;
+        let farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        let mut farmer = farmer.with_redstone(RedstoneControl::Low);
+        let tick = farmer.tick(&mut bench, true);
+        assert!(tick.active, "no module upstream on steam");
     }
 
     #[test]
@@ -12745,7 +14826,7 @@ mod tests {
         bench.steam = 1280;
         let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 7);
         for _ in 0..40 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert_eq!(bench.steam, 1280, "a mis-shaped farmer spends no steam");
         assert!(bench.outputs.is_empty());
@@ -12757,7 +14838,7 @@ mod tests {
         bench.formed = true;
         bench.steam = 0;
         for _ in 0..40 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert_eq!(farmer.process_ticks, 7);
         assert!(bench.outputs.is_empty());
@@ -12772,7 +14853,7 @@ mod tests {
         bench.steam = 1280;
         let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
         for _ in 0..40 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert_eq!(bench.steam, 0, "the EU is spent either way");
         assert!(bench.removed.is_empty(), "the crop was not broken");
@@ -12795,7 +14876,7 @@ mod tests {
         bench.steam = 1280;
         let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
         for _ in 0..40 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert_eq!(
             bench.outputs,
@@ -12806,28 +14887,735 @@ mod tests {
     }
 
     #[test]
+    fn the_hydrating_task_waters_a_dry_farmland_tile_for_50_mb() {
+        // HydratingFarmerTask: a farmland tile below moisture 7 is set to 7, paying 50 mB of
+        // water out of the water input (FarmerComponent.consumeWater) on the every-tick
+        // interval (HYDRATING (1, 1) on both tiers), one operation a run.
+        let mut bench = FarmerBench::new();
+        bench.water = 500;
+        bench.farmland = vec![[-4, 103, 0], [-4, 103, 1]];
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 3200, 0);
+        let tick = farmer.tick(&mut bench, false);
+        assert!(tick.hydrated, "the first paid tick hydrated a tile");
+        assert_eq!(
+            tick.energy_used_eu, 64,
+            "the paid tick still costs its 64 EU"
+        );
+        assert_eq!(farmer.energy, 3200 - 640, "3200 FE - 64 EU at 10 FE an EU");
+        assert_eq!(bench.water, 450, "one hydrate costs 50 mB of water");
+        assert_eq!(
+            bench.moisture,
+            vec![([-4, 103, 0], 7)],
+            "one operation a run: only the first dry tile"
+        );
+        // The next paid tick waters the second tile.
+        let tick = farmer.tick(&mut bench, false);
+        assert!(tick.hydrated);
+        assert_eq!(bench.water, 400);
+        assert_eq!(bench.moisture.len(), 2);
+        // Under 50 mB of water nothing is hydrated (the availability check is at least
+        // 50 mB), and the tick is still paid.
+        bench.water = 49;
+        bench.farmland.push([-4, 103, 2]);
+        let tick = farmer.tick(&mut bench, false);
+        assert!(!tick.hydrated, "49 mB cannot pay a hydrate");
+        assert!(tick.active, "the tick is paid regardless");
+        assert_eq!(bench.water, 49, "nothing was consumed");
+        assert_eq!(bench.moisture.len(), 2);
+        // The steam tier hydrates on the same every-tick interval, out of its water input,
+        // while its 32 mB of steam pays the tick.
+        let mut bench = FarmerBench::new();
+        bench.water = 100;
+        bench.farmland.push([0, 103, 0]);
+        bench.steam = 32;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        let tick = farmer.tick(&mut bench, false);
+        assert!(tick.hydrated);
+        assert_eq!(bench.water, 50);
+        assert_eq!(bench.steam, 0, "32 mB of steam paid");
+    }
+
+    #[test]
+    fn the_tilling_task_turns_a_dirt_tile_into_farmland_and_the_hydrating_task_waters_it() {
+        // TillingFarmerTask runs first in the task order (FarmerTaskType.TILLING before
+        // HYDRATING): with its toggle on and 50 mB of water present (a simulate check --
+        // tilling spends no water) it changes the first dirt-tag tile a diamond hoe would
+        // change, one operation a run; the hydrating task then waters the new farmland.
+        let mut bench = FarmerBench::new();
+        bench.water = 500;
+        bench.dirt_tag = vec!["minecraft:dirt".to_owned()];
+        bench.farmland_tag = vec!["minecraft:dirt".to_owned()];
+        bench.tiles = vec![
+            ([-4, 103, 0], "minecraft:sand".to_owned(), true),
+            ([-4, 103, 1], "minecraft:dirt".to_owned(), true),
+        ];
+        // Off by default: nothing is tilled even with dirt under an empty cell and water.
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 32_000, 0);
+        let tick = farmer.tick(&mut bench, false);
+        assert!(!tick.tilled, "tilling is off until its toggle is on");
+        assert_eq!(bench.tiles[1].1, "minecraft:dirt");
+        // Toggle on: the dirt tile becomes farmland and hydrating waters it in the same
+        // tick for 50 mB, while the sand tile (not in the dirt tag) is skipped.
+        farmer.tilling = true;
+        let tick = farmer.tick(&mut bench, false);
+        assert!(tick.tilled, "the toggle-on tick tilled the dirt tile");
+        assert!(
+            tick.hydrated,
+            "the new farmland was watered in the same tick"
+        );
+        assert_eq!(bench.tiles[0].1, "minecraft:sand", "sand is not dirt");
+        assert_eq!(bench.tiles[1].1, "minecraft:farmland");
+        assert_eq!(
+            bench.water, 450,
+            "the till spent nothing; the hydrate 50 mB"
+        );
+        assert_eq!(bench.moisture, vec![([-4, 103, 1], 7)]);
+        // One operation a run: a second dirt tile waits for the next paid tick.
+        bench
+            .tiles
+            .push(([-4, 103, 2], "minecraft:dirt".to_owned(), true));
+        let tick = farmer.tick(&mut bench, false);
+        assert!(tick.tilled);
+        assert_eq!(bench.tiles[2].1, "minecraft:farmland");
+        assert_eq!(
+            bench.water, 400,
+            "the second tile was tilled and then watered"
+        );
+        // The water gate: 49 mB is not enough for the task to run (hasWater is a 50 mB
+        // simulate check) and nothing is tilled, while the tick is still paid.
+        let mut bench = FarmerBench::new();
+        bench.water = 49;
+        bench.dirt_tag = vec!["minecraft:dirt".to_owned()];
+        bench.farmland_tag = vec!["minecraft:dirt".to_owned()];
+        bench.tiles = vec![([0, 103, 0], "minecraft:dirt".to_owned(), true)];
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 640, 0).with_tilling(true);
+        let tick = farmer.tick(&mut bench, false);
+        assert!(!tick.tilled, "49 mB cannot pay the till's water check");
+        assert!(tick.active, "the tick is paid regardless");
+        assert_eq!(bench.tiles[0].1, "minecraft:dirt");
+        // Coarse dirt is the hoe's second rule: dirt this run (no water spent, nothing
+        // for the hydrate to water), farmland on the next.
+        let mut bench = FarmerBench::new();
+        bench.water = 50;
+        bench.dirt_tag = vec!["minecraft:coarse_dirt".to_owned()];
+        bench.tiles = vec![([1, 103, 0], "minecraft:coarse_dirt".to_owned(), true)];
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0).with_tilling(true);
+        bench.steam = 64;
+        let tick = farmer.tick(&mut bench, false);
+        assert!(tick.tilled);
+        assert_eq!(bench.tiles[0].1, "minecraft:dirt");
+        assert_eq!(bench.water, 50, "tilling spends no water");
+    }
+
+    #[test]
+    fn farmer_till_follows_the_26_3_hoe_rules() {
+        // data/minecraft/block_transformer/hoe.json: turns_into_farmland with air above ->
+        // farmland; coarse dirt with air above -> dirt; rooted dirt -> dirt. Upstream gates
+        // on BlockTags.DIRT before asking the hoe.
+        assert_eq!(
+            farmer_till_result("minecraft:dirt", true, true, true),
+            Some(FarmerTill::Farmland)
+        );
+        assert_eq!(
+            farmer_till_result("minecraft:dirt", false, true, true),
+            None,
+            "a solid block above blocks the hoe"
+        );
+        assert_eq!(
+            farmer_till_result("minecraft:dirt", true, false, true),
+            None,
+            "the task gates on the dirt tag"
+        );
+        assert_eq!(
+            farmer_till_result("minecraft:coarse_dirt", true, true, false),
+            Some(FarmerTill::Dirt)
+        );
+        assert_eq!(
+            farmer_till_result("minecraft:rooted_dirt", false, true, false),
+            Some(FarmerTill::Dirt),
+            "rooted dirt needs no air above"
+        );
+        assert_eq!(FarmerTill::Farmland.block_id(), "minecraft:farmland");
+        assert_eq!(FarmerTill::Dirt.block_id(), "minecraft:dirt");
+    }
+
+    /// A disc entry for the cache tests: one farmer at [0, 100, 0] over one tile.
+    fn test_disc() -> FarmerDisc {
+        FarmerDisc {
+            dimension: "minecraft:overworld",
+            pos: [0, 100, 0],
+            tiles: vec![[1, 99, 1]],
+            tilling: true,
+            water_mb: 50,
+            pending_mb: 0,
+            seen_ms: 0,
+        }
+    }
+
+    #[test]
+    fn a_disc_cancels_trample_only_with_tilling_on() {
+        // FarmerComponent's listener: `if (tilling && blockMap.containsDirtAt(pos)) cancel`.
+        let mut cache = DiscCache::new();
+        let disc = test_disc();
+        cache.upsert(disc.clone());
+        assert!(cache.cancels_trample([1, 99, 1]));
+        assert!(
+            !cache.cancels_trample([2, 99, 1]),
+            "a position outside the disc is not protected"
+        );
+        cache.upsert(FarmerDisc {
+            tilling: false,
+            ..disc
+        });
+        assert!(
+            !cache.cancels_trample([1, 99, 1]),
+            "the tilling toggle gates the trample cancel"
+        );
+    }
+
+    #[test]
+    fn a_moisture_loss_queues_water_only_when_the_disc_can_pay() {
+        // FarmerComponent's second listener: `tilling && containsDirtAt(pos)
+        // && consumeWater(SIMULATE)` -> `consumeWater(ACT)` + cancel. The event is the
+        // loss only (FarmlandLoseMoistureEvent), and the pay is deferred to the tick.
+        let mut cache = DiscCache::new();
+        cache.upsert(test_disc());
+        assert!(
+            !cache.cancels_moisture_loss("minecraft:overworld", [1, 99, 1], 0, 7),
+            "a moisture gain is not the lose event"
+        );
+        assert!(
+            !cache.cancels_moisture_loss("minecraft:the_nether", [1, 99, 1], 7, 6),
+            "another dimension's farmland is not this disc"
+        );
+        assert!(
+            !cache.cancels_moisture_loss("minecraft:overworld", [2, 99, 1], 7, 6),
+            "a position outside the disc is not watered"
+        );
+        assert!(cache.cancels_moisture_loss("minecraft:overworld", [1, 99, 1], 7, 6));
+        assert_eq!(
+            cache.pay_pending("minecraft:overworld", [0, 100, 0], 1_000),
+            50,
+            "the queued cost is paid once"
+        );
+        assert!(
+            !cache.cancels_moisture_loss("minecraft:overworld", [1, 99, 1], 7, 6),
+            "the water is committed once queued"
+        );
+        assert_eq!(
+            cache.pay_pending("minecraft:overworld", [0, 100, 0], 1_000),
+            0
+        );
+    }
+
+    #[test]
+    fn a_queued_debit_waits_for_water_and_survives_a_refresh() {
+        let mut cache = DiscCache::new();
+        let disc = test_disc();
+        cache.upsert(FarmerDisc {
+            water_mb: 100,
+            ..disc.clone()
+        });
+        assert!(cache.cancels_moisture_loss("minecraft:overworld", [1, 99, 1], 7, 6));
+        // The farmer refreshes its entry with its real tank: the queued 50 is kept.
+        cache.upsert(FarmerDisc {
+            water_mb: 0,
+            seen_ms: 10,
+            ..disc
+        });
+        assert_eq!(
+            cache.pay_pending("minecraft:overworld", [0, 100, 0], 20),
+            20,
+            "only what the tank has is paid"
+        );
+        assert_eq!(
+            cache.pay_pending("minecraft:overworld", [0, 100, 0], 100),
+            30,
+            "the rest waits for water"
+        );
+        assert_eq!(
+            cache.pay_pending("minecraft:overworld", [0, 100, 0], 100),
+            0
+        );
+    }
+
+    #[test]
+    fn a_stale_disc_is_dropped_after_its_ttl() {
+        let mut cache = DiscCache::new();
+        let disc = test_disc();
+        cache.upsert(FarmerDisc {
+            seen_ms: 1_000,
+            ..disc.clone()
+        });
+        cache.prune(2_000, 2_000);
+        assert!(
+            cache.cancels_trample([1, 99, 1]),
+            "a farmer refreshed within the ttl still protects its disc"
+        );
+        cache.prune(3_001, 2_000);
+        assert!(
+            !cache.cancels_trample([1, 99, 1]),
+            "a farmer that stopped ticking stops protecting its disc"
+        );
+        cache.upsert(FarmerDisc {
+            seen_ms: 4_000,
+            ..disc
+        });
+        cache.remove("minecraft:overworld", [0, 100, 0]);
+        assert!(
+            !cache.cancels_trample([1, 99, 1]),
+            "a farmer whose shape broke is forgotten"
+        );
+    }
+
+    #[test]
+    fn the_farmer_fertilizer_potencies_are_the_jars_data_map() {
+        // data_maps/fluid/fertilizer_potency.json: npk 10 ticks / 30 mB, composted manure
+        // and manure 25 ticks / 150 and 300 mB.
+        let npk = fertilizer_potency("extended_industrialization:npk_fertilizer");
+        assert_eq!(npk.map(|p| (p.tick_rate, p.mb_per_tick)), Some((10, 30)));
+        let composted = fertilizer_potency("extended_industrialization:composted_manure");
+        assert_eq!(
+            composted.map(|p| (p.tick_rate, p.mb_per_tick)),
+            Some((25, 150))
+        );
+        let manure = fertilizer_potency("extended_industrialization:manure");
+        assert_eq!(
+            manure.map(|p| (p.tick_rate, p.mb_per_tick)),
+            Some((25, 300))
+        );
+        assert_eq!(fertilizer_potency("minecraft:water"), None);
+        assert_eq!(
+            fertilizer_potency("extended_industrialization:blazing_essence"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_fertilizing_task_charges_one_potency_and_grows_on_its_rate() {
+        // FertilizingFarmerTask: a charge is one potency amount (npk 30 mB) taken out of
+        // the fluid inputs; the crop grows on the potency's tick_rate (10) process ticks
+        // and a success uses the charge up. Exactly 6,400 FE pays 10 ticks at 64 EU.
+        let mut bench = FarmerBench::new();
+        bench.fluids = vec![("extended_industrialization:npk_fertilizer".to_owned(), 500)];
+        bench.fertilize_succeeds = true;
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 6400, 0);
+        let mut grown_at = Vec::new();
+        for tick in 1..=10 {
+            if farmer.tick(&mut bench, false).fertilized {
+                grown_at.push(tick);
+            }
+        }
+        assert_eq!(
+            grown_at,
+            vec![10],
+            "one operation on the potency's 10th process tick"
+        );
+        assert_eq!(bench.fluids[0].1, 470, "one charge of 30 mB");
+        assert_eq!(farmer.fertilizer_ticks, 0, "the charge was used up");
+        assert_eq!(farmer.fertilizer_tick_rate, 10);
+        assert_eq!(farmer.energy, 0, "6,400 FE is 10 paid ticks at 64 EU");
+        // No fertilizer: the same bench grows nothing and takes nothing.
+        let mut bench = FarmerBench::new();
+        bench.fertilize_succeeds = true;
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 6400, 0);
+        for _ in 0..10 {
+            assert!(!farmer.tick(&mut bench, false).fertilized);
+        }
+        assert!(bench.fluids.is_empty());
+        // Too little for one charge: nothing is taken and nothing grows.
+        let mut bench = FarmerBench::new();
+        bench.fluids = vec![("extended_industrialization:npk_fertilizer".to_owned(), 29)];
+        bench.fertilize_succeeds = true;
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 6400, 0);
+        for _ in 0..10 {
+            assert!(!farmer.tick(&mut bench, false).fertilized);
+        }
+        assert_eq!(bench.fluids[0].1, 29);
+        // The steam farmer has no fertilizing task upstream (its process rates omit it).
+        let mut bench = FarmerBench::new();
+        bench.fluids = vec![("extended_industrialization:npk_fertilizer".to_owned(), 500)];
+        bench.fertilize_succeeds = true;
+        bench.steam = 320;
+        let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        for _ in 0..10 {
+            assert!(!farmer.tick(&mut bench, false).fertilized);
+        }
+        assert_eq!(bench.fluids[0].1, 500, "the steam tier takes no fertilizer");
+    }
+
+    #[test]
+    fn the_farmer_module_surcharges_the_tick_and_raises_the_harvest_drops() {
+        // EnchantmentModule data map at LV (no values entry -> the fallback): the looting
+        // module is level 1 for 32 EU a tick and enchants the harvest tool with looting +
+        // fortune. The silk touch module is in the jar's farmer tag but not registered in
+        // this package.
+        let module = farmer_module_for("extended_industrialization:looting_module")
+            .expect("the looting module is carried");
+        assert_eq!(module.level, 1);
+        assert_eq!(module.eu_cost, 32);
+        assert_eq!(
+            module.enchantments,
+            &["minecraft:looting", "minecraft:fortune"]
+        );
+        assert_eq!(module.looting_level(), 1);
+        assert_eq!(
+            farmer_module_for("extended_industrialization:silk_touch_module"),
+            None,
+            "not registered in this package"
+        );
+        // The electric tick pays 64 + 32 EU with the module fitted; the steam tier has no
+        // module upstream, so a stray one changes nothing.
+        let mut bench = FarmerBench::new();
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 960, 0).with_module(Some(module));
+        assert_eq!(farmer.eu_per_tick(), 96);
+        let tick = farmer.tick(&mut bench, false);
+        assert_eq!(tick.energy_used_eu, 96);
+        assert_eq!(farmer.energy, 0, "960 FE is exactly one 96-EU tick");
+        let mut steam = Farmer::from_saved(FarmerTier::Steam, 0, 0);
+        steam.module = Some(module);
+        assert_eq!(steam.eu_per_tick(), 32);
+        // The bonus rule: one roll in 0..=level per drop stack (#374 buffs all drops).
+        let mut drops = vec![
+            ("minecraft:sugar_cane".to_owned(), 1),
+            ("minecraft:sugar_cane".to_owned(), 1),
+        ];
+        let mut rolls = [1u32, 1u32].into_iter();
+        farmer_bonus_drops(&mut drops, 1, &mut |bound| {
+            assert_eq!(bound, 2);
+            rolls.next().unwrap()
+        });
+        assert_eq!(
+            drops.iter().map(|(_, count)| *count).sum::<u32>(),
+            4,
+            "two stacks of 1 with +1 each is x4"
+        );
+        // No level, no roll and no change.
+        let mut drops = vec![("minecraft:sugar_cane".to_owned(), 1)];
+        farmer_bonus_drops(&mut drops, 0, &mut |_| panic!("level 0 rolls nothing"));
+        assert_eq!(drops[0].1, 1);
+        // In the harvest, the fitted module's bonus lands in the outputs.
+        let mut bench = FarmerBench::new().with_cane_pair();
+        bench.rolls = vec![1, 1].into();
+        let mut farmer =
+            Farmer::from_saved(FarmerTier::Electric, 4800, 0).with_module(Some(module));
+        for _ in 0..5 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(
+            bench.outputs.iter().map(|(_, count)| *count).sum::<u32>(),
+            4,
+            "two 1-count stacks with +1 each is x4"
+        );
+        // The module-less twin rolls nothing: the bench's queued rolls stay unused.
+        let mut bench = FarmerBench::new().with_cane_pair();
+        bench.rolls = vec![1, 1].into();
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 3200, 0);
+        for _ in 0..5 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(bench.rolls.len(), 2, "no module, no bonus rolls");
+    }
+
+    #[test]
     fn the_farmer_plants_on_its_planting_interval_from_its_inputs() {
         // Steam planting: every 10 ticks (1 operation) at 32 EU/t; the planted item is
         // taken from the input slots when it goes in.
         let mut bench = FarmerBench::new();
-        bench.empty_tiles = vec![[-4, 104, 0]];
+        bench.empty_tiles = vec![FarmerTileCell {
+            pos: [-4, 104, 0],
+            line: 0,
+            quadrant: 0,
+        }];
         bench.plantables = vec!["minecraft:cactus".to_owned()];
         bench.steam = 1280;
         let mut farmer = Farmer::from_saved(FarmerTier::Steam, 0, 0);
         for _ in 0..9 {
-            farmer.tick(&mut bench);
+            farmer.tick(&mut bench, false);
         }
         assert!(bench.planted.is_empty(), "nothing planted before tick 10");
-        farmer.tick(&mut bench);
+        farmer.tick(&mut bench, false);
         assert_eq!(
             bench.planted,
             vec![([-4, 104, 0], "minecraft:cactus".to_owned())]
         );
-        assert!(
-            bench.plantables.is_empty(),
+        assert_eq!(
+            bench.taken,
+            vec!["minecraft:cactus".to_owned()],
             "the cactus came out of the inputs"
         );
         assert_eq!(bench.steam, 1280 - 320, "10 ticks at 32 mB of steam");
+    }
+
+    #[test]
+    fn the_planting_modes_default_per_tier_and_parse_their_words() {
+        // PlantingMode.java: the steam farmer defaults to AS_NEEDED and cannot choose
+        // (canChoosePlantingMode false), the electric to ALTERNATING_LINES and can.
+        assert_eq!(
+            FarmerTier::Steam.default_planting_mode(),
+            PlantingMode::AsNeeded
+        );
+        assert_eq!(
+            FarmerTier::Electric.default_planting_mode(),
+            PlantingMode::AlternatingLines
+        );
+        assert!(!FarmerTier::Steam.can_choose_planting());
+        assert!(FarmerTier::Electric.can_choose_planting());
+        assert_eq!(
+            Farmer::from_saved(FarmerTier::Steam, 0, 0).planting_mode,
+            PlantingMode::AsNeeded
+        );
+        assert_eq!(
+            Farmer::from_saved(FarmerTier::Electric, 0, 0).planting_mode,
+            PlantingMode::AlternatingLines
+        );
+        for mode in PlantingMode::ALL {
+            assert_eq!(PlantingMode::from_word(mode.word()), Some(mode));
+        }
+        // Upstream's third mode is carried (slice 56): its word round-trips and ALL holds it.
+        assert_eq!(
+            PlantingMode::from_word("quadrants").map(PlantingMode::word),
+            Some("quadrants")
+        );
+        assert_eq!(PlantingMode::ALL.len(), 3);
+        // The line index: `line % plantables.size()`, and every type on AS_NEEDED.
+        assert_eq!(PlantingMode::AlternatingLines.index(340, 0, 2), Some(0));
+        assert_eq!(PlantingMode::AlternatingLines.index(341, 0, 2), Some(1));
+        assert_eq!(PlantingMode::AlternatingLines.index(341, 0, 1), Some(0));
+        assert_eq!(PlantingMode::AlternatingLines.index(342, 0, 2), Some(0));
+        assert_eq!(PlantingMode::AsNeeded.index(341, 0, 2), None);
+        // The quadrant index: `quadrant % plantables.size()` (PlantingMode.QUADRANTS).
+        assert_eq!(PlantingMode::Quadrants.index(340, 2, 2), Some(0));
+        assert_eq!(PlantingMode::Quadrants.index(340, 3, 2), Some(1));
+        assert_eq!(PlantingMode::Quadrants.index(340, 4, 2), Some(0));
+        assert_eq!(PlantingMode::Quadrants.index(340, 3, 1), Some(0));
+    }
+
+    #[test]
+    fn alternating_lines_plants_the_type_its_line_selects() {
+        // Two empty tiles on different lines, two plantable types: the even line plants
+        // the first type and the odd line the second, one from each input.
+        let mut bench = FarmerBench::new();
+        bench.empty_tiles = vec![
+            FarmerTileCell {
+                pos: [0, 104, 0],
+                line: 340,
+                quadrant: 0,
+            },
+            FarmerTileCell {
+                pos: [1, 104, 0],
+                line: 341,
+                quadrant: 0,
+            },
+        ];
+        bench.plantables = vec![
+            "minecraft:oak_sapling".to_owned(),
+            "minecraft:sugar_cane".to_owned(),
+        ];
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 32_000, 0);
+        for _ in 0..10 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(
+            bench.planted,
+            vec![
+                ([0, 104, 0], "minecraft:oak_sapling".to_owned()),
+                ([1, 104, 0], "minecraft:sugar_cane".to_owned()),
+            ]
+        );
+        assert_eq!(
+            bench.taken,
+            vec![
+                "minecraft:oak_sapling".to_owned(),
+                "minecraft:sugar_cane".to_owned()
+            ],
+            "both planted types came out of the inputs"
+        );
+    }
+
+    #[test]
+    fn as_needed_plants_the_first_suitable_type_on_every_tile() {
+        // The same tiles and types under the steam default: each tile tries the sapling
+        // first and plants it (its slot still holds stock), leaving the cane untouched.
+        let mut bench = FarmerBench::new();
+        bench.empty_tiles = vec![
+            FarmerTileCell {
+                pos: [0, 104, 0],
+                line: 340,
+                quadrant: 0,
+            },
+            FarmerTileCell {
+                pos: [1, 104, 0],
+                line: 341,
+                quadrant: 0,
+            },
+        ];
+        bench.plantables = vec![
+            "minecraft:oak_sapling".to_owned(),
+            "minecraft:sugar_cane".to_owned(),
+        ];
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 32_000, 0)
+            .with_planting_mode(PlantingMode::AsNeeded);
+        for _ in 0..10 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(
+            bench.planted,
+            vec![
+                ([0, 104, 0], "minecraft:oak_sapling".to_owned()),
+                ([1, 104, 0], "minecraft:oak_sapling".to_owned()),
+            ]
+        );
+        assert_eq!(
+            bench.taken,
+            vec![
+                "minecraft:oak_sapling".to_owned(),
+                "minecraft:oak_sapling".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn as_needed_falls_back_to_the_next_plantable_where_alternating_does_not() {
+        // One even-line tile, the first type refused (no water beside its soil): under
+        // alternating lines the tile tries only the line's type and stays empty; under
+        // AS_NEEDED it falls through to the second type.
+        let mut bench = FarmerBench::new();
+        bench.empty_tiles = vec![FarmerTileCell {
+            pos: [0, 104, 0],
+            line: 340,
+            quadrant: 0,
+        }];
+        bench.refuse = vec!["minecraft:sugar_cane".to_owned()];
+        bench.plantables = vec![
+            "minecraft:sugar_cane".to_owned(),
+            "minecraft:oak_sapling".to_owned(),
+        ];
+        let mut alternating = Farmer::from_saved(FarmerTier::Electric, 32_000, 0);
+        for _ in 0..5 {
+            alternating.tick(&mut bench, false);
+        }
+        assert!(
+            bench.planted.is_empty(),
+            "alternating lines must not fall back to another type"
+        );
+        let mut as_needed = Farmer::from_saved(FarmerTier::Electric, 32_000, 0)
+            .with_planting_mode(PlantingMode::AsNeeded);
+        for _ in 0..5 {
+            as_needed.tick(&mut bench, false);
+        }
+        assert_eq!(
+            bench.planted,
+            vec![([0, 104, 0], "minecraft:oak_sapling".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_line_type_that_cannot_stand_leaves_its_tile_empty() {
+        // The odd tile's line selects the sugar cane, refused here (no water beside its
+        // soil): alternating lines do not fall back to the sapling, as_needed would.
+        let mut bench = FarmerBench::new();
+        bench.empty_tiles = vec![
+            FarmerTileCell {
+                pos: [0, 104, 0],
+                line: 340,
+                quadrant: 0,
+            },
+            FarmerTileCell {
+                pos: [1, 104, 0],
+                line: 341,
+                quadrant: 0,
+            },
+        ];
+        bench.refuse = vec!["minecraft:sugar_cane".to_owned()];
+        bench.plantables = vec![
+            "minecraft:oak_sapling".to_owned(),
+            "minecraft:sugar_cane".to_owned(),
+        ];
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 32_000, 0);
+        for _ in 0..10 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(
+            bench.planted,
+            vec![([0, 104, 0], "minecraft:oak_sapling".to_owned())]
+        );
+        assert_eq!(
+            bench.taken,
+            vec!["minecraft:oak_sapling".to_owned()],
+            "the refused line type was not taken, and the sapling was not retried on it"
+        );
+    }
+
+    #[test]
+    fn quadrants_plant_the_type_their_quadrant_selects() {
+        // FarmerBlockMap.quadrant around the block behind the controller: facing south
+        // the centre is (x, z-1). The two tiles below share one line (same x) but sit in
+        // quadrants 2 and 3, so QUADRANTS plants the first type on the quadrant-2 tile and
+        // the second on the quadrant-3 tile, while ALTERNATING_LINES gives both the type
+        // its line selects.
+        assert_eq!(farmer_quadrant_centre([340, 104, 200], "south"), [340, 199]);
+        assert_eq!(farmer_quadrant_centre([340, 104, 200], "north"), [340, 201]);
+        assert_eq!(farmer_quadrant_centre([340, 104, 200], "east"), [339, 200]);
+        assert_eq!(farmer_quadrant_centre([340, 104, 200], "west"), [341, 200]);
+        // Upstream's if-chain: 0 (x > c, z <= c), 1 (x >= c, z > c), 2 (x < c, z >= c),
+        // 3 (x <= c, z < c); the centre itself has none (upstream throws there).
+        assert_eq!(farmer_tile_quadrant(341, 199, 340, 199), Some(0));
+        assert_eq!(farmer_tile_quadrant(341, 198, 340, 199), Some(0));
+        assert_eq!(farmer_tile_quadrant(340, 200, 340, 199), Some(1));
+        assert_eq!(farmer_tile_quadrant(341, 200, 340, 199), Some(1));
+        assert_eq!(farmer_tile_quadrant(339, 199, 340, 199), Some(2));
+        assert_eq!(farmer_tile_quadrant(339, 200, 340, 199), Some(2));
+        assert_eq!(farmer_tile_quadrant(340, 198, 340, 199), Some(3));
+        assert_eq!(farmer_tile_quadrant(339, 198, 340, 199), Some(3));
+        assert_eq!(farmer_tile_quadrant(340, 199, 340, 199), None);
+        let tiles = [
+            FarmerTileCell {
+                pos: [0, 104, 0],
+                line: 341,
+                quadrant: 2,
+            },
+            FarmerTileCell {
+                pos: [0, 104, -4],
+                line: 341,
+                quadrant: 3,
+            },
+        ];
+        let plantables = vec![
+            "minecraft:oak_sapling".to_owned(),
+            "minecraft:birch_sapling".to_owned(),
+        ];
+        let mut alternating_bench = FarmerBench::new();
+        alternating_bench.empty_tiles = tiles.to_vec();
+        alternating_bench.plantables = plantables.clone();
+        let mut alternating = Farmer::from_saved(FarmerTier::Electric, 32_000, 0);
+        for _ in 0..10 {
+            alternating.tick(&mut alternating_bench, false);
+        }
+        assert_eq!(
+            alternating_bench.planted,
+            vec![
+                ([0, 104, 0], "minecraft:birch_sapling".to_owned()),
+                ([0, 104, -4], "minecraft:birch_sapling".to_owned()),
+            ],
+            "one line, one type under alternating lines"
+        );
+        let mut quadrant_bench = FarmerBench::new();
+        quadrant_bench.empty_tiles = tiles.to_vec();
+        quadrant_bench.plantables = plantables;
+        let mut quadrants = Farmer::from_saved(FarmerTier::Electric, 32_000, 0)
+            .with_planting_mode(PlantingMode::Quadrants);
+        for _ in 0..10 {
+            quadrants.tick(&mut quadrant_bench, false);
+        }
+        assert_eq!(
+            quadrant_bench.planted,
+            vec![
+                ([0, 104, 0], "minecraft:oak_sapling".to_owned()),
+                ([0, 104, -4], "minecraft:birch_sapling".to_owned()),
+            ],
+            "quadrant 2 plants the first type, quadrant 3 the second"
+        );
     }
 
     #[test]
@@ -13513,6 +16301,84 @@ mod tests {
         );
         assert_eq!(bench.fluid(INPUT_TANK, BLAZING_ESSENCE), 0);
     }
+
+    #[test]
+    fn the_array_cans_a_generated_food_row_for_one_batch() {
+        // One canning machine in the slot caps the batch at one: the runtime
+        // generated apple row (2 tin cans + 1 apple -> 2 canned food, 2 EU x 100)
+        // costs 200 EU x 1 x processingArrayEU 1.0 = exactly 2,000 FE.
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain(TIN_CAN_ID), 2)
+            .with_input(ItemSpec::plain("minecraft:apple"), 1)
+            .with_canning(canned_candidate("minecraft:apple", 4, None));
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Canning),
+        );
+        let placed = Some((ArrayFamily::Canning, 1));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the generated canning batch finished");
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.recipe_energy, 200);
+        assert_eq!(machine.energy, 0, "exactly 200 EU = 2,000 FE spent");
+        assert_eq!(
+            bench.output_count_named(CANNED_FOOD_ID, None),
+            2,
+            "two canned food out"
+        );
+        assert_eq!(bench.count(&ItemSpec::plain(TIN_CAN_ID)), 0);
+        assert_eq!(bench.count(&ItemSpec::plain("minecraft:apple")), 0);
+    }
+
+    #[test]
+    fn the_array_composts_a_generated_row_for_one_batch() {
+        // One electric composter: 4 pumpkin pies (chance 1.0 -> 4 needed) give
+        // 2 bone meal at 2 EU x 100, i.e. exactly 2,000 FE for batch 1.
+        let candidate = CompostCandidate {
+            id: compost_candidate_id("minecraft:pumpkin_pie"),
+            item: "minecraft:pumpkin_pie".to_owned(),
+            amount: 4,
+        };
+        let mut bench = Bench::new()
+            .with_input(ItemSpec::plain("minecraft:pumpkin_pie"), 4)
+            .with_compost(candidate);
+        let mut machine = ArrayMachine::from_saved(
+            &ArraySaved {
+                energy: 2000,
+                ..ArraySaved::default()
+            },
+            Some(ArrayFamily::Composter),
+        );
+        let placed = Some((ArrayFamily::Composter, 1));
+        let mut crafted = None;
+        for _ in 0..2000 {
+            let tick = machine.tick(&mut bench, Some(0), placed);
+            if tick.crafted.is_some() {
+                crafted = tick.crafted;
+                break;
+            }
+        }
+        assert!(crafted.is_some(), "the generated composter batch finished");
+        assert_eq!(machine.multiplier, 1);
+        assert_eq!(machine.energy, 0, "exactly 200 EU = 2,000 FE spent");
+        assert_eq!(bench.output_count(ItemSpec::plain(BONE_MEAL)), 2);
+        assert_eq!(
+            bench.count(&ItemSpec::plain("minecraft:pumpkin_pie")),
+            0,
+            "the pies were taken"
+        );
+    }
+
     #[test]
     fn a_misshaped_or_machineless_array_spends_nothing() {
         let bench_with_inputs = || {
@@ -15237,6 +18103,44 @@ mod tests {
     }
 
     #[test]
+    fn a_chest_slot_lock_admits_only_its_item() {
+        // The slot lock (slice 40): a locked slot admits only its item id;
+        // an unlocked slot admits anything resolvable; a locked slot
+        // refuses an unresolved incoming item rather than guessing.
+        assert!(chest_lock_allows(None, Some("minecraft:cobblestone")));
+        assert!(chest_lock_allows(
+            Some("extended_industrialization:looting_module"),
+            Some("extended_industrialization:looting_module")
+        ));
+        assert!(!chest_lock_allows(
+            Some("extended_industrialization:looting_module"),
+            Some("minecraft:cobblestone")
+        ));
+        assert!(!chest_lock_allows(
+            Some("extended_industrialization:looting_module"),
+            None
+        ));
+        // The lock rides the saved config like bits/caps do.
+        let mut config = ChestConfig::new();
+        assert!(config.locks.iter().all(Option::is_none));
+        assert!(config.set_lock(3, Some("extended_industrialization:looting_module")));
+        assert!(!config.set_lock(CHEST_SLOTS, Some("minecraft:cobblestone")));
+        let saved = config.saved();
+        assert_eq!(
+            saved.slot_locks[3].as_deref(),
+            Some("extended_industrialization:looting_module")
+        );
+        assert_eq!(saved.slot_locks[0], None);
+        let mut restored = ChestConfig::from_saved(&saved);
+        assert_eq!(
+            restored.locks[3].as_deref(),
+            Some("extended_industrialization:looting_module")
+        );
+        assert!(restored.set_lock(3, None));
+        assert_eq!(restored.saved().slot_locks[3], None);
+    }
+
+    #[test]
     fn chest_modes_close_a_slot_to_pipes_each_way() {
         let mut config = ChestConfig::new();
         assert!(config.set_mode(0, ChestMode::InsertOnly));
@@ -15349,6 +18253,32 @@ mod tests {
         assert_eq!(status.output_face, "east");
         assert!(status.extract_items);
         assert_eq!(status.insert_closed, vec![0, 9]);
+    }
+
+    #[test]
+    fn a_redstone_gate_allows_by_its_signal_polarity() {
+        // RedstoneControlComponent.doAllowNormalOperation (slice 41): no
+        // module always allows; a low-signal module allows only with no
+        // signal; a high-signal module only with signal present.
+        assert!(RedstoneControl::Ignore.allows(false));
+        assert!(RedstoneControl::Ignore.allows(true));
+        assert!(RedstoneControl::Low.allows(false));
+        assert!(!RedstoneControl::Low.allows(true));
+        assert!(!RedstoneControl::High.allows(false));
+        assert!(RedstoneControl::High.allows(true));
+        assert_eq!(
+            RedstoneControl::from_word("none"),
+            Some(RedstoneControl::Ignore)
+        );
+        assert_eq!(
+            RedstoneControl::from_word("low"),
+            Some(RedstoneControl::Low)
+        );
+        assert_eq!(
+            RedstoneControl::from_word("high"),
+            Some(RedstoneControl::High)
+        );
+        assert_eq!(RedstoneControl::from_word("bogus"), None);
     }
 
     #[test]
@@ -15468,6 +18398,7 @@ mod tests {
             from: String::new(),
             to: "uu".to_owned(),
             output_face: "sideways".to_owned(),
+            redstone: String::new(),
         };
         let fresh = TransformerConfig::from_saved(&blank);
         assert_eq!(fresh.from, TeslaTier::Lv);
@@ -15574,6 +18505,17 @@ mod tests {
     }
 
     #[test]
+    fn wheel_speed_step_clamps_to_the_jars_bounds() {
+        // ModifyElectricToolSpeedPacket.java:31-32: +/-1 clamped 1..10.
+        assert_eq!(tool_speed_step(5, true), 6);
+        assert_eq!(tool_speed_step(5, false), 4);
+        assert_eq!(tool_speed_step(10, true), 10);
+        assert_eq!(tool_speed_step(1, false), 1);
+        assert_eq!(tool_speed_step(10, false), 9);
+        assert_eq!(tool_speed_step(1, true), 2);
+    }
+
+    #[test]
     fn tool_modes_cycle_and_carry_the_jars_enchantments() {
         assert_eq!(tool_default_mode(ToolKind::Drill), ToolMode::SilkTouch);
         assert_eq!(
@@ -15655,6 +18597,112 @@ mod tests {
     }
 
     #[test]
+    fn quantum_armor_prevents_a_rolled_share_of_hits() {
+        // MIArmorEffects: a hit is prevented when the roll falls under
+        // pieces/4: never at zero pieces, always at the full set.
+        assert!(!quantum_armor_prevents(0, 0.0));
+        assert!(!quantum_armor_prevents(0, 0.999_999));
+        assert!(quantum_armor_prevents(1, 0.0));
+        assert!(quantum_armor_prevents(1, 0.24));
+        assert!(!quantum_armor_prevents(1, 0.25));
+        assert!(!quantum_armor_prevents(1, 0.9));
+        assert!(quantum_armor_prevents(2, 0.49));
+        assert!(!quantum_armor_prevents(2, 0.5));
+        assert!(quantum_armor_prevents(3, 0.74));
+        assert!(!quantum_armor_prevents(3, 0.75));
+        assert!(quantum_armor_prevents(4, 0.999_999));
+    }
+
+    #[test]
+    fn infinite_damage_replaces_the_amount_only_for_the_quantum_saber() {
+        // MI.java's LivingIncomingDamageEvent listener and
+        // ElectricToolItem.sweep: the quantum saber sets Integer.MAX_VALUE.
+        let max = i32::MAX as f32;
+        assert_eq!(infinite_damage_amount(true, 15.0), max);
+        assert_eq!(infinite_damage_amount(true, 0.0), max);
+        assert_eq!(infinite_damage_amount(false, 15.0), 15.0);
+        assert_eq!(sweep_damage(true, 14.0), max);
+        assert_eq!(sweep_damage(false, 14.0), 15.0);
+        assert_eq!(sweep_damage(false, 7.0), 8.0);
+    }
+
+    #[test]
+    fn travelling_sweep_carries_the_upstream_constants() {
+        // EIEntities.java:17-21 sized(1.5f, 6f/16f), tracking 4, interval 10;
+        // NanoSaberSweepEntity.java:70 velocity x3; :164 discard at 10*20 ticks;
+        // EIDamageTypes.java:58-59 the two damage type ids.
+        assert_eq!(
+            SWEEP_ENTITY_ID,
+            "extended_industrialization:nano_saber_sweep"
+        );
+        assert_eq!(SWEEP_WIDTH, 1.5);
+        assert_eq!(SWEEP_HEIGHT, 6.0 / 16.0);
+        assert_eq!(SWEEP_LIFETIME_TICKS, 200);
+        assert_eq!(
+            sweep_damage_type(false),
+            "extended_industrialization:nano_saber_sweep"
+        );
+        assert_eq!(
+            sweep_damage_type(true),
+            "extended_industrialization:nano_saber_sweep_beheading"
+        );
+    }
+
+    #[test]
+    fn travelling_sweep_spawn_point_and_velocity_follow_the_look() {
+        // ElectricToolItem.java:885 spawnPos = position + (0, eyeHeight/2, 0)
+        // + look*0.25 (look normalized), :70/:887 velocity = motion normalized * 3.
+        let spawn = sweep_spawn_point([10.0, 64.0, 20.0], 1.62, [1.0, 0.0, 0.0]);
+        assert_eq!(spawn, [10.25, 64.81, 20.0]);
+        let spawn = sweep_spawn_point([10.0, 64.0, 20.0], 1.62, [0.0, 0.0, -2.0]);
+        assert_eq!(spawn, [10.0, 64.81, 19.75]);
+        let velocity = sweep_velocity([3.0, 4.0, 0.0]);
+        assert!((velocity[0] - 1.8).abs() < 1e-12 && (velocity[1] - 2.4).abs() < 1e-12);
+        assert_eq!(velocity[2], 0.0);
+        assert_eq!(sweep_velocity([0.0, 0.0, -1.0]), [0.0, 0.0, -3.0]);
+        assert_eq!(sweep_velocity([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        // :886-887 motion = normalize(eye + look*100 - spawnPos).
+        let direction = sweep_direction([0.0, 0.0, 0.0], [3.0, 4.0, 0.0]);
+        assert!((direction[0] - 0.6).abs() < 1e-12 && (direction[1] - 0.8).abs() < 1e-12);
+        assert_eq!(direction[2], 0.0);
+        assert_eq!(
+            sweep_direction([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]),
+            [0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn travelling_sweep_discards_on_wall_and_at_lifetime() {
+        // NanoSaberSweepEntity.java:164-169 discard at 200 ticks;
+        // :176-178 a block hit on the clip segment discards (onHitBlock :228).
+        assert!(!sweep_expired(0));
+        assert!(!sweep_expired(199));
+        assert!(sweep_expired(200));
+        assert!(sweep_expired(1_000));
+        assert!(sweep_wall_discards(true));
+        assert!(!sweep_wall_discards(false));
+        // Tick n travels origin + n*velocity -> +(n+1)*velocity.
+        let (start, end) = sweep_segment([0.0, 0.0, 10.0], [0.0, 0.0, -3.0], 0);
+        assert_eq!(start, [0.0, 0.0, 10.0]);
+        assert_eq!(end, [0.0, 0.0, 7.0]);
+        let (start, end) = sweep_segment([0.0, 0.0, 10.0], [0.0, 0.0, -3.0], 3);
+        assert_eq!(start, [0.0, 0.0, 1.0]);
+        assert_eq!(end, [0.0, 0.0, -2.0]);
+    }
+
+    #[test]
+    fn travelling_sweep_hit_box_expands_toward_movement() {
+        // NanoSaberSweepEntity.java:147 boundingBox.expandTowards(movement):
+        // a positive component grows max, a negative one grows min.
+        let (min, max) = sweep_expand_towards([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [3.0, -2.0, 0.0]);
+        assert_eq!(min, [0.0, -2.0, 0.0]);
+        assert_eq!(max, [4.0, 1.0, 1.0]);
+        let (min, max) = sweep_expand_towards([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [-3.0, 0.0, 2.0]);
+        assert_eq!(min, [-3.0, 0.0, 0.0]);
+        assert_eq!(max, [1.0, 1.0, 3.0]);
+    }
+
+    #[test]
     fn strip_and_flatten_follow_the_runtime_tag_and_registry_answers() {
         // Strip: the glue answers strippable from the logs/bamboo_blocks tags and
         // candidate existence from the registry; the pure rule only names the twin.
@@ -15695,26 +18743,182 @@ mod tests {
         );
     }
 
+    /// The ground facts a planting test hands the rule: the soil id, its `farmer_dirt`
+    /// answer, and no vegetation/azalea/water fact unless the case sets one.
+    fn ground(soil: &str, soil_is_dirt: bool) -> FarmerGround<'_> {
+        FarmerGround {
+            soil,
+            soil_is_dirt,
+            soil_supports_vegetation: false,
+            soil_supports_azalea: false,
+            cell_is_water: false,
+        }
+    }
+
     #[test]
     fn farmer_planting_follows_the_glues_dirt_answer() {
         // The glue answers soil_is_dirt from the farmer_dirt tag read at runtime.
-        assert!(farmer_can_plant("minecraft:cactus", "minecraft:dirt", true));
+        assert!(farmer_can_plant(
+            "minecraft:cactus",
+            &ground("minecraft:dirt", true)
+        ));
         assert!(!farmer_can_plant(
             "minecraft:cactus",
-            "minecraft:dirt",
-            false
+            &ground("minecraft:dirt", false)
         ));
-        assert!(!farmer_can_plant("minecraft:stone", "minecraft:dirt", true));
+        assert!(!farmer_can_plant(
+            "minecraft:stone",
+            &ground("minecraft:dirt", true)
+        ));
         assert!(farmer_can_plant(
             "minecraft:crimson_fungus",
-            "minecraft:crimson_nylium",
-            false
+            &ground("minecraft:crimson_nylium", false)
         ));
         assert!(!farmer_can_plant(
             "minecraft:crimson_fungus",
-            "minecraft:warped_nylium",
-            true
+            &ground("minecraft:warped_nylium", true)
         ));
+    }
+
+    #[test]
+    fn a_seed_plants_its_crop_block_on_crop_sustaining_soil() {
+        // The jar's farmer_plantable tag inherits #minecraft:villager_plantable_seeds
+        // (wheat_seeds, potato, carrot, beetroot_seeds, torchflower_seeds and pitcher_pod
+        // at 26.3): seed and crop items are plantable, and a seed's crop stands on the
+        // 26.3 supports_crops tag (farmland), not on any farmer_dirt block. pitcher_pod
+        // is left out: PitcherCropBlock is a double plant, and the farmer writes one cell.
+        assert!(farmer_plantable("minecraft:wheat_seeds"));
+        assert!(farmer_plantable("minecraft:potato"));
+        assert!(farmer_plantable("minecraft:carrot"));
+        assert!(farmer_plantable("minecraft:beetroot_seeds"));
+        assert!(farmer_plantable("minecraft:torchflower_seeds"));
+        assert!(!farmer_plantable("minecraft:pitcher_pod"));
+        let on_farmland =
+            farmer_can_plant("minecraft:wheat_seeds", &ground("minecraft:farmland", true));
+        assert!(on_farmland, "a seed's crop stands on farmland");
+        // A seed on bare dirt: the dirt tile of the differential is not sustained.
+        assert!(!farmer_can_plant(
+            "minecraft:wheat_seeds",
+            &ground("minecraft:dirt", true)
+        ));
+        // The planting run takes one seed for its one operation.
+        let mut bench = FarmerBench::new();
+        bench.empty_tiles = vec![FarmerTileCell {
+            pos: [0, 104, 0],
+            line: 340,
+            quadrant: 0,
+        }];
+        bench.plantables = vec!["minecraft:wheat_seeds".to_owned()];
+        let mut farmer = Farmer::from_saved(FarmerTier::Electric, 32_000, 0);
+        for _ in 0..5 {
+            farmer.tick(&mut bench, false);
+        }
+        assert_eq!(
+            bench.planted,
+            vec![([0, 104, 0], "minecraft:wheat_seeds".to_owned())]
+        );
+        assert_eq!(bench.taken, vec!["minecraft:wheat_seeds".to_owned()]);
+    }
+
+    #[test]
+    fn the_remaining_tag_plantables_follow_their_own_sustain_rules() {
+        // The jar's farmer_plantable tag also names sweet berries, the saplings the
+        // mirrored table left out, and kelp. Each places its own block (item_block), so
+        // the gate is the plant's own 26.3 mayPlaceOn, read by the glue's tag reads.
+        for item in [
+            "minecraft:sweet_berries",
+            "minecraft:azalea",
+            "minecraft:flowering_azalea",
+            "minecraft:poplar_sapling",
+            "minecraft:kelp",
+        ] {
+            assert!(
+                farmer_plantable(item),
+                "{item} is a farmer_plantable tag member"
+            );
+        }
+        let dirt = FarmerGround {
+            soil: "minecraft:dirt",
+            soil_is_dirt: true,
+            soil_supports_vegetation: true,
+            soil_supports_azalea: true,
+            cell_is_water: false,
+        };
+        // Netherrack is in the jar's farmer_dirt tag but in no vegetation tag.
+        let netherrack = FarmerGround {
+            soil: "minecraft:netherrack",
+            soil_is_dirt: true,
+            soil_supports_vegetation: false,
+            soil_supports_azalea: false,
+            cell_is_water: false,
+        };
+        // Sweet berries (VegetationBlock): supports_vegetation, which holds farmland too
+        // at 26.3, so a bush also stands there (unlike a seed, whose supports_crops is
+        // farmland only).
+        assert!(farmer_can_plant("minecraft:sweet_berries", &dirt));
+        let farmland = FarmerGround {
+            soil: "minecraft:farmland",
+            ..dirt
+        };
+        assert!(farmer_can_plant("minecraft:sweet_berries", &farmland));
+        assert!(!farmer_can_plant("minecraft:sweet_berries", &netherrack));
+        // Azalea (AzaleaBlock): supports_azalea, vegetation plus clay.
+        let clay = FarmerGround {
+            soil: "minecraft:clay",
+            soil_is_dirt: false,
+            soil_supports_vegetation: false,
+            soil_supports_azalea: true,
+            cell_is_water: false,
+        };
+        assert!(farmer_can_plant("minecraft:azalea", &clay));
+        assert!(farmer_can_plant("minecraft:flowering_azalea", &dirt));
+        assert!(!farmer_can_plant("minecraft:azalea", &netherrack));
+        // Poplar sapling: a vegetation plant like the other saplings.
+        assert!(farmer_can_plant("minecraft:poplar_sapling", &dirt));
+        assert!(!farmer_can_plant("minecraft:poplar_sapling", &netherrack));
+        // Kelp (GrowingPlantBlock): a water plant on a support that is not magma.
+        let water_dirt = FarmerGround {
+            cell_is_water: true,
+            ..dirt
+        };
+        assert!(farmer_can_plant("minecraft:kelp", &water_dirt));
+        assert!(
+            !farmer_can_plant("minecraft:kelp", &dirt),
+            "kelp needs water"
+        );
+        let magma = FarmerGround {
+            soil: "minecraft:magma_block",
+            soil_is_dirt: true,
+            soil_supports_vegetation: false,
+            soil_supports_azalea: false,
+            cell_is_water: true,
+        };
+        assert!(
+            !farmer_can_plant("minecraft:kelp", &magma),
+            "magma is in cannot_support_kelp"
+        );
+    }
+
+    #[test]
+    fn farmer_lines_are_columns_from_the_discs_left_edge() {
+        // FarmerTile.line = |world x - the template disc's minimum x|: for the smallest
+        // electric shape min is -4, every tile of one column shares a line, and the two
+        // neighbouring columns differ by one (that difference is what alternating lines
+        // reads).
+        let controller_x = 340;
+        let left = farmer_tile_line(FarmerTier::Electric, 0, controller_x - 4);
+        let next = farmer_tile_line(FarmerTier::Electric, 0, controller_x - 3);
+        assert_eq!(left, 340);
+        assert_eq!(next, 341);
+        assert_eq!(
+            farmer_tile_line(FarmerTier::Electric, 0, controller_x - 4),
+            left,
+            "one column, one line"
+        );
+        assert_eq!(
+            farmer_tile_line(FarmerTier::Electric, 0, controller_x + 4),
+            left + 8
+        );
     }
 
     fn burn_times(item: &str) -> i32 {
@@ -15778,6 +18982,81 @@ mod tests {
         assert_eq!(saw.water_percent(), 0);
         saw.water = 9000;
         assert_eq!(saw.water_percent(), 50);
+    }
+
+    #[test]
+    fn a_burnt_fuel_leaves_its_crafting_remainder_in_the_store() {
+        // Upstream `SteamChainsawItem.consumeFuel` consumes one stored fuel and
+        // reinserts its crafting remainder through `ContainerItem.ItemHandler`
+        // with ignoreFilter and ignoreLock set: the burnable-only filter and the
+        // lock are bypassed, the slot takes the remainder when it is blank or
+        // already holds it, up to the remainder's own max stack, and the answer
+        // (an overflow) is ignored. A lava bucket (max stack 1) leaves a bucket.
+        let mut saw = SteamChainsaw::new();
+        assert!(saw.fill_water());
+        assert_eq!(
+            saw.insert_fuel("minecraft:lava_bucket", 1, 1, &burn_times),
+            1
+        );
+        assert!(saw.use_fuel(&burn_times));
+        assert_eq!(saw.fuel, None, "the burnt fuel is gone");
+        assert_eq!(saw.insert_remainder("minecraft:bucket", 1, 16), 1);
+        assert_eq!(saw.fuel.as_deref(), Some("minecraft:bucket"));
+        assert_eq!(saw.fuel_count, 1);
+        // The burnable-only insert path refuses another resource while the
+        // remainder occupies the slot (admission is blank-or-same).
+        assert_eq!(saw.insert_fuel("minecraft:coal", 1, 64, &burn_times), 0);
+        // Same-resource admission, bounded by the remainder's max stack.
+        assert_eq!(saw.insert_remainder("minecraft:bucket", 100, 16), 15);
+        // Another resource is refused.
+        assert_eq!(saw.insert_remainder("minecraft:glass_bottle", 1, 64), 0);
+        // The slot extracts, and the store is empty again.
+        assert_eq!(saw.take_fuel(16), 16);
+        assert_eq!(saw.fuel, None);
+        assert_eq!(saw.fuel_count, 0);
+        assert_eq!(saw.insert_fuel("minecraft:coal", 2, 64, &burn_times), 2);
+    }
+
+    #[test]
+    fn feeder_source_order_is_inventory_then_nested() {
+        // Upstream `RobotAutoFeederItem.inventoryTick` scans the main inventory
+        // first, then Curios mod slots, then nested item-handler containers; the
+        // mod slots are blocked at this pin, so a loose stack always wins over a
+        // container's contents, whatever order the container was read in.
+        assert_eq!(
+            feeder_first_source(
+                &[(3, "minecraft:coal"), (9, CANNED_FOOD_ID)],
+                &[(2, 0, CANNED_FOOD_ID)],
+                CANNED_FOOD_ID,
+            ),
+            Some(FeederSource::Loose(9))
+        );
+        // With no loose stack, the first nested row in read order wins: the
+        // container's slot order is the handler's (a bundle's front first).
+        assert_eq!(
+            feeder_first_source(
+                &[(3, "minecraft:coal")],
+                &[
+                    (2, 1, "minecraft:coal"),
+                    (4, 0, CANNED_FOOD_ID),
+                    (4, 1, CANNED_FOOD_ID),
+                ],
+                CANNED_FOOD_ID,
+            ),
+            Some(FeederSource::Nested {
+                container: 4,
+                inner: 0,
+            })
+        );
+        // Nothing to eat anywhere.
+        assert_eq!(
+            feeder_first_source(
+                &[(1, "minecraft:coal")],
+                &[(2, 0, TIN_CAN_ID)],
+                CANNED_FOOD_ID
+            ),
+            None
+        );
     }
 
     #[test]

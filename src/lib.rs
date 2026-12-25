@@ -27,11 +27,12 @@ pub mod runtime;
 pub mod support;
 
 use mod_api::{
-    self, ArmorHurtEvent, BlockDropsEvent, ComponentTypesEvent, EnchantedBlockLootEvent, Flow,
-    GetEnchantmentLevelEvent, Hooks, HostSide, InteractionResult, ItemAttributeModifierEvent,
-    LevelHost, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
-    UseItemOnBlockEvent, UsePhase,
+    self, ArmorHurtEvent, BlockDropsEvent, ClientHost, ComponentTypesEvent, DataPackFilesEvent,
+    EnchantedBlockLootEvent, FarmlandTrampleEvent, Flow, GetEnchantmentLevelEvent, Hooks, HostSide,
+    InteractionResult, ItemAttributeModifierEvent, LevelHost, LevelRandomHost,
+    LivingIncomingDamageEvent, LoopContext, MoistureChangeEvent, MouseScrollingEvent,
+    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerTickPostEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RunModCommandEvent, ServerHost, UseItemOnBlockEvent, UsePhase,
 };
 
 #[derive(Default)]
@@ -43,6 +44,61 @@ impl Hooks for Mod {
     /// the buffer. Keyed by the block, so another mod's machine is another key.
     fn register(&self, registrar: &mut dyn Registrar, context: &RegistrationContext) {
         support::declare(registrar, context);
+    }
+
+    /// The server is assembling its data tables: contribute the lethal coil's
+    /// kill-wither advancement through the hook. A native package's `data/`
+    /// files are not loaded as advancement definitions at `ee172b7` (measured:
+    /// `advancement revoke @s only extended_industrialization:lethal_tesla_coil_kill_wither`
+    /// answered "Can't find element ... of type 'minecraft:advancement'", and
+    /// four minimal variants failed the same way), whereas `data_pack_files`
+    /// is the pin's route for a mod's advancement files (the redstonepen
+    /// precedent). The JSON is the carried data file's bytes inline: the
+    /// launcher's native build stages `src/` only, so `include_bytes!` cannot
+    /// reach `data/` here.
+    fn data_pack_files(&self, _host: &mut dyn ServerHost, event: &mut DataPackFilesEvent<'_>) {
+        const KILL_WITHER_ADVANCEMENT: &str = r#"{
+  "criteria": {
+    "kill_wither": {
+      "conditions": {
+        "entity": [
+          {
+            "condition": "minecraft:entity_properties",
+            "entity": "this",
+            "predicate": {
+              "type": "minecraft:wither"
+            }
+          }
+        ]
+      },
+      "trigger": "extended_industrialization:killed_by_lethal_tesla_coil"
+    }
+  },
+  "display": {
+    "background": "minecraft:textures/gui/advancements/backgrounds/stone.png",
+    "description": {
+      "translate": "advancements.extended_industrialization.lethal_tesla_coil_kill_wither.description"
+    },
+    "frame": "challenge",
+    "icon": {
+      "count": 1,
+      "id": "minecraft:nether_star"
+    },
+    "title": {
+      "translate": "advancements.extended_industrialization.lethal_tesla_coil_kill_wither.title"
+    }
+  },
+  "requirements": [
+    [
+      "kill_wither"
+    ]
+  ],
+  "sends_telemetry_event": true
+}"#;
+        event.files.push((
+            "advancement/extended_industrialization:lethal_tesla_coil_kill_wither".to_owned(),
+            KILL_WITHER_ADVANCEMENT.as_bytes().to_vec(),
+        ));
     }
 
     /// The hatch replace-swap (slice 31): at the ItemBeforeBlock phase —
@@ -130,6 +186,41 @@ impl Hooks for Mod {
     /// (slice 19).
     fn armor_hurt(&self, host: &mut dyn ServerHost, event: &mut ArmorHurtEvent<'_>) -> Flow {
         support::electric_armor_hurt(host, event)
+    }
+
+    /// `LivingIncomingDamageEvent`: the quantum readers (slice 42) - the
+    /// quantum saber's infinite amount and the worn quantum pieces' roll.
+    fn living_incoming_damage(
+        &self,
+        level: &mut dyn LevelRandomHost,
+        event: &mut LivingIncomingDamageEvent<'_>,
+    ) -> Flow {
+        support::quantum_damage(level, event)
+    }
+
+    /// `MouseScrollingEvent`: Alt + wheel over an adjustable-speed tool
+    /// steps its speed setting through the speedstep chat command the
+    /// wheel itself sends upstream as a packet (slice 44).
+    fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
+        support::scroll_speed(host, event)
+    }
+
+    /// `BlockEvent.FarmlandTrampleEvent`: a tilling farmer keeps its disc farmland
+    /// from trampling (`FarmerComponent`'s listener; the disc cache the farmer tick
+    /// publishes answers, as the event is given no level).
+    fn farmland_trample(
+        &self,
+        _context: &dyn LoopContext,
+        event: &mut FarmlandTrampleEvent,
+    ) -> Flow {
+        support::trample_guard(event)
+    }
+
+    /// `MoistureChangeEvent`: a tilling farmer keeps its disc farmland from drying
+    /// while its water input can pay 50 mB (queued; its tick pays - the host here is
+    /// read-only).
+    fn moisture_change(&self, _level: &dyn LevelHost, event: &mut MoistureChangeEvent) -> Flow {
+        support::moisture_guard(event)
     }
 
     /// Each player's tick: worn suit abilities run (slice 19).

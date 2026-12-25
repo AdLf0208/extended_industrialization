@@ -2395,6 +2395,49 @@ pub fn stack_after_push(count: u32, moved: u32) -> Option<u32> {
     (left > 0).then_some(left)
 }
 
+/// The adjusted capacity a fresh farmer input slot carries (`ConfigurableItemStack`:
+/// `adjustedCapacity` starts at 64, clamped to `0..=64` by the GUI stepper).
+pub const FARMER_DEFAULT_CAP: u32 = CHEST_DEFAULT_CAP;
+
+/// The six face words in `Direction` number order (down, up, north, south, west, east).
+pub const FARMER_FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+
+/// The adjusted capacity of farmer slot `slot`, defaulting to 64 clamped to `0..=64`.
+#[must_use]
+pub fn farmer_slot_cap(caps: &[u32], slot: usize) -> u32 {
+    caps.get(slot)
+        .copied()
+        .unwrap_or(FARMER_DEFAULT_CAP)
+        .min(FARMER_DEFAULT_CAP)
+}
+
+/// Step an adjusted capacity by `delta`, clamped to `0..=64` (the GUI capacity stepper).
+#[must_use]
+pub fn farmer_cap_step(cap: u32, delta: i32) -> u32 {
+    let base = i64::from(cap.min(FARMER_DEFAULT_CAP));
+    let stepped = base.saturating_add(i64::from(delta));
+    stepped.clamp(0, i64::from(FARMER_DEFAULT_CAP)) as u32
+}
+
+/// Cycle the saved output face through the six `Direction` words by `delta` (the GUI face button).
+#[must_use]
+pub fn farmer_face_cycle(face: &str, delta: i32) -> &'static str {
+    let index = FARMER_FACES
+        .iter()
+        .position(|word| *word == face)
+        .unwrap_or(2); // north upstream's OrientationComponent default
+    let len = i32::try_from(FARMER_FACES.len()).unwrap_or(6);
+    let next = (index as i32 + delta).rem_euclid(len);
+    FARMER_FACES[next as usize]
+}
+
+/// Whether an automation insert may enter a slot holding `held` under `cap`
+/// (`MIStorage.insert` / `can_place_item` reading `adjustedCapacity`).
+#[must_use]
+pub fn farmer_cap_admits(cap: u32, held: u32) -> bool {
+    held < cap.min(FARMER_DEFAULT_CAP)
+}
+
 /// What the 26.3 hoe transformer makes of one disc tile
 /// (`data/minecraft/block_transformer/hoe.json`): the tilling task fakes a diamond hoe, so
 /// a tile changes exactly as a player's hoe would change it.
@@ -12965,6 +13008,56 @@ mod tests {
             "a full neighbour takes nothing"
         );
         assert_eq!(stack_after_push(5, 9), None, "never keeps a negative count");
+    }
+
+    #[test]
+    fn a_farmer_slot_defaults_to_64_and_clamps_its_adjusted_capacity() {
+        assert_eq!(farmer_slot_cap(&[], 0), 64, "an unsaved slot starts at 64");
+        assert_eq!(farmer_slot_cap(&[8, 0], 0), 8, "a saved cap is read back");
+        assert_eq!(farmer_slot_cap(&[8, 0], 1), 0, "a zero cap refuses all");
+        assert_eq!(farmer_slot_cap(&[8, 0], 3), 64, "later slots default to 64");
+        assert_eq!(
+            farmer_cap_step(64, -8),
+            56,
+            "the GUI stepper lowers the cap"
+        );
+        assert_eq!(farmer_cap_step(3, -8), 0, "the cap floors at zero");
+        assert_eq!(farmer_cap_step(60, 8), 64, "the cap ceilings at 64");
+    }
+
+    #[test]
+    fn the_farmer_gui_cycles_its_output_face_in_direction_order() {
+        assert_eq!(
+            farmer_face_cycle("east", 1),
+            "down",
+            "Direction order wraps east to down"
+        );
+        assert_eq!(farmer_face_cycle("north", 1), "south");
+        assert_eq!(farmer_face_cycle("north", -1), "up");
+        assert_eq!(farmer_face_cycle("down", -1), "east");
+        assert_eq!(
+            farmer_face_cycle("sideways", 1),
+            "south",
+            "an unknown word falls back to north before the step"
+        );
+    }
+
+    #[test]
+    fn a_farmer_slot_with_a_reduced_adjusted_capacity_refuses_the_insert() {
+        assert!(farmer_cap_admits(64, 63), "a default slot has room");
+        assert!(!farmer_cap_admits(64, 64), "a full default slot refuses");
+        assert!(
+            farmer_cap_admits(8, 7),
+            "a lowered cap still admits below it"
+        );
+        assert!(
+            !farmer_cap_admits(8, 8),
+            "the lowered cap stops inserts at 8"
+        );
+        assert!(
+            !farmer_cap_admits(0, 0),
+            "a zero cap refuses even an empty slot"
+        );
     }
 
     #[test]

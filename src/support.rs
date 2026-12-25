@@ -25,11 +25,12 @@ use mod_api::{
     HurtEnemyEvent, ITEM_FLUIDS, ITEM_ITEMS, ITEMS, Identifier, Ingredient, InteractionResult,
     InventoryTickEvent, ItemAttributeModifierEvent, ItemBarEvent, ItemInteractMobEvent, ItemKey,
     ItemPart, ItemPlace, ItemResource, ItemStack, LevelHost, LevelRandomHost, LevelSide,
-    LivingIncomingDamageEvent, ModContainer, ModEnergyBuffer, ModFluidTanks, MoistureChangeEvent,
-    MouseScrollingEvent, OnBlockPlacedByEvent, PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent,
-    PlayerRef, RandomSource, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, Sentiment, ServerHost, SpawnBody, Tag, Text, TooltipEvent, Transaction,
-    UseItemEvent, UseItemOnEvent, UseOnEvent, WorldFluid,
+    LivingIncomingDamageEvent, MenuButtonClickEvent, MenuPart, ModContainer, ModEnergyBuffer,
+    ModFluidTanks, MoistureChangeEvent, MouseScrollingEvent, OnBlockPlacedByEvent,
+    PlayerBreakSpeedEvent, PlayerDestroyedBlockEvent, PlayerRef, RandomSource,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenClickEvent,
+    ScreenDrawEvent, ScreenEvent, Sentiment, ServerHost, SpawnBody, Tag, Text, TooltipEvent,
+    Transaction, UseItemEvent, UseItemOnEvent, UseOnEvent, UseWithoutItemEvent, WorldFluid,
 };
 
 use crate::runtime::{
@@ -66,9 +67,10 @@ use crate::runtime::{
     brewing_candidate_id, bucket_empty_candidate_id, bucket_fill_candidate_id,
     bucket_fluid_candidate, canned_candidate_id, canned_tin_count, chainer_scan,
     chest_extractable_slots, chest_face_offset, chest_lock_allows, compost_candidate_amount,
-    compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_growing_column,
-    farmer_harvestable, farmer_matched_shape, farmer_plantable, farmer_quadrant_centre,
-    farmer_tile_line, farmer_tile_quadrant, farmer_tiles, farmer_tree_blocks, feeder_first_source,
+    compost_candidate_id, composter_recipe_id, farmer_can_plant, farmer_cap_admits,
+    farmer_cap_step, farmer_face_cycle, farmer_growing_column, farmer_harvestable,
+    farmer_matched_shape, farmer_plantable, farmer_quadrant_centre, farmer_tile_line,
+    farmer_tile_quadrant, farmer_tiles, farmer_tree_blocks, feeder_first_source,
     feeder_should_feed, generated_candidate_suffix, hive_pos, infinite_damage_amount,
     lethal_can_hurt, lethal_fake_player, lethal_kill_criterion_matches, lethal_killcrit_pending,
     lethal_killcrit_pending_parse, lethal_killcrit_state, lethal_module_for, lethal_placer_string,
@@ -225,6 +227,7 @@ pub(crate) fn declare(r: &mut dyn Registrar, _context: &RegistrationContext) {
     for tier in FarmerTier::ALL {
         declare_farmer(r, tier);
     }
+    r.menu_part(FARMER_MENU_ID, FarmerMenu);
     for tier in BatchTier::ALL {
         declare_batch(r, tier);
     }
@@ -532,6 +535,10 @@ pub(crate) fn declare_commands(event: &mut RegisterCommandsEvent<'_>) {
         2,
     ));
     event.commands.push(Command::op(
+        "extended_industrialization farmerslotcap <pos:block_pos> <slot:integer> <cap:integer>",
+        3,
+    ));
+    event.commands.push(Command::op(
         "extended_industrialization killprobe <pos:block_pos>",
         2,
     ));
@@ -690,6 +697,10 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
         }
         Some("farmerout") => {
             set_farmer_output(host, event.command);
+            Flow::Cancel
+        }
+        Some("farmerslotcap") => {
+            set_farmer_slot_cap(host, event.command);
             Flow::Cancel
         }
         Some("killprobe") => {
@@ -3862,11 +3873,154 @@ fn declare_farmer(r: &mut dyn Registrar, tier: FarmerTier) {
         .blocks(&[path])
         .build();
     let _ = r.block_entity_part(&kind, FarmerPart { tier });
-    r.block_container(&block, container());
+    r.block_part(block, FarmerClick);
+    r.block_entity_part_on_block(block, FarmerScreen);
+    r.block_container(&block, farmer_gui_container());
     r.block_fluids(&block, farmer_tanks(tier));
     if !tier.is_steam() {
         r.block_energy(&block, battery());
     }
+}
+
+/// The farmer's menu container (upstream's `MachineGuiParameters` screen: two input
+/// and two output slots, plus the mod menu that carries the output face and capacity
+/// widgets). `menu` is what routes a block click to `FARMER_MENU_ID`.
+fn farmer_gui_container() -> ModContainer {
+    let all: Vec<usize> = (0..SLOTS).collect();
+    ModContainer {
+        slots: SLOTS,
+        faces: array::from_fn(|_| all.clone()),
+        inputs: (0..INPUT_SLOTS).collect(),
+        outputs: (INPUT_SLOTS..SLOTS).collect(),
+        menu: Some(FARMER_MENU_ID.to_owned()),
+    }
+}
+
+/// The saved adjusted capacities of the farmer's four slots (`fmCap{i}`), default 64 each.
+fn farmer_caps(nbt: &Compound) -> [u32; SLOTS] {
+    std::array::from_fn(|slot| {
+        match nbt.get(&format!("{FARMER_CAP_KEY_PREFIX}{slot}").as_str().into()) {
+            Some(Tag::Int(cap)) => crate::runtime::farmer_slot_cap(&[(*cap).max(0) as u32], 0),
+            _ => crate::runtime::FARMER_DEFAULT_CAP,
+        }
+    })
+}
+
+/// Save one slot's adjusted capacity, clamped to `0..=64`.
+fn store_farmer_cap(nbt: &mut Compound, slot: usize, cap: u32) {
+    if slot < SLOTS {
+        nbt.insert(
+            format!("{FARMER_CAP_KEY_PREFIX}{slot}").as_str().into(),
+            Tag::Int(cap.min(crate::runtime::FARMER_DEFAULT_CAP) as i32),
+        );
+    }
+}
+
+/// The data slots the farmer GUI draws: `[SLOTS_READY, face_index, cap0..cap3]`.
+fn farmer_gui_data(nbt: &Compound) -> Vec<i32> {
+    let face = output_face(nbt, FARMER_OUTPUT_KEY);
+    let index = crate::runtime::FARMER_FACES
+        .iter()
+        .position(|word| *word == face)
+        .unwrap_or(2) as i32;
+    let mut data = vec![SLOTS_READY, index];
+    data.extend(farmer_caps(nbt).iter().map(|cap| *cap as i32));
+    data
+}
+
+/// The farmer's screen layout: its four slots, the player inventory and the row
+/// of widget buttons underneath (`ctl ui` reports the buttons by label).
+fn farmer_gui_screen() -> mod_api::Screen {
+    mod_api::Screen {
+        width: 176.0,
+        height: 212.0,
+        slots: (0..SLOTS)
+            .map(|index| Some([8.0 + index as f32 * 20.0, 18.0]))
+            .collect(),
+        inventory_y: 84.0,
+        inventory_x: 8.0,
+        ..Default::default()
+    }
+}
+
+/// The rectangle of farmer GUI widget `index` (0 = face, 1 = cap down, 2 = cap up).
+fn farmer_widget_rect(index: usize) -> [f32; 4] {
+    match index {
+        0 => [8.0, 172.0, 68.0, 18.0],
+        1 => [80.0, 172.0, 40.0, 18.0],
+        _ => [124.0, 172.0, 40.0, 18.0],
+    }
+}
+
+/// The button id a press at `at` sent, or `None` outside the three widgets.
+fn farmer_button_at(at: [f32; 2]) -> Option<i32> {
+    (0..3).find_map(|index| {
+        let [x, y, w, h] = farmer_widget_rect(index);
+        (at[0] >= x && at[0] < x + w && at[1] >= y && at[1] < y + h).then_some(index as i32 + 1)
+    })
+}
+
+/// Draw the farmer's widget buttons from the block entity's data slots:
+/// the output face and slot 0's adjusted capacity (the other three slot caps
+/// are shown in the same data slots and readable through `info`).
+pub fn draw_farmer_gui(_host: &dyn ClientHost, event: &mut ScreenDrawEvent<'_>) {
+    let face_index = event.data.get(1).copied().unwrap_or(2).max(0) as usize;
+    let face = crate::runtime::FARMER_FACES
+        .get(face_index)
+        .copied()
+        .unwrap_or("north");
+    let cap = event.data.get(2).copied().unwrap_or(64).max(0) as u32;
+    let labels = [
+        format!("Output: {face}"),
+        "Cap -".to_owned(),
+        "Cap +".to_owned(),
+    ];
+    let [ox, oy] = event.origin;
+    for (index, label) in labels.iter().enumerate() {
+        let [x, y, w, h] = farmer_widget_rect(index);
+        let text = if index == 0 {
+            label.clone()
+        } else {
+            format!("{label} {cap}")
+        };
+        let _ = event
+            .draw
+            .widget_button([ox + x, oy + y, w, h], &Text::literal(text), true, false);
+    }
+}
+
+/// A press outside the item slots sends one of the three widget button ids.
+pub fn click_farmer_gui(_host: &dyn ClientHost, event: &mut ScreenClickEvent<'_>) -> Option<i32> {
+    farmer_button_at(event.at)
+}
+
+/// The farmer menu's server half: a widget press writes `fmOut` or `fmCap0`
+/// on the block entity and refreshes its data slots so the client reads it back.
+pub fn on_farmer_menu_button_click(
+    _host: &mut dyn ServerHost,
+    event: &mut MenuButtonClickEvent<'_>,
+) {
+    let id = event.context.id;
+    if !(FARMER_BTN_FACE..=FARMER_BTN_CAP_UP).contains(&id) {
+        return;
+    }
+    let Some(entity) = event.entity.as_mut() else {
+        return;
+    };
+    match id {
+        FARMER_BTN_FACE => {
+            let next = farmer_face_cycle(&output_face(&entity.nbt, FARMER_OUTPUT_KEY), 1);
+            store_output_face(&mut entity.nbt, FARMER_OUTPUT_KEY, next);
+        }
+        FARMER_BTN_CAP_DOWN | FARMER_BTN_CAP_UP => {
+            let mut caps = farmer_caps(&entity.nbt);
+            let delta = if id == FARMER_BTN_CAP_UP { 8 } else { -8 };
+            caps[0] = farmer_cap_step(caps[0], delta);
+            store_farmer_cap(&mut entity.nbt, 0, caps[0]);
+        }
+        _ => {}
+    }
+    entity.data = farmer_gui_data(&entity.nbt);
 }
 
 /// A farmer tier's tanks: every tank is an input (steam and water in on steam; water and a
@@ -3903,6 +4057,16 @@ const FARMER_REDSTONE_KEY: &str = "fmRs";
 /// The saved output face word (`OrientationComponent.outputDirection`), the one neighbour
 /// the item auto-extract pushes into.
 const FARMER_OUTPUT_KEY: &str = "fmOut";
+/// The per-slot adjusted capacity prefix (`ConfigurableItemStack.adjustedCapacity`,
+/// default 64, clamped 0..=64 as slice 17 established for `chestCap{i}`).
+const FARMER_CAP_KEY_PREFIX: &str = "fmCap";
+/// The farmer's mod menu, opened by right-clicking either farmer controller
+/// (upstream's `MachineGuiParameters` + `ShapeSelection` / `ConfigurableItemStack` GUI).
+const FARMER_MENU_ID: &str = "extended_industrialization:farmer_gui";
+/// Button ids the farmer GUI's widget buttons send to `menu_button_click`.
+const FARMER_BTN_FACE: i32 = 1;
+const FARMER_BTN_CAP_DOWN: i32 = 2;
+const FARMER_BTN_CAP_UP: i32 = 3;
 /// The saved planting mode name (upstream's own `planting_mode` NBT key).
 const FARMER_PLANTING_KEY: &str = "planting_mode";
 /// The saved enchantment module id (upstream's `enchantment_module_stack`).
@@ -4606,6 +4770,62 @@ struct FarmerPart {
 #[mod_api::horizon_part]
 impl BlockPart for FarmerPart {}
 
+/// An empty-hand right click on a farmer opens its GUI (upstream's
+/// `MachineGuiParameters` screen, `PlayerRef::open_menu` here, as elevatorid proves).
+struct FarmerClick;
+
+#[mod_api::horizon_part]
+impl BlockPart for FarmerClick {
+    fn use_without_item(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseWithoutItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let dimension = event.click.dimension.key().id();
+        let level = host.level(dimension)?;
+        let entity = host.block_entity(level, event.click.pos)?;
+        let player = host.player(event.click.player)?;
+        match player.open_menu(&mut *host, entity) {
+            Ok(true) => Some(InteractionResult::SuccessServer),
+            _ => None,
+        }
+    }
+}
+
+/// The farmer's menu Part: widget button presses arrive here after the
+/// client's `screen_click` sent their button id.
+struct FarmerMenu;
+
+#[mod_api::horizon_part]
+impl MenuPart for FarmerMenu {
+    fn menu_button_click(&self, host: &mut dyn ServerHost, event: &mut MenuButtonClickEvent<'_>) {
+        on_farmer_menu_button_click(host, event);
+    }
+}
+
+/// The farmer's screen part, attached to the block (`block_entity_part_on_block`, as
+/// the pin's `dispatch_screen` looks parts up by the block's key): the screen layout,
+/// its widget row and the press-to-button-id routing.
+struct FarmerScreen;
+
+#[mod_api::horizon_part]
+impl BlockPart for FarmerScreen {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for FarmerScreen {
+    fn screen(&self, _host: &dyn Host, _event: &mut ScreenEvent<'_>) -> Option<mod_api::Screen> {
+        Some(farmer_gui_screen())
+    }
+
+    fn screen_draw(&self, host: &dyn ClientHost, event: &mut ScreenDrawEvent<'_>) {
+        draw_farmer_gui(host, event);
+    }
+
+    fn screen_click(&self, host: &dyn ClientHost, event: &mut ScreenClickEvent<'_>) -> Option<i32> {
+        click_farmer_gui(host, event)
+    }
+}
+
 #[mod_api::horizon_part]
 impl BlockEntityPart for FarmerPart {
     fn block_entity(
@@ -4620,6 +4840,26 @@ impl BlockEntityPart for FarmerPart {
         event.ticks = true;
     }
 
+    /// Enforce the saved per-slot `adjustedCapacity` on an automation insert
+    /// (`MIStorage.insert` / `can_place_item`, as slice 17's chest does).
+    fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
+        let slot = event.slot as usize;
+        if slot >= SLOTS {
+            return Some(false);
+        }
+        let caps = farmer_caps(&event.entity.nbt);
+        let held = event.entity.items.get(slot).and_then(Option::as_ref);
+        if let Some(held) = held
+            && !held.same_item(event.stack)
+        {
+            return None;
+        }
+        Some(farmer_cap_admits(
+            caps[slot],
+            held.map_or(0, ItemStack::count),
+        ))
+    }
+
     fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         let tier = self.tier;
         let pos = event.pos;
@@ -4628,9 +4868,7 @@ impl BlockEntityPart for FarmerPart {
             fields.items.resize(SLOTS, None);
         }
         let slots_ready = !fields.data.is_empty();
-        if !slots_ready {
-            fields.data = vec![SLOTS_READY];
-        }
+        fields.data = farmer_gui_data(&fields.nbt);
         let base: &dyn Host = host;
         let Some(level) = in_place_level(host) else {
             *event.reply = BlockEntityTickReply::Unchanged;
@@ -4829,8 +5067,12 @@ fn farmer_line(
             status.eu
         ),
     };
+    let caps: Vec<String> = farmer_caps(&nbt)
+        .iter()
+        .map(|cap| cap.to_string())
+        .collect();
     Some(format!(
-        "{} at {},{},{}: {store}, formed {}, shape {}, planting {}, tilling {}, output {}, water {} mB of {WATER}, {fertilizer}process {}/{}, {redstone}{enchant}slots [{}], active {}, t={now}",
+        "{} at {},{},{}: {store}, formed {}, shape {}, planting {}, tilling {}, output {}, caps [{}], water {} mB of {WATER}, {fertilizer}process {}/{}, {redstone}{enchant}slots [{}], active {}, t={now}",
         tier.id(),
         pos[0],
         pos[1],
@@ -4840,6 +5082,7 @@ fn farmer_line(
         farmer.planting_mode.word(),
         if farmer.tilling { "on" } else { "off" },
         output_face(&nbt, FARMER_OUTPUT_KEY),
+        caps.join(", "),
         status.water_mb,
         status.process_ticks,
         crate::runtime::FARMER_PROCESS_WRAP,
@@ -8775,6 +9018,49 @@ fn set_farmer_output(host: &mut dyn ServerHost, command: &CommandInvocation) {
         return;
     }
     say(host, format!("Farmer output face set to {face}."));
+}
+
+/// `/extended_industrialization farmerslotcap <x> <y> <z> <slot> <cap>`: the harness
+/// surface for a farmer slot's adjusted capacity (`ConfigurableItemStack.adjustedCapacity`,
+/// saved under `fmCap{i}` and stepped by the GUI's Cap - / Cap + buttons).
+fn set_farmer_slot_cap(host: &mut dyn ServerHost, command: &CommandInvocation) {
+    let (Some(pos), Some(slot), Some(cap)) = (
+        block_pos(command, "pos"),
+        integer(command, "slot"),
+        integer(command, "cap"),
+    ) else {
+        say(
+            host,
+            "Usage: /extended_industrialization farmerslotcap <x> <y> <z> <slot> <cap>",
+        );
+        return;
+    };
+    if slot < 0 || slot as usize >= SLOTS {
+        say(
+            host,
+            format!("Unknown farmer slot {slot}: 0..{}", SLOTS - 1),
+        );
+        return;
+    }
+    let base: &dyn Host = host;
+    let Some((_tier, entity)) = farmer_at(base, command, pos) else {
+        say(
+            host,
+            "That block entity is not a farmer; nothing was changed.",
+        );
+        return;
+    };
+    let clamped = crate::runtime::farmer_cap_step(0, cap);
+    let mut patch = Compound::new();
+    store_farmer_cap(&mut patch, slot as usize, clamped);
+    if entity.merge_data(host, patch).is_err() {
+        say(host, "No block entity there.");
+        return;
+    }
+    say(
+        host,
+        format!("Farmer slot {slot} capacity set to {clamped}."),
+    );
 }
 
 /// `/extended_industrialization panelout <x> <y> <z> <face>`: the harness surface
